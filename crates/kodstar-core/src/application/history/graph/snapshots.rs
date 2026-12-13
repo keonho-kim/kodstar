@@ -16,13 +16,12 @@ use crate::domain::{
     results::QuerySink,
 };
 use crate::infrastructure::{
-    cache::{CacheStore, ProjectCache},
+    cache::ProjectCache,
     history::{Repository, checkpoints},
     index,
 };
 
 pub(super) struct Build<'a> {
-    pub store: &'a CacheStore,
     pub cache: &'a ProjectCache,
     pub repository: &'a Repository,
     pub repository_id: &'a str,
@@ -71,11 +70,11 @@ impl Build<'_> {
             attach(project, self.repository, id)?;
             analysis::run(
                 analysis::Session {
-                    store: self.store,
                     selected: project,
                     cache: self.cache,
                     database: &path,
                     started: Instant::now(),
+                    maintenance: None,
                 },
                 &mut connection,
                 analysis::InitOptions::default(),
@@ -197,7 +196,6 @@ fn collect(
     cancel: &Cancellation,
 ) -> Result<Snapshot> {
     index::limit_reads(connection, budget)?;
-    index::observe_cancellation(connection, cancel)?;
     let transaction = connection.transaction()?;
     let result = (|| {
         let environment = transaction.query_row(
@@ -217,7 +215,7 @@ fn collect(
             indexed_at,
         })
     })();
-    index::stop_observing(&transaction)?;
+    let _cleanup = index::BusyScope::cleanup();
     transaction.finish()?;
     result
 }

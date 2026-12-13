@@ -188,7 +188,7 @@ fn a_wide_frontier_continues_on_disk_without_losing_the_current_expansion() -> R
 #[test]
 fn memory_bfs_avoids_per_node_frontier_writes_and_propagates_cancellation() -> Result<()> {
     for budget in [0, 512 * 1024] {
-        let c = fixture(7)?;
+        let mut c = fixture(7)?;
         let deletes = Arc::new(AtomicUsize::new(0));
         let count = deletes.clone();
         c.update_hook(Some(
@@ -216,7 +216,7 @@ fn memory_bfs_avoids_per_node_frontier_writes_and_propagates_cancellation() -> R
             if budget == 0 { 4 } else { 0 }
         );
     }
-    let c = fixture(7)?;
+    let mut c = fixture(7)?;
     let cancel = Cancellation::default();
     let token = cancel.clone();
     c.update_hook(Some(

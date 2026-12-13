@@ -23,7 +23,7 @@ fn fixture() -> Result<Connection> {
 
 #[test]
 fn nearby_revision_does_not_walk_twenty_thousand_ancestors() -> Result<()> {
-    let c = fixture()?;
+    let mut c = fixture()?;
     let mut calls = 0;
     c.progress_handler(
         1000,

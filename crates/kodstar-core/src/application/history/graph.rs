@@ -46,7 +46,6 @@ pub(super) fn run(
         let _writer = cache.writer(cancel)?;
         cache.initialize_record()?;
         let build = snapshots::Build {
-            store,
             cache: &cache,
             repository,
             repository_id: &repository_id,

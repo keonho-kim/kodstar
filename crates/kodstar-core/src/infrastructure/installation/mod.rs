@@ -34,7 +34,7 @@ pub(crate) fn lease(
     )?))
 }
 
-pub(crate) fn registry(store: &CacheStore, create: bool) -> Result<Connection> {
+fn registry(store: &CacheStore, registration: Option<(&Path, &str)>) -> Result<Connection> {
     let path = store.home.join("projects.sqlite");
     if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
         return Err(Error::operation("project registry must be a regular file"));
@@ -45,17 +45,19 @@ pub(crate) fn registry(store: &CacheStore, create: bool) -> Result<Connection> {
             "project registry journal must be a regular file",
         ));
     }
-    let flags = if create {
+    let flags = if registration.is_some() {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let connection = Connection::open_with_flags(&path, flags)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut connection = Connection::open_with_flags(&path, flags)?;
+    crate::infrastructure::index::bind_wait(&mut connection)?;
     connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 65536)?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cache_size=-256;")?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if create && version == 0 {
+    if let Some((root, identity)) = registration
+        && version == 0
+    {
         let transaction = rusqlite::Transaction::new_unchecked(
             &connection,
             rusqlite::TransactionBehavior::Immediate,
@@ -72,6 +74,11 @@ pub(crate) fn registry(store: &CacheStore, create: bool) -> Result<Connection> {
                 ));
             }
             transaction.execute_batch("CREATE TABLE projects(root BLOB PRIMARY KEY, identity TEXT NOT NULL); PRAGMA application_id=1263752274; PRAGMA user_version=1;")?;
+            // Publish the initial registration with the schema in one durable commit.
+            transaction.execute(
+                "INSERT INTO projects(root,identity) VALUES(?1,?2)",
+                params![paths::path_bytes(root), identity],
+            )?;
         }
         transaction.commit()?;
         #[cfg(unix)]
@@ -91,8 +98,20 @@ pub(crate) fn registry(store: &CacheStore, create: bool) -> Result<Connection> {
     Ok(connection)
 }
 
+pub(crate) fn registered(store: &CacheStore, root: &Path, identity: &str) -> Result<bool> {
+    if !store.home.join("projects.sqlite").is_file() {
+        return Ok(false);
+    }
+    let connection = registry(store, None)?;
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE root=?1 AND identity=?2)",
+        params![paths::path_bytes(root), identity],
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn register(store: &CacheStore, root: &Path, identity: &str) -> Result<()> {
-    let connection = registry(store, true)?;
+    let connection = registry(store, Some((root, identity)))?;
     let raw = paths::path_bytes(root);
     let same: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE root=?1 AND identity=?2)",

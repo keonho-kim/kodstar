@@ -21,6 +21,7 @@ use std::path::Path;
 #[derive(Clone, Copy, Debug)]
 pub enum CacheRequest {
     List,
+    ListProject,
     Clean { all: bool },
     Gc { dry_run: bool },
 }
@@ -51,8 +52,16 @@ pub(crate) fn run(
         loaded = Settings::load(&store.home, explicit.as_deref(), &project.overrides)?;
         &loaded
     };
-    let current = if matches!(request, CacheRequest::Clean { all: false }) {
-        Some(workspace::select(store, project, Selection::Existing, cancel)?.root)
+    let current = if matches!(
+        request,
+        CacheRequest::ListProject | CacheRequest::Clean { all: false }
+    ) {
+        let root = workspace::select(store, project, Selection::Existing, cancel)?.root;
+        if let Some(identity) = cancel.expected_repository() {
+            crate::infrastructure::history::Repository::reader(&root, cancel)?
+                .check_binding(identity)?;
+        }
+        Some(root)
     } else {
         None
     };
@@ -111,7 +120,7 @@ pub(super) fn collect(
         }
         summary.visited_count += 1;
         let reason = match policy.request {
-            CacheRequest::List => None,
+            CacheRequest::List | CacheRequest::ListProject => None,
             CacheRequest::Clean { .. } => Some("explicit_cleanup"),
             CacheRequest::Gc { .. } if policy.now.saturating_sub(record.entry.last_used) >= ttl => {
                 Some("expired")

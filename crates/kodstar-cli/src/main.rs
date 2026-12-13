@@ -10,6 +10,7 @@ mod args;
 mod confirmation;
 mod installation;
 mod invocation;
+mod mcp;
 mod output;
 mod run;
 mod session;
@@ -34,7 +35,11 @@ fn main() -> ExitCode {
     let verbose = *matches
         .get_one::<bool>("verbose")
         .expect("global verbosity has a default");
-    let _telemetry = telemetry::start(verbose);
+    // The SDK may log client-provided metadata at INFO.
+    let mcp = matches
+        .subcommand_matches("serve")
+        .is_some_and(|args| args.contains_id("protocol"));
+    let _telemetry = telemetry::start(verbose && !mcp);
     match invocation::Invocation::parse(&matches)
         .and_then(|invocation| run::execute(invocation, verbose))
     {

@@ -12,12 +12,13 @@ use crate::infrastructure::index::{self, FileRecord, cached::Sql};
 fn exact_module_lookup_does_not_scan_unrelated_files()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
-    let c = index::open(
+    let mut c = index::open(
         &temporary.path().join("index.sqlite"),
         temporary.path(),
         true,
         1024 * 1024,
     )?;
+    index::prepare_write(&c)?;
     let sql = Sql::new(&c)?;
     c.execute_batch("BEGIN")?;
     for i in 0..1000 {
@@ -35,6 +36,16 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
     c.execute_batch("COMMIT")?;
     c.execute_batch(include_str!("../../staging.sql"))?;
     publication::reset(&sql)?;
+    drop(sql);
+    let mut calls = 0;
+    c.progress_handler(
+        1000,
+        Some(move || {
+            calls += 1;
+            calls > 20
+        }),
+    )?;
+    let sql = Sql::new(&c)?;
     let prepared = Prepared::new(&c)?;
     let context = FileContext {
         id: 1,
@@ -65,15 +76,9 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
         ruby_side: None,
         prepared: &prepared,
     };
-    let mut calls = 0;
-    c.progress_handler(
-        1000,
-        Some(move || {
-            calls += 1;
-            calls > 20
-        }),
-    )?;
     lookup.module_files(&context, 0, "crate::module999", 0)?;
+    drop(prepared);
+    drop(sql);
     c.progress_handler(0, None::<fn() -> bool>)?;
     let modules: usize =
         c.query_row("SELECT count(*) FROM resolution_modules", [], |r| r.get(0))?;
@@ -84,8 +89,6 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
         |r| r.get(0),
     )?;
     assert_eq!(selected, "crate::module999");
-    drop(prepared);
-    drop(sql);
     drop(c);
     temporary.close()?;
     Ok(())

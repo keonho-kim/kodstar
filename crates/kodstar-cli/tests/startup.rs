@@ -110,7 +110,11 @@ fn bundled_license_notices_are_available_without_initializing_a_project() -> Tes
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         let text = String::from_utf8(output.stdout)?;
-        assert!(text.contains("LLVM 23.1.4") && text.contains("html-escape 0.3.0"));
+        assert!(text.contains(&format!(
+            "LLVM {} / LLVM-LICENSE.txt",
+            kodstar_clang::VERSION
+        )));
+        assert!(text.contains("html-escape 0.3.0"));
         let mut expected = b"Third-party notices\n\n".to_vec();
         expected.extend_from_slice(include_bytes!("../../../LICENSES/third-party-notices.txt"));
         expected.extend(zstd::stream::decode_all(

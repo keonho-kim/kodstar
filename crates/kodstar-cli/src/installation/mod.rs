@@ -115,6 +115,16 @@ fn save(home: &Path, receipt: &Receipt) -> Result<()> {
 }
 
 pub(crate) fn uninstall(yes: bool) -> Result<ExitCode> {
+    remove(yes, &Cancellation::default())?;
+    writeln!(
+        std::io::stdout(),
+        "KodStar uninstalled. Original source files were preserved."
+    )
+    .map_err(|e| Error::caused_by("write uninstall result", e))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn remove(yes: bool, cancel: &Cancellation) -> Result<()> {
     let home = home()?;
     let receipt = receipt(&home)?;
     if let Some(receipt) = &receipt {
@@ -128,7 +138,7 @@ pub(crate) fn uninstall(yes: bool) -> Result<ExitCode> {
         yes,
     )?;
     let engine = Engine::new(home.join(".kodstar"))?;
-    let removal = engine.remove_local_data(&Cancellation::default())?;
+    let removal = engine.remove_local_data(cancel)?;
     if let Some(receipt) = receipt {
         validate(&receipt)?;
         for edit in &receipt.shell {
@@ -152,11 +162,5 @@ pub(crate) fn uninstall(yes: bool) -> Result<ExitCode> {
             }
         }
     }
-    removal.finish()?;
-    writeln!(
-        std::io::stdout(),
-        "KodStar uninstalled. Original source files were preserved."
-    )
-    .map_err(|e| Error::caused_by("write uninstall result", e))?;
-    Ok(ExitCode::SUCCESS)
+    removal.finish()
 }

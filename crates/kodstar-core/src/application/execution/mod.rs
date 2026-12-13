@@ -3,11 +3,13 @@
 // Usage: Engine 공개 명령과 CLI·stdio dispatch가 같은 실행기를 호출.
 // Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/execution/commands.rs, crates/kodstar-core/src/application/execution/reads.rs.
 
+mod cached;
 mod commands;
 pub(crate) mod context;
 pub(super) mod history;
 mod prepare;
 pub(super) mod reads;
+pub(super) mod refresh;
 mod state;
 mod watch;
 
@@ -38,6 +40,12 @@ pub(super) fn run<C: CommandHandler>(
     mut command: C,
     cancel: &Cancellation,
 ) -> Result<C::Output> {
+    let mut request = cancel.request();
+    if let Some((_, identity)) = &store.bound {
+        request.bind(identity.clone());
+    }
+    let _wait = crate::infrastructure::index::BusyScope::enter(&request);
+    let cancel = &request;
     let _command = tracing::info_span!("command", handler = std::any::type_name::<C>()).entered();
     cancel.check()?;
     command.validate()?;

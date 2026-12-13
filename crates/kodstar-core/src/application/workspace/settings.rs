@@ -22,6 +22,7 @@ pub struct Settings {
     pub exclude: Vec<String>,
     pub language_overrides: BTreeMap<String, Language>,
     pub jobs: usize,
+    pub lock_timeout_ms: u64,
     pub memory_budget: usize,
     pub max_file_bytes: usize,
     pub fact_batch_bytes: usize,
@@ -40,6 +41,7 @@ impl Default for Settings {
             exclude: Vec::new(),
             language_overrides: BTreeMap::new(),
             jobs: 2,
+            lock_timeout_ms: 5000,
             memory_budget: 256 * MIB,
             max_file_bytes: 2 * MIB,
             fact_batch_bytes: MIB,
@@ -118,6 +120,9 @@ impl Settings {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        if !(1..=3_600_000).contains(&self.lock_timeout_ms) {
+            return Err(Error::argument("lock_timeout_ms must be 1..3600000"));
+        }
         if !(1..=64).contains(&self.jobs) {
             return Err(Error::argument("jobs must be between 1 and 64"));
         }

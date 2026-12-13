@@ -256,7 +256,7 @@ fn equal_selected_results_do_not_rewrite_blocks_and_empty_results_remove_old_edg
 
 #[test]
 fn malformed_interval_ends_cannot_create_unbounded_logical_rows() -> Result<()> {
-    let c = Connection::open_in_memory()?;
+    let mut c = Connection::open_in_memory()?;
     parents(&c)?;
     c.execute_batch("INSERT INTO files_rows VALUES(1);INSERT INTO symbols_rows VALUES(1),(2);INSERT INTO facts_rows VALUES(1,1);")?;
     super::super::packed::register(&c)?;

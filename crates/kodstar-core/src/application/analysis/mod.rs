@@ -30,7 +30,7 @@ use super::workspace::SelectedProject;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::results::{InitReport, Progress};
-use crate::infrastructure::cache::{CacheStore, ProjectCache, now_seconds};
+use crate::infrastructure::cache::{ProjectCache, now_seconds};
 use crate::infrastructure::index;
 use rusqlite::params;
 use std::time::Instant;
@@ -43,11 +43,11 @@ pub struct InitOptions {
 }
 
 pub(crate) struct Session<'a> {
-    pub store: &'a CacheStore,
     pub selected: &'a SelectedProject,
     pub cache: &'a ProjectCache,
     pub database: &'a std::path::Path,
     pub started: Instant,
+    pub maintenance: Option<crate::MaintenanceReport>,
 }
 
 pub(crate) fn fingerprint(settings: &crate::application::workspace::Settings) -> Result<String> {
@@ -67,18 +67,23 @@ pub(crate) fn run(
     let _span =
         tracing::info_span!("analysis", full = options.full, verify = options.verify).entered();
     let Session {
-        store,
         selected,
         cache,
         database,
         started: start,
+        maintenance,
     } = session;
-    let previous_repository: Option<String> =
-        connection.query_row("SELECT repository FROM metadata", [], |r| r.get(0))?;
-    let (generation, previous_hash, previous_version, indexed_at,previous_registry): (i64,String,u32,u64,u32) = connection.query_row(
-        "SELECT generation,config_hash,extraction_version,indexed_at,relation_registry_version FROM metadata WHERE singleton=1", [],
-        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
-    let maintenance = super::maintenance::run(store, selected, now_seconds()?, cancel)?;
+    let checkpoint = selected
+        .history
+        .as_ref()
+        .map(|state| state.checkpoint.as_str());
+    let (previous_repository, generation, previous_hash, previous_version, indexed_at, previous_registry, current):
+        (Option<String>,i64,String,u32,u64,u32,bool) = connection.query_row(
+        "SELECT repository,generation,config_hash,extraction_version,indexed_at,relation_registry_version,
+         checkpoint IS ?1 AND last_update='complete' AND last_error IS NULL
+         FROM metadata WHERE singleton=1",
+        [checkpoint],
+        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?)))?;
     let fingerprint = fingerprint(&selected.settings)?;
     let full = options.full
         || previous_repository.as_deref()
@@ -89,29 +94,16 @@ pub(crate) fn run(
     let next_generation = generation
         .checked_add(1)
         .ok_or_else(|| Error::operation("index generation overflow"))?;
-    let reusable = !full
-        && !options.verify
-        && generation > 0
-        && selected.history.is_some()
-        && connection.query_row(
-            "SELECT checkpoint IS ?1 AND last_update='complete' AND last_error IS NULL FROM metadata WHERE singleton=1",
-            [selected.history.as_ref().map(|state| state.checkpoint.as_str())],
-            |row| row.get::<_, bool>(0),
-        )?;
+    let reusable = !full && !options.verify && generation > 0 && checkpoint.is_some() && current;
     let (changed, parsed, reused, deleted, at) = if reusable {
         cancel.check()?;
-        (
-            false,
-            0,
-            index::coverage(connection)?.scanned_files,
-            0,
-            indexed_at,
-        )
+        (false, 0, None, 0, indexed_at)
     } else {
-        index::observe_cancellation(connection, cancel)?;
+        let _scope = index::BusyScope::enter(cancel);
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let outcome: Result<(bool, u64, u64, u64, u64)> = (|| {
+            index::prepare_write(&transaction)?;
             transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS seen_files(path BLOB PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS changed_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS dependent_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS affected_facts(id INTEGER PRIMARY KEY);
@@ -228,7 +220,7 @@ pub(crate) fn run(
         let outcome = match outcome {
             Ok(value) => value,
             Err(error) => {
-                index::stop_observing(&transaction)?;
+                let _cleanup = index::BusyScope::cleanup();
                 transaction.finish().map_err(|rollback| {
                     Error::caused_by(
                         format!("analysis failed ({error}); rollback failed"),
@@ -250,11 +242,11 @@ pub(crate) fn run(
             }
         };
         transaction.commit()?;
-        index::stop_observing(connection)?;
-        outcome
+        let (changed, parsed, reused, deleted, at) = outcome;
+        (changed, parsed, Some(reused), deleted, at)
     };
     let mut coverage = index::coverage(connection)?;
-    coverage.reused_files = reused;
+    coverage.reused_files = reused.unwrap_or(coverage.scanned_files);
     Ok(InitReport {
         history: selected.history.clone(),
         maintenance,

@@ -92,6 +92,12 @@ def compare(arguments, directory, name, nodes, width, query):
     for label in labels:
         run(getattr(arguments, label), project, homes[label], query + common)
         warm_storage[label] = measure_storage(project, homes[label])
+        # A read-only history connection may leave its SQLite WAL index on disk.
+        # Report it separately. measure_storage rejects any non-empty WAL.
+        shm = project / ".kodstar/repository.sqlite-shm"
+        size = shm.stat().st_size if shm.is_file() else 0
+        warm_storage[label]["history_shm_bytes"] = size
+        warm_storage[label]["history_persistent_bytes"] = warm_storage[label]["history_bytes"] - size
     for repeat in range(arguments.repeats):
         ordered = labels if repeat % 2 == 0 else tuple(reversed(labels))
         for label in ordered:
@@ -105,7 +111,7 @@ def compare(arguments, directory, name, nodes, width, query):
     if not identical or before != after:
         raise RuntimeError(f"{name}: output/order/summary or stored input mismatch")
     if not arguments.independent_indexes:
-        for key in ("history_bytes", "cache_bytes"):
+        for key in ("history_persistent_bytes", "cache_bytes"):
             if warm_storage["baseline"][key] != warm_storage["candidate"][key]:
                 raise RuntimeError(f"{name}: candidate changed the warmed store footprint")
     medians = {label: {key: statistics.median(row[key] for row in rows if row["label"] == label)

@@ -26,7 +26,7 @@ fn cpp_module_candidates_use_the_name_index_for_hits_and_misses()
         &Cancellation::default(),
         &mut |_| Ok(()),
     )?;
-    let c = index::open(
+    let mut c = index::open(
         &std::path::Path::new(&report.cache).join("index.sqlite"),
         &root,
         false,

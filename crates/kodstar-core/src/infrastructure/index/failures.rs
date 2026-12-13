@@ -34,12 +34,6 @@ pub(crate) fn replace(
     Ok(())
 }
 
-pub(crate) fn count(connection: &Connection) -> Result<u64> {
-    Ok(connection.query_row("SELECT COUNT(DISTINCT file_id) FROM diagnostics WHERE code IN
-        ('source_syntax_error','source_encoding_error','source_analysis_limit','unsupported_source_construct','configuration_invalid')",
-        [], |row| row.get(0))?)
-}
-
 pub(crate) fn unavailable(connection: &Connection, file: i64) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND status='skipped')

@@ -136,19 +136,30 @@ pub(super) fn restrict_to_path(
     connection.execute_batch(
         "CREATE TEMP TABLE q_path(id INTEGER PRIMARY KEY,direction TEXT,depth INTEGER);",
     )?;
+    let mut predecessor = connection.prepare(
+        "SELECT parent,via,direction,depth FROM q_seen
+         WHERE id=?1 AND (?2 IS NULL OR direction=?2) ORDER BY depth,direction LIMIT 1",
+    )?;
+    let mut append = connection.prepare("INSERT OR IGNORE INTO q_path VALUES(?1,?2,?3)")?;
     let mut current = target;
     let mut direction: Option<String> = None;
     loop {
-        let step:Option<(Option<i64>,Option<i64>,String,usize)>=connection.query_row("SELECT parent,via,direction,depth FROM q_seen WHERE id=?1 AND (?2 IS NULL OR direction=?2) ORDER BY depth,direction LIMIT 1",params![current,direction],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+        let step = predecessor
+            .query_row(params![current, direction], |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, usize>(3)?,
+                ))
+            })
+            .optional()?;
         let Some((parent, edge, current_direction, depth)) = step else {
             connection.execute("DELETE FROM q_edges", [])?;
             return Ok(());
         };
         if let Some(edge) = edge {
-            connection.execute(
-                "INSERT OR IGNORE INTO q_path VALUES(?1,?2,?3)",
-                params![edge, current_direction, depth],
-            )?;
+            append.execute(params![edge, current_direction, depth])?;
         }
         let Some(parent) = parent else { break };
         current = parent;

@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 pub(crate) fn execute(mut invocation: Invocation, verbose: bool) -> Result<ExitCode> {
     match invocation.action {
+        Action::Mcp(options) => return crate::mcp::run(options),
         Action::Install => return crate::installation::install(),
         Action::Uninstall => return crate::installation::uninstall(invocation.yes),
         _ => {}

@@ -1,0 +1,7 @@
+# Purpose: Avoid unused process-wide allocation statistics in bundled SQLite.
+# Pattern: Build Configuration.
+# Usage: Cargo workspace builds pass the default to libsqlite3-sys unless overridden.
+# Related: Cargo.toml, docs/development.md, crates/kodstar-core/src/infrastructure/index/cached.rs.
+
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

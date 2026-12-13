@@ -4,7 +4,7 @@ exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -14,8 +14,8 @@ kodstar-core = { path = "crates/kodstar-core" }
 kodstar-clang = { path = "crates/kodstar-clang" }
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = { version = "1.0", features = ["raw_value"] }
-rusqlite = { version = "0.40.2", default-features = false, features = ["libsqlite3-sys", "bundled", "limits", "fallible_uint", "hooks", "functions", "vtab", "cache"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+rusqlite = { version = "0.41", default-features = false, features = ["libsqlite3-sys", "bundled", "limits", "fallible_uint", "hooks", "functions", "vtab", "cache"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 zstd = { version = "=0.14.3", default-features = false }
 memchr = "=2.8.3"
@@ -44,6 +44,11 @@ ignore = "0.4.33"
 globset = "0.4"
 config = { version = "0.15.27", default-features = false, features = ["toml"] }
 notify = "=8.2.0"
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "io-util", "time", "macros", "signal"] }
+hyper = { version = "1", features = ["http1","server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "poll", "fs"] }
 tree-sitter = "=0.27.1"
 tree-sitter-python = "=0.25.0"

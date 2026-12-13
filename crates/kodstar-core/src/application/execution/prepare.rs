@@ -60,6 +60,7 @@ pub(super) fn project(
     };
     drop(writer);
     Ok(ProjectContext {
+        files: None,
         connection,
         database,
         input: if watch {
@@ -128,6 +129,7 @@ pub(super) fn revision(
     }
     drop(writer);
     Ok(ProjectContext {
+        files: None,
         connection,
         database,
         input: InputState::Revision,

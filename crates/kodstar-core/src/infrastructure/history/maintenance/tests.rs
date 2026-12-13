@@ -85,7 +85,7 @@ fn upgrade_preserves_identifiers_labels_journal_and_all_bytes() -> Result<()> {
 #[test]
 fn invalid_content_and_cancellation_restore_the_original_schema() -> Result<()> {
     for corrupted in [true, false] {
-        let connection = legacy()?;
+        let mut connection = legacy()?;
         let cancel = Cancellation::default();
         if corrupted {
             connection.execute("UPDATE blobs SET hash='corrupt' WHERE id=2", [])?;

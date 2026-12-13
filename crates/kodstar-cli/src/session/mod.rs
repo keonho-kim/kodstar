@@ -4,11 +4,11 @@
 // Related: crates/kodstar-cli/src/session/protocol.rs, crates/kodstar-cli/src/session/input.rs, crates/kodstar-cli/src/session/output.rs, crates/kodstar-cli/src/session/worker.rs.
 
 mod frame;
-mod input;
+pub(crate) mod input;
 mod output;
 mod protocol;
-mod query;
-mod transport;
+pub(crate) mod query;
+pub(crate) mod transport;
 mod worker;
 use input::{Frame, Input};
 use kodstar_core::{Cancellation, Engine, Error, ErrorKind, Result};

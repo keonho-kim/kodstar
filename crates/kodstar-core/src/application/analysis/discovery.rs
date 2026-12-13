@@ -30,6 +30,7 @@ pub(super) struct Inventory {
 
 impl Pipeline<'_> {
     pub(super) fn produce(&self, sender: super::routing::Router) -> Result<Inventory> {
+        let _scope = index::BusyScope::enter(&self.events.cancel);
         let reader = index::open(
             self.database,
             &self.selected.root,
@@ -37,7 +38,7 @@ impl Pipeline<'_> {
             self.selected.settings.db_cache_bytes,
         )?;
         index::limit_reads(&reader, self.selected.settings.memory_budget)?;
-        index::observe_cancellation(&reader, &self.events.cancel)?;
+
         let selection = super::incremental::inputs::prepare(
             self.selected,
             &reader,

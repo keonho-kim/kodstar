@@ -20,7 +20,7 @@ pub(super) mod verification;
 
 pub(super) fn run(connection: &Connection, cancel: &Cancellation) -> Result<()> {
     super::content::chunks::register(connection)?;
-    crate::infrastructure::index::observe_cancellation(connection, cancel)?;
+    let _scope = crate::infrastructure::index::BusyScope::enter(cancel);
     let version = known_schema(connection)?;
     if version == super::VERSION {
         return Err(Error::operation("history is already in the current format"));
@@ -42,7 +42,7 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation) -> Result<()> 
             cancel.check()?;
             Ok(())
         })();
-        crate::infrastructure::index::stop_observing(&transaction)?;
+        let _cleanup = crate::infrastructure::index::BusyScope::cleanup();
         if let Err(error) = conversion {
             transaction.finish().map_err(|rollback| {
                 Error::caused_by(
@@ -56,12 +56,12 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation) -> Result<()> 
         transaction.commit()?;
         Ok(())
     })();
-    let stop = crate::infrastructure::index::stop_observing(connection);
+    let _cleanup = crate::infrastructure::index::BusyScope::cleanup();
     let restore = connection
         .pragma_update(None, "foreign_keys", true)
         .map_err(Error::from);
     if let Err(error) = outcome {
-        stop.and(restore).map_err(|cleanup| {
+        restore.map_err(|cleanup| {
             Error::caused_by(
                 format!("history conversion failed ({error}); cleanup failed"),
                 cleanup,
@@ -69,7 +69,6 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation) -> Result<()> 
         })?;
         return Err(error);
     }
-    stop?;
     restore
 }
 
@@ -91,9 +90,9 @@ pub(super) fn repack(connection: &Connection, cancel: &Cancellation) -> Result<(
 
 pub(super) fn compact(connection: &Connection, cancel: &Cancellation) -> Result<()> {
     cancel.check()?;
-    crate::infrastructure::index::observe_cancellation(connection, cancel)?;
+    let _scope = crate::infrastructure::index::BusyScope::enter(cancel);
     let outcome = connection.execute_batch("VACUUM;");
-    crate::infrastructure::index::stop_observing(connection)?;
+    let _cleanup = crate::infrastructure::index::BusyScope::cleanup();
     outcome.map_err(|e| {
         let cause = Error::from(e);
         let kind = cause.kind;

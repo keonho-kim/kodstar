@@ -27,3 +27,35 @@ fn neighbor_lookup_does_not_materialize_all_symbol_rows() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn repeated_block_and_reverse_route_reads_reuse_the_prepared_plan() -> Result<()> {
+    let temp = tempfile::tempdir().map_err(|e| Error::caused_by("create index fixture", e))?;
+    let path = temp.path().join("index.sqlite");
+    for writable in [true, false] {
+        let db = crate::infrastructure::index::open(&path, temp.path(), writable, 8 << 20)?;
+        for query in [
+            "SELECT id FROM relation_blocks WHERE source_id=?1 AND id>?2 ORDER BY id LIMIT 1",
+            "SELECT page,payload FROM relation_route_pages WHERE kind=?1 AND entity=?2 AND page>=?3 ORDER BY page LIMIT 1",
+        ] {
+            let mut statement = db.prepare(query)?;
+            for id in 1..=32 {
+                let args = [id, id, 0];
+                let count = statement.parameter_count();
+                assert!(
+                    statement
+                        .query(rusqlite::params_from_iter(&args[..count]))?
+                        .next()?
+                        .is_none()
+                );
+                statement.clear_bindings();
+            }
+            assert_eq!(
+                statement.get_status(StatementStatus::RePrepare),
+                0,
+                "{query}"
+            );
+        }
+    }
+    Ok(())
+}

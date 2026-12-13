@@ -5,8 +5,6 @@
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
@@ -17,20 +15,23 @@ pub(crate) struct FileLock {
 }
 
 impl FileLock {
-    pub(crate) fn try_acquire(path: &Path, shared: bool) -> Result<Option<Self>> {
+    fn open(path: &Path) -> Result<File> {
         if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
             return Err(Error::operation(format!(
                 "refusing symlink lock file: {}",
                 path.display()
             )));
         }
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path)
-            .map_err(|error| Error::io("open cache lock", path, error))?;
+            .map_err(|error| Error::io("open cache lock", path, error))
+    }
+
+    fn lock(file: &File, path: &Path, shared: bool) -> Result<bool> {
         match if shared {
             file.try_lock_shared()
         } else {
@@ -53,20 +54,35 @@ impl FileLock {
                         ));
                     }
                 }
-                Ok(Some(Self { _file: file }))
+                Ok(true)
             }
-            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::WouldBlock) => Ok(false),
             Err(TryLockError::Error(error)) => Err(Error::io("lock cache", path, error)),
         }
     }
 
+    pub(crate) fn try_acquire(path: &Path, shared: bool) -> Result<Option<Self>> {
+        let file = Self::open(path)?;
+        Ok(Self::lock(&file, path, shared)?.then_some(Self { _file: file }))
+    }
+
     pub(crate) fn acquire(path: &Path, shared: bool, cancel: &Cancellation) -> Result<Self> {
-        loop {
-            cancel.check()?;
-            if let Some(lock) = Self::try_acquire(path, shared)? {
-                return Ok(lock);
-            }
-            thread::sleep(Duration::from_millis(25));
+        cancel.check()?;
+        let file = Self::open(path)?;
+        while !Self::lock(&file, path, shared)? {
+            // Short refreshes can complete within one millisecond. Back off
+            // for long-running writers without reopening the path on each poll.
+            let interval = match cancel.lock_wait_ms() {
+                0..=9 => 250,
+                10..=49 => 500,
+                50..=199 => 1000,
+                _ => 5000,
+            };
+            cancel.wait_for_lock(
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+                interval,
+            )?;
         }
+        Ok(Self { _file: file })
     }
 }

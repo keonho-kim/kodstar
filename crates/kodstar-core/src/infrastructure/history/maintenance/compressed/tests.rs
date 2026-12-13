@@ -105,7 +105,7 @@ fn upgrade_preserves_content_addresses_ids_and_orphans() -> Result<()> {
 #[test]
 fn corrupt_content_and_cancellation_preserve_old_payloads_and_version() -> Result<()> {
     for corrupt in [true, false] {
-        let (connection, _, _) = fixture()?;
+        let (mut connection, _, _) = fixture()?;
         let cancel = Cancellation::default();
         if corrupt {
             connection.execute("UPDATE chunk_data SET hash=zeroblob(32) WHERE id=11", [])?;

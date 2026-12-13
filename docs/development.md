@@ -1,105 +1,60 @@
-# 개발 환경과 빌드
+# KodStar 개발
 
-[문서 지도](README.md) · [개발 원칙](../AGENTS.md) · [변경별 검증](development/verification.md) · [의존성과 생성 소스](development/dependencies.md)
+[개발 원칙](../AGENTS.md) · [기능 명세](../kodstar-spec.md) · [아키텍처](architecture.md)
 
 ## 개발 환경
 
-| 준비할 입력 | 확인할 값과 경로 |
+배포 바이너리로 사용하려면 [설치 안내](../README.md#install)를 따른다. 소스 빌드에는 아래 도구가 필요하다.
+
+| 항목 | 준비 사항 |
 |---|---|
-| Rust | [rust-toolchain.toml](../rust-toolchain.toml)의 1.99.1과 rustfmt·Clippy·LLVM 도구 |
-| 네이티브 C/C++ 도구 | macOS는 Xcode Command Line Tools, Linux는 해당 환경의 C/C++ 빌드 도구 |
-| LLVM/Clang 개발 입력 | 23.1.4의 헤더와 정적 라이브러리. 기본 탐색을 바꾸려면 `LLVM_CONFIG_PATH`로 해당 `llvm-config` 지정 |
-| macOS용 표준 헤더 | 같은 LLVM의 libc++와 해당 target의 `__config_site`, 그리고 Zig 0.17.0 배포본의 Darwin C 헤더 |
+| Rust | rustup과 [고정 도구 체인](../rust-toolchain.toml) |
+| C/C++ | macOS는 Xcode Command Line Tools, Linux는 C/C++ 빌드 도구 |
+| LLVM/Clang | 23.1.7 헤더와 정적 라이브러리. 자동 탐색이 안 되면 `LLVM_CONFIG_PATH`에 `llvm-config` 경로 지정 |
+| macOS 헤더 | 같은 LLVM의 libc++와 대상별 `__config_site`, Zig 0.17.1의 Darwin 헤더. 필요하면 `KODSTAR_ZIG_LIB_PATH`에 Zig 라이브러리 디렉터리 지정 |
 
-macOS에서 기본 탐색에 사용하는 Homebrew 경로는 `/opt/homebrew/opt/llvm/bin/llvm-config`와
-`/opt/homebrew/Cellar/zig/0.17.0/lib/zig`다. Zig 표준 헤더 위치는 `KODSTAR_ZIG_LIB_PATH`로 지정할 수 있다.
-이 Darwin 헤더 조합은 macOS ARM64에서 실행 검증했다. 다른 target은 설치 환경에서 빌드와 실행을 각각 확인한다.
-프로젝트의 native 빌드 입력과 출처는 [Clang 리소스 명세](../crates/kodstar-clang/native/SOURCE.json)에 있다.
+## 빌드와 설치
 
-```bash
-rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy --component llvm-tools
+저장소 루트에서 실행한다.
+
+```sh
 rustup show active-toolchain
-cargo --version
-rustc --version
-```
-
-독립 설치한 Cargo가 먼저 선택되는 셸에서는 고정 toolchain의 실행 경로를 명시할 수 있다.
-
-```bash
-kodstar_toolchain_bin="$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
-PATH="$kodstar_toolchain_bin:$PATH" cargo build --workspace --locked
-```
-
-## 빌드하고 사용해 보기
-
-```bash
 cargo build --workspace --locked
 ./target/debug/kodstar --help
-./target/debug/kodstar init /work/project --yes --format json
-./target/debug/kodstar symbols /work/project/src/api.rs --root /work/project
-cargo build --release -p kodstar-cli --locked
-cargo build --profile dist -p kodstar-cli --locked
 ```
 
-lockfile의 Rust 의존성과 Tree-sitter·SQLite·Zstd·BLAKE3 등 번들 소스가 컴파일된다.
-`kodstar-clang`의 build script가 LLVM/Clang archive와 헤더를 준비한다.
-`dist`는 symbol strip, ThinLTO와 단일 codegen unit을 사용한다.
-개발 프로파일의 바이너리는 `target/debug/kodstar`, 일반 최적화 빌드는 `target/release/kodstar`에 있다.
+최적화 빌드는 `cargo build --release --locked -p kodstar-cli`로 만든다.
+사용자 계정에 설치할 때는 `./install.sh`를 실행한다. 실행 파일은 `~/.local/bin/kodstar`에 설치된다.
 
-사용자 계정에 설치할 때는 `./install.sh`, 이미 준비한 바이너리를 설치할 때는
-`./install.sh --binary /path/to/kodstar`를 사용한다. 설치·제거가 다루는 저장 상태는
-[명령 참조](reference/cli.md#설치와-시작)에 정의한다.
+## 검증
 
-### 설정 파일 예제
-
-```toml
-jobs = 2
-memory_budget = 134217728
-max_file_bytes = 2097152
-exclude = ["generated/**"]
-
-[language_overrides]
-"headers/*.h" = "cpp"
-```
-
-```bash
-./target/debug/kodstar init /work/project --config /work/kodstar.toml
-```
-
-병합 순서와 기본값은 [설정 계약](reference/cli.md#루트와-설정), 동시 작업의 예산은
-[자원 수명](architecture/storage.md#자원-수명)에서 확인한다.
-
-## 변경 검증
-
-운영 코드의 공통 검사는 저장소 루트에서 실행한다. 변경에서 중요한 경계는
-[변경별 테스트](development/verification.md#변경-책임에-따른-테스트)로 먼저 확인한다.
-
-```bash
+```sh
 python3 -B scripts/checks/source.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo build --workspace --locked
 ```
 
-문서의 검증 범위는 내용, 실제 코드·명령 옵션, 상대 경로·앵커, 예제의 의도와 `git diff --check`다.
-검증용 예제는 독립한 프로젝트에서 실행한다. 테스트 구조·임시 자원 정리와 성능 비교 방법은
-[검증 문서](development/verification.md), parser 재생성과 원본 기록은
-[의존성 문서](development/dependencies.md)에 있다.
+빌드와 설치 테스트는 같은 실행 파일을 사용하므로 순서대로 실행한다.
+변경한 영역에 맞춰 다음 검사를 추가한다.
 
-## GitHub 릴리스
+| 변경 영역 | 확인 방법 |
+|---|---|
+| 설치·세션·MCP | [프로세스 검사](../scripts/checks)에 빌드한 실행 파일의 절대 경로를 전달한다. |
+| 조회 성능 | [비교 스크립트](../scripts/benchmarks/query_latency.py)로 같은 빌드 프로필의 두 실행 파일을 비교한다. |
+| 문법 | [파서 생성기](../scripts/grammars/generate.py)의 `--check`로 원본과 생성 결과를 확인한다. |
+| 의존성 | [lockfile](../Cargo.lock), [출처와 고지](../LICENSES), [라이선스 정책](../.config/deny.toml)을 대조한다. |
 
-[Release 워크플로](../.github/workflows/release.yml)는 macOS ARM64와 Ubuntu 24.04 x86-64 러너에서
-각각 같은 커밋의 `dist` 바이너리를 빌드한다. [도구 준비 스크립트](../scripts/release/toolchain.sh)는
-공식 LLVM 23.1.4와 macOS용 Zig 0.17.0 배포 파일의 SHA-256을 확인한다.
-macOS 빌드의 배포 대상은 14.0이며, 공식 아카이브의 bitcode와 같은 버전의 `libLTO` 및 시스템 libc++를 사용한다.
-[패키징 검사](../scripts/release/package.py)는 격리한 홈에서 설치하고 내장 Clang 호출이 해석되는지 확인한 뒤
-바이너리·설치 스크립트·라이선스 고지를 아카이브에 담는다.
-
-`main`에서 **Release**를 실행하고 `publish`를 켜면 두 빌드가 성공한 뒤 `Cargo.toml`의 workspace
-버전으로 태그와 GitHub Release를 만들고 아카이브 두 개와 `SHA256SUMS`를 첨부한다.
-`publish`의 기본 실행은 검증한 패키지를 워크플로 산출물로 올린다. 같은 이름의 태그가 이미 있으면 게시를 중단한다.
-
-```bash
-gh workflow run release.yml --ref main -f publish=true
+```sh
+python3 -B scripts/checks/mcp.py "$PWD/target/release/kodstar"
+python3 -B scripts/benchmarks/query_latency.py --baseline /path/to/before \
+  --candidate target/release/kodstar --output /tmp/kodstar-latency.json
 ```
+
+시간은 결과가 일치할 때 비교한다. macOS에서는 `direct_ms`가 직접 실행, `runs_ms`가 측정 도구를 거친 실행이다.
+문서만 바꾼 경우 상대 링크, 예시와 `git diff --check`를 확인한다.
+
+## 배포
+
+[Release 워크플로](../.github/workflows/release.yml)는 macOS Apple Silicon과 Linux x86-64용 패키지를 만든다.
+[도구 준비](../scripts/release/toolchain.sh)와 [패키지 검사](../scripts/release/package.py)를 거쳐 설치, 내장 Clang, MCP 동작을 확인한다. 게시하려면 `main`에서 `publish`를 선택한다.

@@ -8,15 +8,14 @@ set -euo pipefail
 
 target="$1"
 directory="$2"
-llvm_version=23.1.4
+llvm_version=23.1.7
+zig_version=0.17.1
 case "$target" in
     aarch64-apple-darwin)
-        llvm_platform=macOS-ARM64
-        llvm_digest=0f8b0db925ab54a63028d788e85b14abaa25492e9608819728c17f6786948da4
+        llvm_digest=a78f2056866adf23d643c8656da97c19d52dc22732fd480491b945c95e5166e7
         ;;
     x86_64-unknown-linux-gnu)
-        llvm_platform=Linux-X64
-        llvm_digest=efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378
+        llvm_digest=bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0
         ;;
     *)
         printf 'Unsupported release target %s.\n' "$target" >&2
@@ -29,8 +28,9 @@ cd "$directory"
 
 fetch_verified() {
     local url="$1" file="$2" checksum="$3"
+    shift 3
     if [[ ! -f "$file" ]]; then
-        curl --fail --location --silent --show-error --retry 3 --output "$file" "$url"
+        curl --fail --location --silent --show-error --retry 3 --output "$file" "$@" "$url"
     fi
     if command -v sha256sum > /dev/null; then
         printf '%s  %s\n' "$checksum" "$file" | sha256sum -c -
@@ -39,33 +39,42 @@ fetch_verified() {
     fi
 }
 
-llvm_name="LLVM-$llvm_version-$llvm_platform"
-llvm_archive="$llvm_name.tar.zst"
-fetch_verified "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_version/$llvm_archive" \
-    "$llvm_archive" "$llvm_digest"
-mkdir llvm
-# LLVM's release frames use a 1 GiB window. Only extract the build inputs.
-zstd --memory=1024MB -dc "$llvm_archive" |
-    tar -xf - -C llvm --strip-components 1 "$llvm_name/bin/llvm-config" "$llvm_name/include" "$llvm_name/lib"
-rm "$llvm_archive"
-
 if [[ "$target" == x86_64-unknown-linux-gnu ]]; then
-    # The upstream Linux archive stores the generated libc++ ABI header in a target-specific include directory.
+    llvm_name="LLVM-$llvm_version-Linux-X64"
+    llvm_archive="$llvm_name.tar.zst"
+    fetch_verified "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_version/$llvm_archive" \
+        "$llvm_archive" "$llvm_digest"
+    mkdir llvm
+    # LLVM's release frames use a 1 GiB window. Only extract the build inputs.
+    zstd --memory=1024MB -dc "$llvm_archive" |
+        tar -xf - -C llvm --strip-components 1 "$llvm_name/bin/llvm-config" "$llvm_name/include" "$llvm_name/lib"
     cp "llvm/include/$target/c++/v1/__config_site" "llvm/include/c++/v1/__config_site"
-fi
+else
+    # The upstream 23.1.7 release includes no macOS archive. Pin Homebrew's ARM64 Tahoe build.
+    llvm_archive="llvm-$llvm_version.arm64_tahoe.bottle.tar.gz"
+    # QQ== is the public anonymous Homebrew registry token.
+    fetch_verified "https://ghcr.io/v2/homebrew/core/llvm/blobs/sha256:$llvm_digest" \
+        "$llvm_archive" "$llvm_digest" --header 'Authorization: Bearer QQ=='
+    llvm_tree="llvm/${llvm_version}_1"
+    mkdir llvm
+    tar -xzf "$llvm_archive" -C llvm --strip-components 2 \
+        "$llvm_tree/bin/llvm-config" "$llvm_tree/include" "$llvm_tree/lib"
+    # Relocate the build-time tool only. Clang and LLVM static archives stay byte-identical.
+    chmod u+w llvm/bin/llvm-config
+    install_name_tool \
+        -change '@@HOMEBREW_PREFIX@@/opt/z3/lib/libz3.5.5.dylib' "$(brew --prefix z3)/lib/libz3.dylib" \
+        -change '@@HOMEBREW_PREFIX@@/opt/zstd/lib/libzstd.1.dylib' "$(brew --prefix zstd)/lib/libzstd.1.dylib" \
+        llvm/bin/llvm-config
+    codesign --force --sign - llvm/bin/llvm-config
 
-test "$(llvm/bin/llvm-config --version)" = "$llvm_version"
-test -f llvm/lib/libclangAST.a
-test -f llvm/include/c++/v1/__config_site
-
-if [[ "$target" == aarch64-apple-darwin ]]; then
-    # Keep the SDK's C++ runtime as the link target. The archive's reexports use @rpath.
-    mkdir alternate-runtime
-    mv llvm/lib/libc++*.a llvm/lib/libc++*.dylib llvm/lib/libunwind*.a llvm/lib/libunwind*.dylib alternate-runtime/
-    zig_archive=zig-aarch64-macos-0.17.0.tar.xz
-    fetch_verified "https://ziglang.org/download/0.17.0/$zig_archive" "$zig_archive" \
-        b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a
+    zig_archive="zig-aarch64-macos-$zig_version.tar.xz"
+    fetch_verified "https://ziglang.org/download/$zig_version/$zig_archive" "$zig_archive" \
+        75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
     mkdir zig
     tar -xJf "$zig_archive" -C zig --strip-components 1
     rm "$zig_archive"
 fi
+rm "$llvm_archive"
+test "$(llvm/bin/llvm-config --version)" = "$llvm_version"
+test -f llvm/lib/libclangAST.a
+test -f llvm/include/c++/v1/__config_site

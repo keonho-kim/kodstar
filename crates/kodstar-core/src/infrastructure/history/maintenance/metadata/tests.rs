@@ -8,7 +8,7 @@ use crate::infrastructure::history::content::chunks;
 
 #[test]
 fn cancellation_after_metadata_writes_restores_the_entire_prior_layout() -> Result<()> {
-    let c = Connection::open_in_memory()?;
+    let mut c = Connection::open_in_memory()?;
     c.execute_batch(include_str!("../fixtures/schema_v5.sql"))?;
     c.execute_batch(chunks::SCHEMA)?;
     c.execute_batch(

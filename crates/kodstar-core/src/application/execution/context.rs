@@ -26,9 +26,12 @@ use rusqlite::Connection;
 use std::time::Instant;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Plan<'a> {
+pub(in crate::application) enum Plan<'a> {
     Init(&'a InitOptions),
     Project(Refresh),
+    Read(Refresh, &'a crate::Query, &'a super::refresh::Refreshes),
+    StoredStatus,
+    StoredRevision(&'a str, &'a crate::Query),
     Diagnostics(Refresh),
     Revision(&'a str, Refresh),
     Optional(Refresh),
@@ -41,6 +44,7 @@ pub(crate) struct ProjectContext {
     pub connection: Connection,
     pub database: std::path::PathBuf,
     pub(super) input: InputState,
+    pub(super) files: Option<crate::application::query::Files>,
     pub repository: Repository,
     pub cache: ProjectCache,
     pub selected: SelectedProject,
@@ -53,6 +57,7 @@ pub(crate) struct Context<'a> {
     pub store: &'a CacheStore,
     pub options: &'a ProjectOptions,
     pub project: Option<ProjectContext>,
+    pub(super) leader: Option<super::refresh::Leader>,
     intent: Intent,
     started: Instant,
     // The process lease outlives project observers, connections and repository locks.
@@ -79,7 +84,12 @@ impl<'a> Context<'a> {
                 options.full,
                 false,
             ),
-            Plan::Project(refresh) => (Selection::Existing, false, refresh, false, false),
+            Plan::StoredStatus | Plan::StoredRevision(..) => {
+                (Selection::Existing, false, Refresh::None, false, false)
+            }
+            Plan::Read(refresh, ..) | Plan::Project(refresh) => {
+                (Selection::Existing, false, refresh, false, false)
+            }
             Plan::Diagnostics(refresh) => (Selection::Existing, false, refresh, false, false),
             Plan::Revision(_, refresh) => (Selection::Existing, false, refresh, false, false),
             Plan::Optional(refresh) => (Selection::Existing, true, refresh, false, false),
@@ -92,9 +102,10 @@ impl<'a> Context<'a> {
             store,
             options,
             project: None,
+            leader: None,
             intent: if initialize {
                 Intent::Initialize { full }
-            } else if matches!(plan, Plan::Diagnostics(_)) {
+            } else if matches!(plan, Plan::Diagnostics(_) | Plan::StoredStatus) {
                 Intent::Diagnostics
             } else {
                 Intent::Regular
@@ -117,11 +128,37 @@ impl<'a> Context<'a> {
             context._installation =
                 crate::infrastructure::installation::lease(store, true, cancel)?;
         }
-        context.project = Some(if let Plan::Revision(revision, refresh) = plan {
-            super::prepare::revision(store, selected, revision, refresh, cancel)?
-        } else {
-            super::prepare::project(store, selected, &context.intent, refresh, watch, cancel)?
-        });
+        if let Some(project) = super::cached::prepare(&mut context, &selected, plan, cancel)? {
+            context.project = Some(project);
+            return Ok(context);
+        }
+        let shared = context
+            .leader
+            .as_ref()
+            .map_or(cancel, |leader| &leader.cancel);
+        let _scope = index::BusyScope::enter(shared);
+        let prepared = (|| {
+            let maintenance = maintenance::run(store, &selected, now_seconds()?, shared)?;
+            let mut project = if let Plan::Revision(revision, _)
+            | Plan::StoredRevision(revision, _) = plan
+            {
+                super::prepare::revision(store, selected, revision, refresh, shared)?
+            } else {
+                super::prepare::project(store, selected, &context.intent, refresh, watch, shared)?
+            };
+            project.maintenance = maintenance;
+            Ok(project)
+        })();
+        if let Some(leader) = &context.leader {
+            leader.seal();
+        }
+        if let Err(error) = &prepared
+            && let Some(leader) = context.leader.take()
+        {
+            leader.finish(Err(error), None);
+            cancel.check()?;
+        }
+        context.project = Some(prepared?);
         Ok(context)
     }
 
@@ -130,7 +167,34 @@ impl<'a> Context<'a> {
         cancel: &Cancellation,
         progress: &mut dyn FnMut(&Progress) -> Result<()>,
     ) -> Result<()> {
-        let result = self.synchronize_inner(cancel, progress);
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|p| !p.connection.is_autocommit())
+        {
+            return Ok(());
+        }
+        let leader = self.leader.take();
+        let shared = leader.as_ref().map_or(cancel, |leader| &leader.cancel);
+        let _scope = index::BusyScope::enter(shared);
+        let mut delivery = Ok(());
+        let result = self.synchronize_inner(shared, &mut |event| {
+            let Some(leader) = &leader else {
+                return progress(event);
+            };
+            if delivery.is_ok() && !cancel.is_cancelled() {
+                delivery = progress(event);
+                if delivery.is_err() {
+                    leader.detach_caller();
+                }
+            }
+            shared.check()
+        });
+        if let Some(leader) = leader {
+            leader.finish(result.as_ref().map(|_| ()), self.project.as_ref());
+            delivery?;
+            cancel.check()?;
+        }
         if let Some(project) = &mut self.project
             && project.input.watching()
         {
@@ -169,11 +233,11 @@ impl<'a> Context<'a> {
             let _writer = project.cache.writer(cancel)?;
             let outcome = analysis::run(
                 analysis::Session {
-                    store: self.store,
                     selected: &project.selected,
                     cache: &project.cache,
                     database: &project.database,
                     started: self.started,
+                    maintenance: project.maintenance.clone(),
                 },
                 &mut project.connection,
                 InitOptions {
@@ -220,8 +284,6 @@ impl<'a> Context<'a> {
             state.analysis_checkpoint = checkpoint;
             state.analysis_error = error;
             project.selected.history = Some(state);
-            project.maintenance =
-                maintenance::run(self.store, &project.selected, now_seconds()?, cancel)?;
         }
         project.cache.touch()?;
         self.intent.synchronized();
@@ -244,7 +306,6 @@ impl<'a> Context<'a> {
         }
         cancel.check()?;
         index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
-        index::observe_cancellation(&project.connection, cancel)?;
         let snapshot = project.connection.unchecked_transaction()?;
         let (generation, indexed_at) = index::require_committed(&snapshot)?;
         let coverage = index::coverage(&snapshot)?;
@@ -267,7 +328,7 @@ impl<'a> Context<'a> {
             unresolved_count: coverage.unresolved,
             coverage,
         };
-        index::stop_observing(&snapshot)?;
+        let _cleanup = index::BusyScope::cleanup();
         snapshot.finish()?;
         Ok(metadata)
     }

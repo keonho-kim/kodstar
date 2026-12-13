@@ -24,7 +24,7 @@ fn cpp_namespace_queries_do_not_scan_unrelated_symbols() -> Result<(), Box<dyn s
         &Cancellation::default(),
         &mut |_| Ok(()),
     )?;
-    let c = index::open(
+    let mut c = index::open(
         &std::path::Path::new(&report.cache).join("index.sqlite"),
         &root,
         false,
@@ -53,8 +53,8 @@ fn cpp_namespace_queries_do_not_scan_unrelated_symbols() -> Result<(), Box<dyn s
         )?,
         1
     );
-    c.progress_handler(0, None::<fn() -> bool>)?;
     drop(sql);
+    c.progress_handler(0, None::<fn() -> bool>)?;
     drop(c);
     temporary.close()?;
     Ok(())

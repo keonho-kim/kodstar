@@ -16,18 +16,22 @@ use crate::domain::{
     query::{QueryOptions, Refresh},
     results::{QuerySink, QuerySummary},
 };
-use crate::infrastructure::{cache::CacheStore, history::checkpoints, index};
+use crate::infrastructure::{history::checkpoints, index};
 use rusqlite::Connection;
 use std::time::Instant;
 
 pub(crate) fn run(
-    store: &CacheStore,
     project: &mut ProjectContext,
     since: &str,
     options: &QueryOptions,
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
 ) -> Result<QuerySummary> {
+    let current = project
+        .connection
+        .is_autocommit()
+        .then(|| project.connection.unchecked_transaction())
+        .transpose()?;
     let from = checkpoints::resolve(&project.repository.connection, since)?;
     let to = checkpoints::head(&project.repository.connection)?
         .ok_or_else(|| Error::not_found("current checkpoint is missing"))?;
@@ -71,11 +75,12 @@ pub(crate) fn run(
         }
         project.repository.release();
         sink.begin(&metadata)?;
-        let summary = QuerySummary {
+        let mut summary = QuerySummary {
             complete: true,
             unresolved_count: metadata.unresolved_count,
             ..QuerySummary::default()
         };
+        summary.include_coverage(&metadata.coverage);
         sink.finish(&summary)?;
         return Ok(summary);
     }
@@ -86,13 +91,35 @@ pub(crate) fn run(
         state.analysis_checkpoint = Some(state.checkpoint.clone());
     }
     let path = project.cache.directory.join("past.sqlite");
-    let writer = project.cache.writer(cancel)?;
+    let writer = (options.refresh != Refresh::None)
+        .then(|| project.cache.writer(cancel))
+        .transpose()?;
     let mut before = index::open(
         &path,
         &selected.root,
         options.refresh != Refresh::None,
         selected.settings.db_cache_bytes,
     )?;
+    if options.refresh != Refresh::None {
+        analysis::run(
+            analysis::Session {
+                selected: &selected,
+                cache: &project.cache,
+                database: &path,
+                started: Instant::now(),
+                maintenance: project.maintenance.clone(),
+            },
+            &mut before,
+            InitOptions::default(),
+            cancel,
+            &mut |event| sink.progress(event),
+        )?;
+    }
+    for connection in [&before, &project.connection] {
+        index::limit_reads(connection, selected.settings.memory_budget)?;
+    }
+    let before = before.transaction()?;
+    let after = &project.connection;
     if options.refresh == Refresh::None {
         index::require_committed(&before)?;
         index::require_history(
@@ -107,35 +134,7 @@ pub(crate) fn run(
                 "previous checkpoint analysis is not cached; retry without --no-refresh",
             ));
         }
-    } else {
-        analysis::run(
-            analysis::Session {
-                store,
-                selected: &selected,
-                cache: &project.cache,
-                database: &path,
-                started: Instant::now(),
-            },
-            &mut before,
-            InitOptions::default(),
-            cancel,
-            &mut |event| sink.progress(event),
-        )?;
     }
-    changes(
-        &project.repository.connection,
-        from,
-        to,
-        &before,
-        &project.connection,
-        cancel,
-    )?;
-    for connection in [&before, &project.connection] {
-        index::limit_reads(connection, selected.settings.memory_budget)?;
-        index::observe_cancellation(connection, cancel)?;
-    }
-    let before = before.transaction()?;
-    let after = project.connection.transaction()?;
     let before_environment: (String, u32, u32) = before.query_row(
         "SELECT config_hash,extraction_version,relation_registry_version FROM metadata",
         [],
@@ -151,8 +150,16 @@ pub(crate) fn run(
             "comparison analysis environments differ; retry without --no-refresh",
         ));
     }
+    changes(
+        &project.repository.connection,
+        from,
+        to,
+        &before,
+        &project.connection,
+        cancel,
+    )?;
     let mut metadata = crate::application::query::metadata::read(
-        &after,
+        after,
         &project.selected,
         project.refresh,
         project.maintenance.clone(),
@@ -160,23 +167,29 @@ pub(crate) fn run(
     if let Some(state) = &mut metadata.history {
         state.comparison = Some(Comparison {
             before_coverage: Some(index::coverage(&before)?),
-            after_coverage: Some(index::coverage(&after)?),
+            after_coverage: Some(index::coverage(after)?),
             configuration: Some(before_environment.0),
             extraction_version: Some(before_environment.1),
             from: Some(checkpoints::display(from)),
             to: checkpoints::display(to),
         });
     }
+    if !project.repository.connection.is_autocommit() {
+        project.repository.connection.execute_batch("ROLLBACK")?;
+    }
     drop(writer);
     project.repository.release();
     sink.begin(&metadata)?;
     let mut output = rows::Output::new(options, &selected.settings, cancel, sink);
     output.emit(&before, &selected, &checkpoints::display(from))?;
-    output.emit(&after, &project.selected, &checkpoints::display(to))?;
-    index::stop_observing(&before)?;
-    index::stop_observing(&after)?;
+    output.emit(after, &project.selected, &checkpoints::display(to))?;
+    let _cleanup = index::BusyScope::cleanup();
     before.finish()?;
-    after.finish()?;
+    if let Some(tx) = current {
+        tx.finish()?;
+    } else {
+        after.execute_batch("ROLLBACK")?;
+    }
     let summary = output.finish()?;
     Ok(summary)
 }

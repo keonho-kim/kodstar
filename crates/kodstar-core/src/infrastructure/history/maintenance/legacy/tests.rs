@@ -38,7 +38,7 @@ fn shared_conversion_preserves_version_and_contents_on_failure() -> Result<()> {
         .into_iter()
         .flat_map(|version| ["cancel", "corrupt", "unknown", "full"].map(|mode| (version, mode)))
     {
-        let connection = legacy_shared(version)?;
+        let mut connection = legacy_shared(version)?;
         let cancel = Cancellation::default();
         if mode == "cancel" {
             let token = cancel.clone();

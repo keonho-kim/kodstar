@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             target: aarch64-apple-darwin
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
@@ -47,6 +47,8 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends zstd libxml2-dev zlib1g-dev
+          else
+            brew install z3 zstd
           fi
           bash scripts/release/toolchain.sh "$TARGET" "$RUNNER_TEMP/kodstar-native"
           printf 'LLVM_CONFIG_PATH=%s\n' "$RUNNER_TEMP/kodstar-native/llvm/bin/llvm-config" >> "$GITHUB_ENV"
@@ -62,13 +64,10 @@ jobs:
           rustup toolchain install "$toolchain" --profile minimal
           host="$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')"
           test "$host" = "$TARGET"
-          link_args=()
           if [[ "$RUNNER_OS" == macOS ]]; then
-            # The macOS archive contains LLVM bitcode and needs the matching LTO reader.
-            export MACOSX_DEPLOYMENT_TARGET=14.0
-            link_args=(-C "link-arg=-Wl,-lto_library,$RUNNER_TEMP/kodstar-native/llvm/lib/libLTO.dylib")
+            export MACOSX_DEPLOYMENT_TARGET=26.0
           fi
-          rustup run "$toolchain" cargo rustc --locked --profile dist -p kodstar-cli --bin kodstar -- "${link_args[@]}"
+          rustup run "$toolchain" cargo build --locked --profile dist -p kodstar-cli --bin kodstar
 
       - name: Verify and package distribution
         run: |

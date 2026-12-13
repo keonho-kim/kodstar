@@ -17,6 +17,7 @@ use crate::domain::{
 use crate::infrastructure::{cache::paths::encoding, index};
 
 pub(crate) struct Query<'a> {
+    pub(in crate::application) refreshes: &'a super::refresh::Refreshes,
     pub query: &'a Request,
     pub options: &'a QueryOptions,
     pub sink: &'a mut dyn QuerySink,
@@ -27,22 +28,27 @@ impl CommandHandler for Query<'_> {
         self.options.validate(self.query)
     }
     fn plan(&self) -> Plan<'_> {
-        self.options
-            .revision
-            .as_deref()
-            .map_or(Plan::Project(self.options.refresh), |revision| {
-                Plan::Revision(revision, self.options.refresh)
-            })
+        match (
+            self.query,
+            self.options.revision.as_deref(),
+            self.options.refresh,
+        ) {
+            (Request::Changes { .. }, _, Refresh::None) => {
+                Plan::Read(Refresh::None, self.query, self.refreshes)
+            }
+            (Request::Changes { .. }, _, refresh) => Plan::Project(refresh),
+            (_, Some(revision), Refresh::None) => Plan::StoredRevision(revision, self.query),
+            (_, Some(revision), refresh) => Plan::Revision(revision, refresh),
+            (_, None, refresh) => Plan::Read(refresh, self.query, self.refreshes),
+        }
     }
     fn progress(&mut self, event: &Progress) -> Result<()> {
         self.sink.progress(event)
     }
     fn execute(self, context: &mut Context<'_>, cancel: &Cancellation) -> Result<QuerySummary> {
-        let store = context.store;
         let project = context.required()?;
         if let Request::Changes { since } = self.query {
             return crate::application::history::impact::run(
-                store,
                 project,
                 since,
                 self.options,
@@ -51,8 +57,12 @@ impl CommandHandler for Query<'_> {
             );
         }
         index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
-        index::observe_cancellation(&project.connection, cancel)?;
-        let snapshot = project.connection.transaction()?;
+        let transaction = project
+            .connection
+            .is_autocommit()
+            .then(|| project.connection.unchecked_transaction())
+            .transpose()?;
+        let snapshot = &project.connection;
         if matches!(self.query, Request::Explain { .. }) && project.selected.snapshot.is_none() {
             let checkpoint: Option<String> =
                 snapshot.query_row("SELECT checkpoint FROM metadata", [], |row| row.get(0))?;
@@ -65,8 +75,9 @@ impl CommandHandler for Query<'_> {
             project.selected.snapshot = Some(project.repository.snapshot(id));
         }
         let result = query::run(
-            &snapshot,
+            snapshot,
             query::ReadScope {
+                files: project.files.take(),
                 selected: &project.selected,
                 maintenance: project.maintenance.clone(),
                 repository: Some(&mut project.repository),
@@ -76,8 +87,12 @@ impl CommandHandler for Query<'_> {
             cancel,
             self.sink,
         );
-        index::stop_observing(&snapshot)?;
-        snapshot.finish()?;
+        let _cleanup = index::BusyScope::cleanup();
+        if let Some(tx) = transaction {
+            tx.finish()?;
+        } else {
+            snapshot.execute_batch("ROLLBACK")?;
+        }
         result
     }
 }
@@ -90,7 +105,11 @@ pub(crate) struct Status<'a> {
 impl CommandHandler for Status<'_> {
     type Output = QuerySummary;
     fn plan(&self) -> Plan<'_> {
-        Plan::Diagnostics(self.refresh)
+        if !self.doctor && self.refresh == Refresh::None {
+            Plan::StoredStatus
+        } else {
+            Plan::Diagnostics(self.refresh)
+        }
     }
     fn progress(&mut self, event: &Progress) -> Result<()> {
         self.sink.progress(event)
@@ -98,12 +117,16 @@ impl CommandHandler for Status<'_> {
     fn execute(self, context: &mut Context<'_>, cancel: &Cancellation) -> Result<QuerySummary> {
         let project = context.required()?;
         index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
-        index::observe_cancellation(&project.connection, cancel)?;
-        let snapshot = project.connection.transaction()?;
+        let transaction = project
+            .connection
+            .is_autocommit()
+            .then(|| project.connection.unchecked_transaction())
+            .transpose()?;
+        let snapshot = &project.connection;
         let (generation,indexed_at,last_update,last_error,relation_registry_version): (i64,u64,String,Option<String>,u32) = snapshot.query_row(
             "SELECT generation,indexed_at,last_update,last_error,relation_registry_version FROM metadata WHERE singleton=1", [],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
-        let coverage = index::coverage(&snapshot)?;
+        let coverage = index::coverage(snapshot)?;
         let integrity = if self.doctor {
             project.repository.verify(cancel)?;
             let check: String = snapshot.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
@@ -116,10 +139,10 @@ impl CommandHandler for Status<'_> {
             if keys.query([])?.next()?.is_some() {
                 return Err(Error::operation("index foreign-key check failed"));
             }
-            index::dictionary::verify(&snapshot)?;
-            index::atoms::verify(&snapshot)?;
-            index::dependencies::verify(&snapshot)?;
-            index::relations::verify(&snapshot)?;
+            index::dictionary::verify(snapshot)?;
+            index::atoms::verify(snapshot)?;
+            index::dependencies::verify(snapshot)?;
+            index::relations::verify(snapshot)?;
             Some(check)
         } else {
             None
@@ -179,8 +202,12 @@ impl CommandHandler for Status<'_> {
             summary.reasons.push("analysis_unpublished");
         }
         self.sink.finish(&summary)?;
-        index::stop_observing(&snapshot)?;
-        snapshot.finish()?;
+        let _cleanup = index::BusyScope::cleanup();
+        if let Some(tx) = transaction {
+            tx.finish()?;
+        } else {
+            snapshot.execute_batch("ROLLBACK")?;
+        }
         Ok(summary)
     }
 }

@@ -32,7 +32,6 @@ pub(crate) mod statistics;
 mod write;
 
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, Row};
 
@@ -45,7 +44,7 @@ use crate::infrastructure::cache::paths::{encoding, path_bytes, path_from_bytes}
 pub(crate) use facts::{FactWriter, FileFacts};
 pub(crate) use previous::PreviousFiles;
 pub(crate) use reader::{BATCH_IDS, SymbolReader, symbol};
-pub(crate) use runtime::{limit_reads, observe_cancellation, stop_observing};
+pub(crate) use runtime::{BusyScope, bind_wait, limit_reads};
 pub(crate) use statistics::Update as CoverageUpdate;
 pub(crate) use write::{FileRecord, clear_file};
 
@@ -87,17 +86,7 @@ pub(crate) fn open(
     writable: bool,
     cache_bytes: usize,
 ) -> Result<Connection> {
-    open_mode(path, root, writable, writable, cache_bytes)
-}
-
-fn open_mode(
-    path: &Path,
-    root: &Path,
-    writable: bool,
-    create: bool,
-    cache_bytes: usize,
-) -> Result<Connection> {
-    if !create && !path.is_file() {
+    if !writable && !path.is_file() {
         return Err(Error::not_found("no index found; run kodstar init first"));
     }
     if path
@@ -106,23 +95,27 @@ fn open_mode(
     {
         return Err(Error::operation("refusing symlink index database"));
     }
-    let flags = if create {
+    let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
-    } else if writable {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut connection = Connection::open_with_flags(path, flags)
         .map_err(|error| Error::caused_by(format!("open index {}", path.display()), error))?;
-    connection.busy_timeout(Duration::from_secs(5))?;
+    crate::infrastructure::index::bind_wait(&mut connection)?;
+    // Indexed lookups change keys on every row. Keep their plans stable across
+    // rebindings, including SQL run by virtual-table cursors on this handle.
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+        true,
+    )?;
     connection.pragma_update(None, "foreign_keys", true)?;
     connection.pragma_update(None, "trusted_schema", false)?;
     connection.pragma_update(None, "temp_store", "FILE")?;
     display_path::register(&connection)?;
     atoms::register(&connection)?;
     dependencies::register(&connection)?;
-    packed::register(&connection)?;
+    packed::register_modules(&connection)?;
     // Compact rows and disk staging share the budget with prepared lookups and block codecs.
     let page_cache_bytes = if writable {
         cache_bytes.div_ceil(4)
@@ -137,7 +130,7 @@ fn open_mode(
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let application: u32 =
         connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    if create && version == 0 && application == 0 {
+    if writable && version == 0 && application == 0 {
         let existing: i64 = connection.query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
             [],
@@ -178,19 +171,25 @@ fn open_mode(
     if writable {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
-        connection.execute_batch(
-            "CREATE TEMP TABLE dictionary_retirements(id INTEGER PRIMARY KEY);
-            CREATE TEMP TRIGGER dictionary_retire_lookup BEFORE DELETE ON main.lookup_pages BEGIN
+    }
+    Ok(connection)
+}
+
+/// Install tracking before the first mutation. Repeated watch scans share the connection.
+pub(crate) fn prepare_write(connection: &Connection) -> Result<()> {
+    packed::prepare_changes(connection)?;
+    connection.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS dictionary_retirements(id INTEGER PRIMARY KEY);
+            CREATE TEMP TRIGGER IF NOT EXISTS dictionary_retire_lookup BEFORE DELETE ON main.lookup_pages BEGIN
                 INSERT OR IGNORE INTO dictionary_retirements SELECT first FROM kodstar_lookup_page_keys(OLD.payload,OLD.group_id*128+OLD.count-1);
             END;
-            CREATE TEMP TRIGGER dictionary_retire_lookup_update BEFORE UPDATE OF payload ON main.lookup_pages WHEN OLD.payload<>NEW.payload BEGIN
+            CREATE TEMP TRIGGER IF NOT EXISTS dictionary_retire_lookup_update BEFORE UPDATE OF payload ON main.lookup_pages WHEN OLD.payload<>NEW.payload BEGIN
                 INSERT OR IGNORE INTO dictionary_retirements
                     SELECT first FROM kodstar_lookup_page_keys(OLD.payload,OLD.group_id*128+OLD.count-1)
                     EXCEPT SELECT first FROM kodstar_lookup_page_keys(NEW.payload,NEW.group_id*128+NEW.count-1);
             END;",
-        )?;
-    }
-    Ok(connection)
+    )?;
+    Ok(())
 }
 
 pub(crate) fn require_committed(connection: &Connection) -> Result<(i64, u64)> {

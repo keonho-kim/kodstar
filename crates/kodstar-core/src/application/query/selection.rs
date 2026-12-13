@@ -18,7 +18,7 @@ use crate::application::workspace::SelectedProject;
 
 use super::reached;
 
-pub(super) fn requested_files(
+pub(crate) fn requested_files(
     connection: &Connection,
     selected: &SelectedProject,
     query: &Query,
@@ -50,7 +50,7 @@ fn file_id(connection: &Connection, selected: &SelectedProject, file: &Path) -> 
     };
     connection
         .query_row(
-            "SELECT id FROM files WHERE path=?1",
+            "SELECT id FROM files_rows WHERE path=?1",
             [path_bytes(&path)],
             |row| row.get(0),
         )

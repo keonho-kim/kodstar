@@ -53,6 +53,10 @@ pub(super) fn scan(
 ) -> Result<Option<(i64, Rows)>> {
     let find = |col| filters.iter().find(|(k, _)| *k == col).map(|(_, v)| v);
     let block = if let Some(id) = find(0) {
+        // An exact ID maps to at most one block, including for a miss in that block.
+        if after != 0 {
+            return Ok(None);
+        }
         addresses::find(c, id, after)?
     } else if let Some(value) = find(1) {
         routes.next(c, 1, value, after)?

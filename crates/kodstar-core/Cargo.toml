@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 kodstar-clang.workspace = true
 notify.workspace = true
+tempfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
@@ -57,7 +58,6 @@ tree-sitter-toml-ng.workspace = true
 workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 criterion.workspace = true
 proptest.workspace = true
 loom.workspace = true

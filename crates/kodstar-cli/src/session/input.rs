@@ -14,7 +14,7 @@ pub(super) struct Input {
     buffer: Vec<u8>,
     discarding: bool,
 }
-enum Read {
+pub(crate) enum Read {
     Bytes(usize),
     Pending,
     Eof,
@@ -72,7 +72,7 @@ impl Input {
 }
 
 #[cfg(unix)]
-fn read(buffer: &mut [u8]) -> Result<Read> {
+pub(crate) fn read(buffer: &mut [u8]) -> Result<Read> {
     use nix::{
         errno::Errno,
         poll::{PollFd, PollFlags, poll},

@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 pub(super) fn verify_system(identity: &str) -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("CARGO_CFG_TARGET_OS")? == "macos"
-        && identity != "08147105c1fa85023262c776f59cc4672d4f01b25f59ee6248eaec6f158cbe38"
+        && identity != "2f640c2cf3586151f177e1ad2efc9adc59c0f93aaa56bdcb9869c6c9d0fa00ee"
     {
-        return Err("Darwin resource inputs differ from the pinned Zig 0.17.0 source tree".into());
+        return Err("Darwin resource inputs differ from the pinned Zig 0.17.1 source tree".into());
     }
     Ok(())
 }
@@ -28,11 +28,11 @@ pub(super) fn roots(
     if std::env::var("CARGO_CFG_TARGET_OS")? == "macos" {
         let zig = std::env::var_os("KODSTAR_ZIG_LIB_PATH")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/opt/homebrew/Cellar/zig/0.17.0/lib/zig"));
+            .unwrap_or_else(|| PathBuf::from("/opt/homebrew/Cellar/zig/0.17.1/lib/zig"));
         let headers = zig.join("libc/include/any-darwin-any");
         if !headers.join("stdio.h").is_file() {
             return Err(
-                "Zig 0.17.0 Darwin header inputs required; set KODSTAR_ZIG_LIB_PATH".into(),
+                "Zig 0.17.1 Darwin header inputs required; set KODSTAR_ZIG_LIB_PATH".into(),
             );
         }
         roots.push(("system", headers));

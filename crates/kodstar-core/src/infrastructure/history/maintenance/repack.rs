@@ -17,14 +17,14 @@ mod tests;
 pub(super) fn run(c: &Connection, cancel: &Cancellation) -> Result<()> {
     let transaction = c.unchecked_transaction()?;
     let outcome = compact(&transaction, cancel);
-    crate::infrastructure::index::stop_observing(&transaction)?;
+    let _cleanup = crate::infrastructure::index::BusyScope::cleanup();
     if let Err(error) = outcome {
         transaction.finish()?;
         return Err(error);
     }
     cancel.check()?;
     transaction.commit()?;
-    crate::infrastructure::index::observe_cancellation(c, cancel)
+    Ok(())
 }
 
 fn compact(c: &Connection, cancel: &Cancellation) -> Result<()> {

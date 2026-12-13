@@ -16,7 +16,6 @@ pub(super) struct Previous {
 
 pub(super) struct Catalog<'conn> {
     previous: Statement<'conn>,
-    observed: Statement<'conn>,
 }
 
 impl<'conn> Catalog<'conn> {
@@ -25,7 +24,6 @@ impl<'conn> Catalog<'conn> {
             previous: c.prepare(
                 "SELECT blob,size,modified,changed,mode,kind FROM working WHERE path=?1",
             )?,
-            observed: c.prepare("INSERT INTO observed VALUES(?1,?2,?3,?4,?5,?6,?7)")?,
         })
     }
     pub fn previous(&mut self, path: &[u8]) -> Result<Option<Previous>> {
@@ -45,6 +43,26 @@ impl<'conn> Catalog<'conn> {
         self.previous.clear_bindings();
         row
     }
+}
+
+pub(super) struct Updates<'conn> {
+    pub contents: crate::infrastructure::history::content::blobs::Writer<'conn>,
+    observed: Statement<'conn>,
+}
+
+impl<'conn> Updates<'conn> {
+    pub fn new(c: &'conn Connection) -> crate::Result<Self> {
+        c.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS observed AS SELECT * FROM working WHERE 0;
+             CREATE UNIQUE INDEX IF NOT EXISTS temp.observed_path ON observed(path);
+             DELETE FROM observed;",
+        )?;
+        Ok(Self {
+            contents: crate::infrastructure::history::content::blobs::Writer::new(c)?,
+            observed: c.prepare("INSERT INTO observed VALUES(?1,?2,?3,?4,?5,?6,?7)")?,
+        })
+    }
+
     pub fn observe(&mut self, params: impl Params) -> Result<()> {
         let result = self.observed.execute(params).map(|_| ());
         self.observed.clear_bindings();

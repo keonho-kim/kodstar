@@ -22,7 +22,8 @@ use std::ffi::CString;
 pub const HEADER_NOTICES_ZSTD: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/header-notices.zst"));
 
-pub const VERSION: &str = "23.1.4";
+/// LLVM version checked against the build inputs by the native toolchain.
+pub const VERSION: &str = env!("KODSTAR_CLANG_VERSION");
 pub const RESOURCE_ID: &str = env!("KODSTAR_CLANG_RESOURCE_ID");
 pub const ENGINE_ID: &str = env!("KODSTAR_CLANG_ENGINE_ID");
 

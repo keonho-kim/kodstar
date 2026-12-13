@@ -13,7 +13,7 @@ Usage: kodstar [OPTIONS] [COMMAND]
 Commands:
   init       Initialize local history and analyze the captured source state
   uninstall  Remove installation, settings, caches and registered project histories
-  serve      Serve versioned stdio requests for external tools
+  serve      Serve JSONL over stdio or MCP over stdio and HTTP
   watch      Watch saved files and publish successful updates until interrupted
   cache      Inspect and manage project caches
   symbols    List definitions in a file

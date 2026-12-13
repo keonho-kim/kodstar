@@ -78,16 +78,23 @@ pub(crate) fn command() -> Command {
         )
         .subcommand(
             Command::new("serve")
-                .about("Serve versioned stdio requests for external tools")
-                .long_about("Run a protocol 2 session for external tools using newline-delimited JSON on stdin/stdout. \
+                .about("Serve JSONL over stdio or MCP over stdio and HTTP")
+                .long_about("Use --protocol mcp --transport stdio or http with --root. Grant --access write for project edits or --access admin for installation management. HTTP binds only to loopback and prints the token file location on stderr. Use --stdio for a protocol 2 session for external tools using newline-delimited JSON on stdin/stdout. \
                     Results, progress, and completion events go to stdout; process diagnostics go to stderr.\n\nThe \
                     session owns its worker and cancellation lifecycle. Close stdin or send a shutdown request to \
                     finish. Merely starting the session does not initialize a source project.")
-                .after_long_help("Examples:\n  kodstar serve --stdio\n  kodstar serve --stdio < requests.jsonl")
+                .after_long_help("Examples:\n  kodstar serve --stdio\n  kodstar serve --stdio < requests.jsonl\n  kodstar serve --protocol mcp --transport stdio --root .\n  kodstar serve --protocol mcp --transport http --root . --bind 127.0.0.1:8765")
                 .arg(
                     options::flag("stdio", "Use line-delimited JSON requests on stdin/stdout")
-                        .required(true),
-                ),
+                        .required_unless_present("protocol").conflicts_with_all(["protocol","transport","root","bind"]),
+                )
+                .arg(clap::Arg::new("protocol").long("protocol").help("Select the Model Context Protocol server").value_parser(["mcp"]).requires_all(["transport","root"]))
+                .arg(clap::Arg::new("transport").long("transport").help("Use MCP over standard I/O or Streamable HTTP").value_parser(["stdio","http"]).requires("protocol"))
+                .arg(clap::Arg::new("root").long("root").help("Bind MCP to one project directory").value_parser(clap::value_parser!(std::path::PathBuf)).requires("protocol"))
+                .arg(clap::Arg::new("access").long("access")
+                    .help("Maximum MCP privilege (default source). Admin permits uninstall and deletion of every registered history")
+                    .value_parser(["current","history","source","write","admin"]).requires("protocol"))
+                .arg(clap::Arg::new("bind").long("bind").help("HTTP loopback address and port (default 127.0.0.1:8765)").value_parser(clap::value_parser!(std::net::SocketAddr)).requires("protocol")),
         )
         .subcommand(options::format(options::project(
             Command::new("watch")

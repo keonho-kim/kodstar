@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn cancellation_during_spill_stops_before_the_working_set_is_copied() -> Result<()> {
-        let connection = rusqlite::Connection::open_in_memory()?;
+        let mut connection = rusqlite::Connection::open_in_memory()?;
         connection.execute_batch("CREATE TEMP TABLE q_nodes(id INTEGER PRIMARY KEY);CREATE TEMP TABLE q_externals(name TEXT PRIMARY KEY);")?;
         let cancel = Cancellation::default();
         let token = cancel.clone();

@@ -91,6 +91,14 @@ pub(crate) fn select(
             Error::not_found("no registered project found; run kodstar init first")
         })?
     };
+    if let Some((expected, _)) = &store.bound
+        && (&root != expected
+            || options.config.is_some()
+            || cwd != root
+            || matches!(selection, Selection::Init(Some(_))))
+    {
+        return Err(Error::argument("request outside bound project"));
+    }
     if matches!(selection, Selection::Init(_)) && root.parent().is_none() {
         return Err(Error::argument(
             "refusing to initialize the filesystem root; choose a project directory",
@@ -98,6 +106,7 @@ pub(crate) fn select(
     }
     let config = options.config.as_ref().map(|path| cwd.join(path));
     let settings = Settings::load(&store.home, config.as_deref(), &options.overrides)?;
+    cancel.set_lock_timeout(settings.lock_timeout_ms);
     Ok(SelectedProject {
         root,
         cwd,

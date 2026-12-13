@@ -64,15 +64,16 @@ pub(super) fn refresh(c: &Connection, generation: i64, update: Update) -> Result
 }
 
 pub(super) fn read(connection: &Connection) -> Result<Coverage> {
-    connection
-        .query_row(
-            "SELECT c.scanned_files,c.analyzed_files,c.skipped_files,c.unsupported_files,
-                c.source_bytes,c.symbols,c.relationships,c.unresolved
+    let (mut coverage, diagnostics, native) = connection.query_row(
+        "SELECT c.scanned_files,c.analyzed_files,c.skipped_files,c.unsupported_files,
+                c.source_bytes,c.symbols,c.relationships,c.unresolved,
+                EXISTS(SELECT 1 FROM diagnostics),EXISTS(SELECT 1 FROM native_analysis)
          FROM coverage c JOIN metadata m ON m.generation=c.generation
          WHERE c.singleton=1 AND m.singleton=1",
-            [],
-            |row| {
-                Ok(Coverage {
+        [],
+        |row| {
+            Ok((
+                Coverage {
                     scanned_files: row.get(0)?,
                     analyzed_files: row.get(1)?,
                     skipped_files: row.get(2)?,
@@ -88,16 +89,30 @@ pub(super) fn read(connection: &Connection) -> Result<Coverage> {
                     configuration_incomplete_files: 0,
                     native_incomplete_files: 0,
                     native_limited_files: 0,
-                })
-            },
-        )
-        .map(|mut coverage| {
-            coverage.failed_files = super::failures::count(connection)?;
-            coverage.partial_files = connection.query_row("SELECT COUNT(DISTINCT file_id) FROM diagnostics WHERE code IN ('source_syntax_partial','source_macro_incomplete')", [], |r| r.get(0))?;
-            coverage.fragment_files = connection.query_row("SELECT COUNT(DISTINCT file_id) FROM diagnostics WHERE code IN ('source_fragment_context','unexpanded_native_macros')", [], |r| r.get(0))?;
-            coverage.configuration_incomplete_files = connection.query_row("SELECT COUNT(DISTINCT file_id) FROM diagnostics WHERE code IN ('configuration_incomplete','external_configuration')", [], |r| r.get(0))?;
-            (coverage.native_incomplete_files, coverage.native_limited_files) = connection.query_row(
-                "SELECT COALESCE(SUM(status='incomplete'),0),COALESCE(SUM(status='limited'),0) FROM native_analysis", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
-            Ok::<_, crate::domain::diagnostics::Error>(coverage)
-        })?
+                },
+                row.get::<_, bool>(8)?,
+                row.get::<_, bool>(9)?,
+            ))
+        },
+    )?;
+    // The common clean snapshot needs no DISTINCT sets. A file can belong to
+    // multiple categories, but multiple diagnoses within one category count once.
+    if diagnostics {
+        (coverage.failed_files, coverage.partial_files, coverage.fragment_files,
+         coverage.configuration_incomplete_files) = connection.query_row(
+            "SELECT COUNT(DISTINCT file_id) FILTER (WHERE code IN
+                ('source_syntax_error','source_encoding_error','source_analysis_limit',
+                 'unsupported_source_construct','configuration_invalid')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_syntax_partial','source_macro_incomplete')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_fragment_context','unexpanded_native_macros')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('configuration_incomplete','external_configuration'))
+             FROM diagnostics",
+            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    }
+    if native {
+        (coverage.native_incomplete_files, coverage.native_limited_files) = connection.query_row(
+            "SELECT COALESCE(SUM(status='incomplete'),0),COALESCE(SUM(status='limited'),0) FROM native_analysis",
+            [], |r| Ok((r.get(0)?,r.get(1)?)))?;
+    }
+    Ok(coverage)
 }

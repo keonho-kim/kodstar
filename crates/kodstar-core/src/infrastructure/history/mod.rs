@@ -9,6 +9,9 @@ pub(crate) mod checkpoints;
 pub(crate) mod content;
 pub(crate) mod inputs;
 mod maintenance;
+mod reader;
+use reader::stamp;
+use std::os::unix::fs::DirBuilderExt;
 pub(crate) mod paths;
 #[cfg(test)]
 mod storage_tests;
@@ -21,7 +24,6 @@ use crate::domain::{
 use crate::infrastructure::cache::locks::FileLock;
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const VERSION: u32 = 6;
 const APPLICATION: u32 = 0x4b534852;
@@ -50,20 +52,39 @@ pub(crate) struct Snapshot {
     pub id: i64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenMode {
+    Existing,
+    Initialize,
+    CreateNew,
+    Upgrade,
+}
+
 impl Repository {
     pub fn exists(root: &Path) -> bool {
         root.join(".kodstar/repository.sqlite").is_file()
     }
 
     pub fn open(root: &Path, create: bool, cancel: &Cancellation) -> Result<Self> {
-        Self::open_mode(root, create, false, cancel)
+        let mode = if create {
+            OpenMode::Initialize
+        } else {
+            OpenMode::Existing
+        };
+        Self::open_mode(root, mode, cancel)
     }
 
     pub fn upgrade(root: &Path, cancel: &Cancellation) -> Result<Self> {
-        Self::open_mode(root, false, true, cancel)
+        Self::open_mode(root, OpenMode::Upgrade, cancel)
     }
 
-    fn open_mode(root: &Path, create: bool, upgrade: bool, cancel: &Cancellation) -> Result<Self> {
+    pub(crate) fn create_new(root: &Path, cancel: &Cancellation) -> Result<Self> {
+        Self::open_mode(root, OpenMode::CreateNew, cancel)
+    }
+
+    fn open_mode(root: &Path, mode: OpenMode, cancel: &Cancellation) -> Result<Self> {
+        let create = matches!(mode, OpenMode::Initialize | OpenMode::CreateNew);
+        let upgrade = mode == OpenMode::Upgrade;
         let directory = root.join(".kodstar");
         if !directory.exists() {
             if !create {
@@ -71,18 +92,31 @@ impl Repository {
                     "project is not initialized; run kodstar init first",
                 ));
             }
-            std::fs::create_dir(&directory)
-                .map_err(|e| Error::io("create history directory", &directory, e))?;
-            #[cfg(unix)]
+            if let Err(error) = std::fs::DirBuilder::new().mode(0o700).create(&directory)
+                && error.kind() != std::io::ErrorKind::AlreadyExists
             {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
-                    .map_err(|e| Error::io("protect history directory", &directory, e))?;
+                return Err(Error::io("create history directory", &directory, error));
             }
         }
         paths::real_directory(&directory)?;
+        let before = stamp(&directory)?;
+        let lock = FileLock::acquire(&directory.join("repository.lock"), false, cancel)?;
+        paths::real_directory(&directory)?;
+        if before != stamp(&directory)? {
+            return Err(Error::operation(
+                "history directory changed during lock acquisition",
+            ));
+        }
         let database = directory.join("repository.sqlite");
-        let fresh = !database.exists();
+        paths::regular_database(&database)?;
+        let fresh = !database
+            .try_exists()
+            .map_err(|e| Error::io("check history database", &database, e))?;
+        if (!fresh && mode == OpenMode::CreateNew)
+            || (fresh && cancel.expected_repository().is_some())
+        {
+            return Err(Error::operation("bound repository changed"));
+        }
         if fresh {
             if !create {
                 return Err(Error::not_found(
@@ -100,8 +134,6 @@ impl Repository {
                 }
             }
         }
-        let lock = FileLock::acquire(&directory.join("repository.lock"), false, cancel)?;
-        paths::regular_database(&database)?;
         #[cfg(unix)]
         if fresh {
             use std::os::unix::fs::PermissionsExt;
@@ -114,14 +146,14 @@ impl Repository {
             } else {
                 OpenFlags::empty()
             };
-        let connection = Connection::open_with_flags(&database, flags)?;
+        let mut connection = Connection::open_with_flags(&database, flags)?;
         #[cfg(unix)]
         if fresh {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600))
                 .map_err(|e| Error::io("protect source history", &database, e))?;
         }
-        connection.busy_timeout(Duration::from_secs(5))?;
+        crate::infrastructure::index::bind_wait(&mut connection)?;
         connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 256 * 1024)?;
         connection.set_prepared_statement_cache_capacity(4);
         connection.execute_batch(
@@ -132,7 +164,12 @@ impl Repository {
         let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let application: u32 =
             connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        if let Some(expected) = cancel.expected_repository() {
+            reader::check_binding(&connection, expected)?;
+        }
         if fresh && version == 0 {
+            // Finish the bounded schema transaction even if cancellation arrives mid-DDL.
+            let _initializing = crate::infrastructure::index::BusyScope::cleanup();
             connection.execute_batch("BEGIN IMMEDIATE")?;
             connection.execute_batch(include_str!("schema.sql"))?;
             connection.execute_batch(include_str!("metadata.sql"))?;
@@ -167,8 +204,6 @@ impl Repository {
                     .map_err(|e| Error::io("persist history directory", path, e))?;
             }
         }
-        // Finish the bounded initial schema transaction before cancellation can interrupt SQL.
-        crate::infrastructure::index::observe_cancellation(&connection, cancel)?;
         let repository = Self {
             connection,
             root: root.to_path_buf(),
@@ -178,7 +213,7 @@ impl Repository {
             repository.verify(cancel)?;
             maintenance::repack(&repository.connection, cancel)?;
             maintenance::compact(&repository.connection, cancel)?;
-        } else {
+        } else if cancel.expected_repository().is_none() {
             checkout::recover(&repository, cancel)?;
         }
         Ok(repository)
@@ -198,7 +233,11 @@ impl Repository {
                 false,
                 cancel,
             )?);
-            checkout::recover(self, cancel)?;
+            if let Some(identity) = cancel.expected_repository() {
+                self.check_binding(identity)?;
+            } else {
+                checkout::recover(self, cancel)?;
+            }
         }
         Ok(())
     }
@@ -245,13 +284,16 @@ impl Repository {
 
 impl Snapshot {
     pub fn open(&self, cancel: &Cancellation) -> Result<Connection> {
-        let connection =
+        let mut connection =
             Connection::open_with_flags(&self.database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 256 * 1024)?;
         connection.execute_batch("PRAGMA temp_store=FILE;")?;
         configure_cache(&connection, SNAPSHOT_CACHE_BYTES)?;
         content::chunks::register(&connection)?;
-        crate::infrastructure::index::observe_cancellation(&connection, cancel)?;
+        // Snapshot readers may live on a separate analysis worker.
+        crate::infrastructure::index::bind_wait(&mut connection)?;
+        let token = cancel.clone();
+        connection.progress_handler(10_000, Some(move || token.is_cancelled()))?;
         connection.execute_batch("BEGIN;")?;
         if checkpoints::head(&connection)? == Some(self.id) {
             connection.execute_batch(

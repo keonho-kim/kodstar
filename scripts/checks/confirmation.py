@@ -12,6 +12,7 @@ import selectors
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def confirm(binary, root, home, answer):
@@ -40,12 +41,35 @@ def confirm(binary, root, home, answer):
                 transcript += chunk
         assert str(root.resolve()).encode() in transcript
         os.write(master, answer.encode() + b"\n")
-        output, _ = process.communicate(timeout=30)
-        return process.returncode, output
+        # macOS can fill the PTY before init reaches stdout. Drain both until EOF.
+        deadline = time.monotonic() + 30
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(master, selectors.EVENT_READ)
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                events = selector.select(max(0, deadline - time.monotonic()))
+                if not events or time.monotonic() >= deadline:
+                    raise TimeoutError("terminal confirmation did not complete")
+                for key, _ in events:
+                    try:
+                        chunk = os.read(key.fd, 4096)
+                    except OSError as error:
+                        if key.fd != master or error.errno != errno.EIO:
+                            raise
+                        chunk = b""
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                    elif key.fd != master:
+                        output.extend(chunk)
+                        if len(output) > 65536:
+                            raise AssertionError("oversized initialization output")
+        return process.wait(timeout=max(0, deadline - time.monotonic())), output
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
+        process.stdout.close()
         os.close(master)
 
 

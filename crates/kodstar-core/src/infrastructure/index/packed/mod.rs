@@ -25,11 +25,24 @@ pub(super) enum Kind {
 }
 pub(super) type Filter = (usize, Value);
 
+pub(super) fn prepare_changes(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS dictionary_dirty_routes(id INTEGER PRIMARY KEY);",
+    )?;
+    connection.execute_batch(super::relations::PRIOR_SCHEMA)
+}
+
+// Standalone storage fixtures mutate packed tables without a full analysis session.
+#[cfg(test)]
 pub(super) fn register(connection: &Connection) -> Result<()> {
+    register_modules(connection)?;
+    prepare_changes(connection)
+}
+
+pub(super) fn register_modules(connection: &Connection) -> Result<()> {
     super::dictionary::routing::register(connection)?;
     super::relations::register(connection)?;
     super::dependencies::pages::register(connection)?;
-    connection.execute_batch(super::relations::PRIOR_SCHEMA)?;
     const KEYS: Module<Table> = Module::eponymous_only_module();
     const EDGES: Module<Table> = Module::update_module();
     connection.create_module(c"kodstar_keys", &KEYS, Some(Kind::Dictionary))?;

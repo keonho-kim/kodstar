@@ -9,7 +9,7 @@ use crate::domain::{
     diagnostics::{Error, Result},
     history::HistoryState,
 };
-use crate::infrastructure::history::{Repository, checkpoints, content::blobs, paths::file_mode};
+use crate::infrastructure::history::{Repository, checkpoints, paths::file_mode};
 use crate::infrastructure::{
     cache::{now_seconds, paths::path_bytes},
     scan,
@@ -32,10 +32,9 @@ pub(crate) fn run(
     let connection = &mut repository.connection;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS observed AS SELECT * FROM working WHERE 0; DELETE FROM observed;")?;
-    transaction
-        .execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS temp.observed_path ON observed(path);")?;
-    let mut contents = blobs::Writer::new(&transaction)?;
+    // A watch connection may still have an old TEMP table. Only consult it if
+    // this scan has initialized its own set of observations.
+    let mut updates = None;
     let mut catalog = catalog::Catalog::new(&transaction)?;
     let previous_count =
         transaction.query_row("SELECT count(*) FROM working", [], |row| row.get(0))?;
@@ -72,6 +71,10 @@ pub(crate) fn run(
             {
                 return seen.push(&transaction, path, cancel);
             }
+            let changes = match updates.as_mut() {
+                Some(changes) => changes,
+                None => updates.insert(catalog::Updates::new(&transaction)?),
+            };
             let blob = {
                 crate::infrastructure::history::paths::destination(
                     &repository.root,
@@ -93,7 +96,9 @@ pub(crate) fn run(
                         .map_err(|e| Error::io("read history symlink", absolute, e))?;
                     let target = path_bytes(&target);
                     let size = target.len() as u64;
-                    contents.put(std::io::Cursor::new(target), size, previous, cancel)?
+                    changes
+                        .contents
+                        .put(std::io::Cursor::new(target), size, previous, cancel)?
                 } else {
                     let file = File::open(absolute)
                         .map_err(|e| Error::io("open history input", absolute, e))?;
@@ -105,7 +110,9 @@ pub(crate) fn run(
                     {
                         return Err(Error::operation("history input changed before capture"));
                     }
-                    contents.put(file, metadata.len(), previous, cancel)?
+                    changes
+                        .contents
+                        .put(file, metadata.len(), previous, cancel)?
                 };
                 let after = fs::symlink_metadata(absolute)
                     .map_err(|e| Error::io("recheck history input", absolute, e))?;
@@ -120,7 +127,7 @@ pub(crate) fn run(
                 }
                 blob
             };
-            catalog.observe(params![
+            changes.observe(params![
                 &path,
                 blob,
                 mode,
@@ -135,11 +142,16 @@ pub(crate) fn run(
             Ok(())
         },
     )?;
-    drop(contents);
+    let observed = updates.is_some();
+    drop(updates);
     drop(catalog);
     let parent = checkpoints::head(&transaction)?;
     let deleted = seen.deleted(&transaction, previous_count, cancel)?;
-    let updated: u64 = transaction.query_row("SELECT count(*) FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [], |r| r.get(0))?;
+    let updated: u64 = if observed {
+        transaction.query_row("SELECT count(*) FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [], |r| r.get(0))?
+    } else {
+        0
+    };
     let count = updated + deleted;
     let created = count > 0 || parent.is_none();
     if created {
@@ -148,7 +160,9 @@ pub(crate) fn run(
             params![parent, now_seconds()?, count, tracked],
         )?;
         let id = transaction.last_insert_rowid();
-        transaction.execute("INSERT INTO entries SELECT ?1,o.path,o.blob,o.mode,o.kind FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [id])?;
+        if observed {
+            transaction.execute("INSERT INTO entries SELECT ?1,o.path,o.blob,o.mode,o.kind FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [id])?;
+        }
         if deleted != 0 {
             transaction.execute("INSERT INTO entries SELECT ?1,w.path,NULL,w.mode,w.kind FROM deleted_paths d CROSS JOIN working w ON w.path=d.path", [id])?;
         }
@@ -163,8 +177,10 @@ pub(crate) fn run(
                                    DROP TABLE deleted_paths;",
         )?;
     }
-    transaction.execute_batch("INSERT INTO working SELECT * FROM observed o WHERE NOT EXISTS(SELECT 1 FROM working w WHERE w.path=o.path AND w.blob=o.blob AND w.mode=o.mode AND w.kind=o.kind AND w.size=o.size AND w.modified=o.modified AND w.changed=o.changed)
+    if observed {
+        transaction.execute_batch("INSERT INTO working SELECT * FROM observed o WHERE NOT EXISTS(SELECT 1 FROM working w WHERE w.path=o.path AND w.blob=o.blob AND w.mode=o.mode AND w.kind=o.kind AND w.size=o.size AND w.modified=o.modified AND w.changed=o.changed)
         ON CONFLICT(path) DO UPDATE SET blob=excluded.blob,mode=excluded.mode,kind=excluded.kind,size=excluded.size,modified=excluded.modified,changed=excluded.changed;")?;
+    }
     cancel.check()?;
     transaction.commit()?;
     let mut state = repository.state()?;

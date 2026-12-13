@@ -36,7 +36,7 @@ const HISTORY_FILES: &[&str] = &[
 pub(crate) fn run(store: &CacheStore, cancel: &Cancellation) -> Result<()> {
     let path = store.home.join("projects.sqlite");
     let projects = if path.exists() {
-        Some(registry(store, false)?)
+        Some(registry(store, None)?)
     } else {
         None
     };

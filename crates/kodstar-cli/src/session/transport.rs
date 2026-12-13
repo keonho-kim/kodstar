@@ -59,12 +59,12 @@ impl Transport {
     }
 }
 
-struct Writer<F: AsFd> {
+pub(crate) struct Writer<F: AsFd> {
     file: F,
     previous: OFlag,
 }
 impl<F: AsFd> Writer<F> {
-    fn new(file: F) -> Result<Self> {
+    pub(crate) fn new(file: F) -> Result<Self> {
         let previous = OFlag::from_bits_truncate(
             fcntl(file.as_fd(), FcntlArg::F_GETFL)
                 .map_err(|e| Error::caused_by("read session output flags", e))?,
@@ -77,7 +77,7 @@ impl<F: AsFd> Writer<F> {
         Ok(Self { file, previous })
     }
 
-    fn send(
+    pub(crate) fn send(
         &self,
         frame: &mut impl Read,
         cancel: &Cancellation,

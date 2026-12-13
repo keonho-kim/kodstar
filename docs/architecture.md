@@ -1,108 +1,33 @@
-# KodStar 코드 아키텍처
+# KodStar 아키텍처
 
-[문서 지도](README.md) · [제품 계약](../kodstar-spec.md) · [개발 환경](development.md)
+[기능 명세](../kodstar-spec.md) · [도구 연동](integrations.md) · [개발](development.md)
 
-## 소스 폴더 지도
+KodStar는 한 실행 파일 안에서 CLI, JSONL, MCP 요청을 같은 분석 엔진으로 처리한다. 원문과 분석 결과는 로컬 SQLite에 저장한다.
 
-```text
-kodstar/
-├── crates/
-│   ├── kodstar-cli/
-│   │   ├── src/                인자·확인·설치·출력·stdio
-│   │   ├── build.rs            실행 파일에 포함할 라이선스 리소스 생성
-│   │   └── tests/              공개 명령·출력·프로세스 계약
-│   ├── kodstar-core/
-│   │   ├── src/
-│   │   │   ├── lib.rs          Rust 공개 API
-│   │   │   ├── domain/        사실·관계·요청·결과 타입
-│   │   │   ├── application/   실행 준비·분석·조회·이력 정책
-│   │   │   └── infrastructure/ 파일·parser·SQLite·native·감시 어댑터
-│   │   ├── tests/              언어별 근거·증분·일관성 회귀
-│   │   └── benches/            엔진 성능 사례
-│   └── kodstar-clang/
-│       ├── src/                Rust 실행 API·FFI·내장 헤더 읽기
-│       ├── native/             C++ frontend·VFS·AST 방문
-│       ├── build/              정적 링크 입력과 헤더 리소스 생성
-│       └── build.rs            native 빌드 조정
-├── scripts/
-│   ├── checks/                 작성 규칙·설치·확인·stdio 검사
-│   ├── benchmarks/             빌드 간 의미 결과와 비용 비교
-│   └── grammars/               고정 파서 소스 재생성
-├── vendor/                     패치한 공식 grammar·생성물·출처
-├── LICENSES/                   의존성·native 원본의 고지와 출처
-└── docs/                       제품 계약과 코드·검증 설명
-```
+## 코드의 책임
 
-## 레이어의 경계
-
-```mermaid
-flowchart LR
-    CLI["kodstar-cli"] --> APP["core application"]
-    APP --> DOM["core domain"]
-    APP --> IO["core infrastructure"]
-    IO --> DOM
-    IO --> CLANG["kodstar-clang"]
-```
-
-| 경계 | 소유하는 판단 | 코드 진입점 |
-|---|---|---|
-| CLI | 옵션 파싱, 사용자 확인, 요청 번역, 출력과 종료 코드 | [main.rs](../crates/kodstar-cli/src/main.rs) |
-| 공개 엔진 API | 타입으로 표현한 명령·진행·취소의 호출 경계 | [lib.rs](../crates/kodstar-core/src/lib.rs) |
-| 도메인 | 원문 위치, 사실, 객체, 관계 상태, 조회·이력 요청과 결과 | [domain](../crates/kodstar-core/src/domain) |
-| 애플리케이션 | 작업 준비, 동기화, 분석·이력·조회 흐름 조정 | [application](../crates/kodstar-core/src/application) |
-| 인프라 | 소스 보존·파싱, SQLite·잠금, 파일시스템과 native 경계 | [infrastructure](../crates/kodstar-core/src/infrastructure) |
-| 내장 Clang | C/C++ 의미 분석의 FFI, VFS 입력, 리소스 수명 | [kodstar-clang](../crates/kodstar-clang) |
-
-`Engine` 핸들의 장기 상태는 캐시 경로다. DB 연결·잠금·작업 버퍼는 요청과 단계가 소유한다.
-CLI와 stdio는 같은 `Command`와 `QuerySink` 경계를 사용한다. 공통 실행기가 요청 준비를 조정하고
-분석과 이력의 각 소유자가 결과를 게시한다.
-
-## 일반 조회가 지나가는 경로
-
-예로 `kodstar refs src/api.rs handle --sites`를 따라간다.
-
-```mermaid
-flowchart TD
-    INPUT["CLI 인자 또는 stdio 요청"] --> READY["CommandHandler 검증과 Context 준비"]
-    READY --> SOURCE["소스 수집과 체크포인트"]
-    SOURCE --> INDEX["필요한 입력 추출·관계 해석·세대 공개"]
-    INDEX --> SNAPSHOT["읽기 transaction에서 세대와 파일 선택"]
-    SNAPSHOT --> OUTPUT["관계 근거를 QuerySink로 전달"]
-```
-
-1. CLI가 파일·객체·옵션을 `Query::Refs`와 `QueryOptions`로 정규화한다.
-2. 공통 실행기가 루트·설정·이력과 인덱스를 연다. 일반 모드는 현재 파일 상태를 먼저 체크포인트로 보존한다.
-3. 분석기는 목표 체크포인트를 직전 분석 세대의 입력과 대조한다. 필요한 파일을 추출·해석한 뒤 새 세대를 공개한다.
-4. 조회는 하나의 SQLite 읽기 transaction에서 파일 별칭·객체·분석 세대를 고정한다. 역방향 근거를 행 단위로 읽는다.
-5. `QuerySink`는 메타데이터와 결과 행, 요약을 받는다. CLI의 formatter는 선택한 형식으로 쓰고 세션 전송은 요청 ID를 붙인다.
-
-`--no-refresh`와 `--rev`는 2~3단계에서 입력 선택과 갱신 정책을 바꾼다.
-같은 소스에서 어떤 입력과 분석을 읽는지 구분하려면 [실행 상태](architecture/execution.md#공통-실행기)와
-[공개 최신성 계약](reference/storage.md#최신성과-과거-조회)을 함께 본다.
-
-## 여러 언어가 공통으로 사용하는 값
-
-| 값 | 생산자와 소비자 |
+| 크레이트 | 담당 영역 |
 |---|---|
-| `Snapshot` | 이력 DB가 특정 체크포인트를 가리킨다. discovery, parser 입력과 native include가 이 상태에서 읽는다. |
-| `SourceSpan` | 위치의 바이트·줄·열을 표현한다. 인코딩 변환·혼합 코드 투영 뒤에도 원본 위치를 복원한다. |
-| `Fact` | 언어별 extractor가 `Definition`, `Scope`, `Binding`, `Use`, `Module`을 만들어 공통 writer에 전달한다. |
-| `Symbol`과 관계 | 인덱스가 파일·스코프·소유와 언어 정보를 표현한다. resolver가 대상·상태·규칙과 사용 위치를 채운다. |
-| `QueryRow`·`QuerySummary` | 조회와 이력이 결과를 행 단위로 생산하고 소비자가 완료·잘림·범위를 확인한다. |
+| [kodstar-cli](../crates/kodstar-cli/src) | 인자와 도구 입력 검증, 권한, 설치, 출력과 세션 수명 |
+| [kodstar-core](../crates/kodstar-core/src) | 소스 수집과 복원, 정의·관계 분석, 인덱스 갱신과 조회 |
+| [kodstar-clang](../crates/kodstar-clang) | 내장 헤더와 체크포인트의 파일을 사용한 C/C++ 의미 분석 |
 
-예를 들어 같은 루트의 Rust·Go·TypeScript는 각각 파일 분류와 언어별 규칙을 거친다. 분석 행의 언어와
-패키지·모듈 경계는 유지된다. `overview`는 결과를 한 세대에서 집계하고, 이름 선택과 관계 해석은
-해당 언어의 근거를 사용한다. Vue 안의 TypeScript처럼 **한 파일에 여러 구문 구간이 있는 경우**는
-먼저 host 파일의 범위를 나눈 뒤 원본 위치로 facts를 되돌린다. 같은 구조가 [입력과 구문 추출](architecture/inputs.md)에 설명돼 있다.
+코어의 [domain](../crates/kodstar-core/src/domain)은 요청·결과와 관계의 의미를 정의한다.
+[application](../crates/kodstar-core/src/application)은 작업 순서를 결정하고, [infrastructure](../crates/kodstar-core/src/infrastructure)는 파일·DB·파서 접근을 담당한다.
 
-## 코드 읽기 경로
+## 조회 흐름
 
-| 관심 동작 | 처음 열 파일과 설명 |
-|---|---|
-| 인자·요청·동기화·출력 | [명령 실행](architecture/execution.md) |
-| 파일이 지원 입력으로 인식되거나 실패하는 과정 | [입력과 구문 추출](architecture/inputs.md) |
-| 헤더와 compile 설정을 포함한 C/C++ 호출 해석 | [내장 Clang](architecture/native.md) |
-| 이름을 대상에 연결하고 변경을 다시 해석하는 과정 | [이름 해석과 증분 갱신](architecture/resolution.md) |
-| 요청에 맞는 인덱스 행을 읽고 제한하는 방법 | [조회와 탐색](architecture/queries.md) |
-| SQLite 레이아웃, 원자적 공개, 자원과 잠금 | [인덱스와 캐시](architecture/storage.md) |
-| 원문 저장, 체크포인트 비교, checkout 복구 | [이력 구현](architecture/history.md) |
+1. [실행기](../crates/kodstar-core/src/application/execution)가 루트와 설정을 확인하고 현재 파일, 저장된 분석, 지정 체크포인트 중 읽을 대상을 정한다.
+2. [이력](../crates/kodstar-core/src/application/history)이 저장된 변경을 수집한다. 추적 상태가 바뀌면 원문을 체크포인트로 보존한다.
+3. [분석기](../crates/kodstar-core/src/application/analysis)가 Tree-sitter와 내장 Clang에서 얻은 정의와 사용 위치를 연결한다. 변경의 영향 범위가 불확실하면 재분석 범위를 넓힌다.
+4. [조회](../crates/kodstar-core/src/application/query)는 한 분석 세대에서 심볼과 관계를 읽고 `QuerySink`에 메타데이터, 결과 행, 요약을 보낸다.
+
+## 동시 실행과 복구
+
+- 이력 저장과 분석 갱신은 별도로 커밋한다. 분석이 실패해도 저장한 소스와 마지막 정상 분석을 유지한다.
+- 같은 엔진에서 수집 전에 도착한 동일 조건의 조회는 갱신을 공유할 수 있다. 각 요청은 읽기 전에 저장소와 분석 시점을 검증한다.
+- 저장 조회는 검증한 SQLite 스냅샷을 읽는다. 캐시 사용권이 유지되는 동안 정리 작업이 해당 인덱스를 삭제할 수 없다.
+- 복원과 브랜치 전환은 현재 변경을 보존하고 충돌을 검사한 뒤 파일을 바꾼다. 중단되면 적용 기록과 실제 파일을 대조한다. MCP는 복구가 필요한 경우 로컬 처리를 요구한다.
+
+[JSONL](../crates/kodstar-cli/src/session)은 요청을 순서대로 실행한다.
+[MCP](../crates/kodstar-cli/src/mcp)는 권한에 따라 호출을 제한하고 동시 작업 수와 응답 크기를 관리한다. 프로그램을 제거하기 전에 다른 세션이 실행 중인지 확인한다.

@@ -47,6 +47,11 @@ pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>> {
 pub(super) fn digest(path: &Path) -> Result<String> {
     regular(path)?;
     let mut file = File::open(path).map_err(|e| Error::caused_by("open installed binary", e))?;
+    copy_digest(&mut file, &mut std::io::sink())
+}
+
+/// Hash exactly the bytes delivered to the staging writer, in bounded chunks.
+pub(super) fn copy_digest(file: &mut File, output: &mut impl Write) -> Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut buffer = [0; 65536];
     loop {
@@ -56,6 +61,9 @@ pub(super) fn digest(path: &Path) -> Result<String> {
         if count == 0 {
             break;
         }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|e| Error::caused_by("copy installation source", e))?;
         hasher.update(&buffer[..count]);
     }
     Ok(hasher.finalize().to_hex().to_string())

@@ -27,7 +27,7 @@ fn inherited_members_use_sparse_aliases_and_stop_at_nearer_declarations()
             &Cancellation::default(),
             &mut |_| Ok(()),
         )?;
-        let c = index::open(
+        let mut c = index::open(
             &std::path::Path::new(&report.cache).join("index.sqlite"),
             &root,
             false,

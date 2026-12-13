@@ -1,7 +1,7 @@
 # Purpose: Package and exercise a distributable KodStar binary on its own platform.
 # Pattern: Release Check.
 # Usage: python3 -B scripts/release/package.py BINARY ARCHIVE.
-# Related: .github/workflows/release.yml, install.sh, crates/kodstar-core/tests/cases/clang.rs.
+# Related: .github/workflows/release.yml, install.sh, crates/kodstar-cli/build.rs, crates/kodstar-core/tests/cases/clang.rs.
 
 import argparse
 import json
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
@@ -47,6 +48,11 @@ def verify(distribution, temporary):
     installed = home / ".local/bin/kodstar"
     if not (home / ".kodstar/install.json").is_file():
         raise RuntimeError("Installation receipt is missing")
+    if sys.platform == "darwin":
+        # Exported weak definitions make dyld coalesce native symbols at every launch.
+        header = run(["/usr/bin/otool", "-hv", str(installed)], project, env)
+        if "WEAK_DEFINES" in header.split():
+            raise RuntimeError("macOS executable exports weak definitions")
     version = run([str(installed), "--version"], project, env).strip()
 
     (project / "main.cpp").write_text(FIXTURE, encoding="utf-8")
@@ -64,6 +70,11 @@ def verify(distribution, temporary):
         for row in relations["results"]
     ):
         raise RuntimeError("Packaged binary did not resolve the Clang overload")
+    # Exercise the installed binary with a separate, disposable MCP project.
+    subprocess.run([sys.executable, "-B", ROOT / "scripts/checks/mcp.py", installed],
+                   env=env, cwd=project, timeout=90, check=True)
+    subprocess.run([sys.executable, "-B", ROOT / "scripts/checks/mcp_management.py", installed],
+                   env=env, cwd=project, timeout=120, check=True)
     print(f"Verified {version}: packaged installation and embedded Clang lookup passed.")
 
 

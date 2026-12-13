@@ -54,15 +54,27 @@ pub(crate) fn run(
                 || last_event
                     .is_some_and(|instant: Instant| instant.elapsed() >= Duration::from_millis(200))
             {
-                let outcome = context
-                    .synchronize(cancel, &mut |event| sink.progress(event))
-                    .and_then(|()| {
-                        context.required()?.report.take().ok_or_else(|| {
-                            crate::domain::diagnostics::Error::operation(
-                                "watch synchronization report is missing",
-                            )
-                        })
-                    });
+                let cancel = &cancel.request();
+                let _wait = crate::infrastructure::index::BusyScope::enter(cancel);
+                let store = context.store;
+                let outcome = (|| {
+                    let project = context.required()?;
+                    cancel.set_lock_timeout(project.selected.settings.lock_timeout_ms);
+                    project.maintenance = crate::application::maintenance::run(
+                        store,
+                        &project.selected,
+                        crate::infrastructure::cache::now_seconds()?,
+                        cancel,
+                    )?;
+                    context.synchronize(cancel, &mut |event| sink.progress(event))
+                })()
+                .and_then(|()| {
+                    context.required()?.report.take().ok_or_else(|| {
+                        crate::domain::diagnostics::Error::operation(
+                            "watch synchronization report is missing",
+                        )
+                    })
+                });
                 match outcome {
                     Ok(report) => {
                         summary.unresolved_count = report.coverage.unresolved;

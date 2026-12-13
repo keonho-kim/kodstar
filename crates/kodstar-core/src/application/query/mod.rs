@@ -30,7 +30,10 @@ use relationships::{files, stream_relationships};
 use selection::{prepared_file, select, stream_symbols};
 use traversal::{members, restrict_to_path, setup, traverse};
 
+pub(crate) type Files = (Option<Result<i64>>, Option<Result<i64>>);
+pub(crate) use selection::requested_files;
 pub(crate) struct ReadScope<'a> {
+    pub files: Option<Files>,
     pub selected: &'a SelectedProject,
     pub maintenance: Option<MaintenanceReport>,
     pub repository: Option<&'a mut Repository>,
@@ -52,7 +55,9 @@ pub(crate) fn run(
     let _entered = span.enter();
     options.validate(query)?;
     let selected = scope.selected;
-    let (first, second) = selection::requested_files(connection, selected, query);
+    let (first, second) = scope
+        .files
+        .unwrap_or_else(|| requested_files(connection, selected, query));
     // Reading metadata pins the WAL snapshot before publication by another command.
     let metadata = metadata::read(connection, selected, options.refresh, scope.maintenance)?;
     if let Some(repository) = scope.repository {

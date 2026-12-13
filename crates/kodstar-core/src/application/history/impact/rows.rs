@@ -80,6 +80,7 @@ impl<'a> Output<'a> {
         let summary = query::run(
             connection,
             query::ReadScope {
+                files: None,
                 selected,
                 maintenance: None,
                 repository: None,

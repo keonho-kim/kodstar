@@ -28,6 +28,7 @@ use paths::{PLATFORM, cache_key, path_bytes, path_from_bytes};
 #[derive(Clone, Debug)]
 pub(crate) struct CacheStore {
     pub home: PathBuf,
+    pub bound: Option<(PathBuf, std::sync::Arc<str>)>,
 }
 
 #[derive(Debug)]
@@ -35,6 +36,7 @@ pub(crate) struct ProjectCache {
     pub directory: PathBuf,
     pub root: PathBuf,
     _lease: FileLock,
+    usage_second: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -117,16 +119,37 @@ impl CacheStore {
             return Err(Error::operation("project cache is not a real directory"));
         }
         let lease = FileLock::acquire(&directory.join("lease.lock"), true, cancel)?;
-        if directory.join("project.json").is_file() {
-            let (stored, _) = self.read_record(&directory)?;
-            if stored != root {
-                return Err(Error::operation("cache root fingerprint mismatch"));
+        let marker = directory.join("project.json");
+        let usage_second = match fs::symlink_metadata(&marker) {
+            Ok(metadata) if metadata.is_file() => {
+                let (stored, _) = self.read_record(&directory)?;
+                if stored != root {
+                    return Err(Error::operation("cache root fingerprint mismatch"));
+                }
+                let modified = metadata
+                    .modified()
+                    .map_err(|e| Error::io("read cache usage time", &marker, e))?;
+                modified
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|duration| duration.as_secs())
             }
-        } else if !create {
-            return Err(Error::not_found("no index found; run kodstar init first"));
-        }
+            Ok(_) => {
+                return Err(Error::operation(
+                    "project registration must be a regular file",
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !create {
+                    return Err(Error::not_found("no index found; run kodstar init first"));
+                }
+                None
+            }
+            Err(e) => return Err(Error::io("inspect project registration", &marker, e)),
+        };
         Ok(ProjectCache {
             directory,
+            usage_second,
             root: root.to_path_buf(),
             _lease: lease,
         })
@@ -206,24 +229,71 @@ impl ProjectCache {
             root_bytes: path_bytes(&self.root),
             last_used: now_seconds()?,
         };
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| Error::io("create project registration", &path, error))?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".registration-")
+            .tempfile_in(&self.directory)
+            .map_err(|error| Error::io("prepare project registration", &path, error))?;
         serde_json::to_writer(&mut file, &record)
             .map_err(|error| Error::caused_by("write project registration", error))?;
         file.flush()
-            .and_then(|()| file.sync_all())
-            .map_err(|error| Error::io("persist project registration", &path, error))
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|error| Error::io("persist project registration", &path, error))?;
+        file.persist_noclobber(&path)
+            .map_err(|e| Error::io("publish project registration", &path, e.error))?;
+        File::open(&self.directory)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| Error::io("persist cache directory", &self.directory, e))
     }
 
     pub(crate) fn touch(&self) -> Result<()> {
+        self.touch_at(SystemTime::now())
+    }
+
+    fn touch_at(&self, now: SystemTime) -> Result<()> {
+        // GC compares whole seconds. The lease keeps the registration alive.
+        if let Ok(elapsed) = now.duration_since(UNIX_EPOCH)
+            && self.usage_second == Some(elapsed.as_secs())
+        {
+            return Ok(());
+        }
         let path = self.directory.join("project.json");
         OpenOptions::new()
             .write(true)
             .open(&path)
-            .and_then(|file| file.set_modified(SystemTime::now()))
+            .and_then(|file| file.set_modified(now))
             .map_err(|error| Error::io("record cache use", &path, error))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readers_skip_rewriting_the_same_usage_second_but_refresh_later()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("project");
+        let store = CacheStore {
+            home: temp.path().join("home"),
+            bound: None,
+        };
+        let cancel = Cancellation::default();
+        let initial = store.acquire(&root, true, &cancel)?;
+        initial.initialize_record()?;
+        let marker = initial.directory.join("project.json");
+        drop(initial);
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(500);
+        File::options()
+            .write(true)
+            .open(&marker)?
+            .set_modified(at)?;
+        let reader = store.acquire(&root, false, &cancel)?;
+        reader.touch_at(at + std::time::Duration::from_millis(700))?;
+        assert_eq!(marker.metadata()?.modified()?, at);
+        let next = at + std::time::Duration::from_secs(1);
+        reader.touch_at(next)?;
+        assert_eq!(marker.metadata()?.modified()?, next);
+        Ok(())
     }
 }

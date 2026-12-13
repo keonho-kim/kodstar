@@ -38,6 +38,7 @@ pub(crate) enum Action {
     },
     Watch,
     Serve,
+    Mcp(crate::mcp::Options),
     Install,
     Uninstall,
     Cache {
@@ -99,7 +100,8 @@ impl Invocation {
                 refresh: refresh(args),
             },
             "watch" => Action::Watch,
-            "serve" => Action::Serve,
+            "serve" if flag(args, "stdio") => Action::Serve,
+            "serve" => Action::Mcp(crate::mcp::Options::parse(args)?),
             "__install" => Action::Install,
             "uninstall" => Action::Uninstall,
             "history" | "branch" => Action::History(history::parse(name, outer, args)?),
@@ -268,7 +270,7 @@ impl Action {
                 refresh: *refresh,
             },
             Self::Watch => Command::Watch,
-            Self::Serve | Self::Install | Self::Uninstall => {
+            Self::Serve | Self::Mcp(_) | Self::Install | Self::Uninstall => {
                 return Err(Error::argument(
                     "session transport is not an engine command",
                 ));

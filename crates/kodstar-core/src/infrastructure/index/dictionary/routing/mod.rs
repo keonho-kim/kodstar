@@ -19,9 +19,6 @@ fn absolute(group: i64, slot: usize) -> Result<i64> {
 }
 
 pub(crate) fn register(c: &Connection) -> Result<()> {
-    c.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS dictionary_dirty_routes(id INTEGER PRIMARY KEY);",
-    )?;
     let flags = FunctionFlags::SQLITE_UTF8
         | FunctionFlags::SQLITE_DETERMINISTIC
         | FunctionFlags::SQLITE_INNOCUOUS;

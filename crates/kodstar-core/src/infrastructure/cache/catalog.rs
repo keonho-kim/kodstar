@@ -143,6 +143,14 @@ impl Catalog {
         Ok(result)
     }
 
+    pub(crate) fn is_empty(&self) -> Result<bool> {
+        Ok(self
+            .connection
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM caches)", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     pub(crate) fn size_complete(&self) -> Result<bool> {
         Ok(self.connection.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM caches WHERE bytes_complete=0)",

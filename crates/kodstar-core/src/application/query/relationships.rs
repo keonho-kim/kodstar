@@ -24,12 +24,34 @@ pub(super) fn stream_relationships(
     sink: &mut dyn QuerySink,
     summary: &mut QuerySummary,
 ) -> Result<()> {
-    let grouping = if sites {
-        "r.id,q.direction"
+    // q_edges is unique by (id, direction) and each ID denotes one use site.
+    // Preserve the grouped query's final tie order without aggregating singleton groups.
+    let (projection, grouping, order) = if sites {
+        ("r.id,q.direction,q.depth,1", "", "q.depth")
     } else {
-        "r.source_id,r.target_id,r.external_key,f.relation,r.resolution,q.direction,f.condition,f.type_only,r.rule"
+        (
+            "MIN(r.id),q.direction,MIN(q.depth),COUNT(*)",
+            "GROUP BY r.source_id,r.target_id,r.external_key,f.relation,r.resolution,q.direction,f.condition,f.type_only,r.rule",
+            "MIN(q.depth)",
+        )
     };
-    let mut statement=connection.prepare(&format!("SELECT MIN(r.id),q.direction,MIN(q.depth),COUNT(*) FROM q_edges q JOIN relationships r ON r.id=q.id JOIN facts f ON f.id=r.fact_id JOIN query_nodes s ON s.id=r.source_id LEFT JOIN query_nodes t ON t.id=r.target_id GROUP BY {grouping} ORDER BY MIN(q.depth),f.relation,COALESCE(t.path,s.path),COALESCE(t.line,s.line),COALESCE(t.qualified_name,s.qualified_name),q.direction,MIN(f.start_byte) LIMIT ?1"))?;
+    let last = if sites {
+        "f.start_byte,r.id"
+    } else {
+        "MIN(f.start_byte)"
+    };
+    // Keep the membership check ahead of fact and endpoint lookups, even
+    // when SQLite chooses a sequential scan of the packed relationships.
+    let mut statement = connection.prepare(&format!(
+        "SELECT {projection} FROM q_edges q
+         JOIN relationships r ON r.id=q.id
+         CROSS JOIN facts f ON f.id=r.fact_id
+         CROSS JOIN query_nodes s ON s.id=r.source_id
+         LEFT JOIN query_nodes t ON t.id=r.target_id
+         {grouping}
+         ORDER BY {order},f.relation,COALESCE(t.path,s.path),COALESCE(t.line,s.line),
+                  COALESCE(t.qualified_name,s.qualified_name),q.direction,{last} LIMIT ?1"
+    ))?;
     let mut reader = super::relationship_rows::Reader::new(connection)?;
     let mut rows = statement.query([super::sql_limit(limit)])?;
     let mut batch = Vec::with_capacity(32);

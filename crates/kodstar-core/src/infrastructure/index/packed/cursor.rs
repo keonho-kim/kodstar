@@ -104,7 +104,7 @@ unsafe impl VTabCursor for Cursor {
         self.at >= self.rows.len()
     }
     fn column(&self, context: &mut Context, column: i32) -> Result<()> {
-        context.set_result(&rusqlite::types::ToSqlOutput::Borrowed(
+        context.set_result(rusqlite::types::ToSqlOutput::Borrowed(
             self.rows.value(self.at, column as usize),
         ))
     }

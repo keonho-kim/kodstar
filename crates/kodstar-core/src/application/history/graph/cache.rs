@@ -9,7 +9,7 @@ use crate::domain::{
 };
 use crate::infrastructure::index;
 use rusqlite::{Connection, OptionalExtension};
-use std::{fs, path::Path, time::Duration};
+use std::{fs, path::Path};
 
 const APPLICATION: u32 = 0x4b534744;
 const VERSION: u32 = 1;
@@ -42,7 +42,7 @@ pub(super) fn open(directory: &Path, budget: usize, cancel: &Cancellation) -> Re
         }
     }
     let mut connection = Connection::open(directory.join("graph-diff.sqlite"))?;
-    connection.busy_timeout(Duration::from_secs(5))?;
+    crate::infrastructure::index::bind_wait(&mut connection)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let application: u32 = connection.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if (version, application) == (0, 0) {
@@ -77,7 +77,7 @@ pub(super) fn open(directory: &Path, budget: usize, cancel: &Cancellation) -> Re
         "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-256; PRAGMA temp_store=FILE;",
     )?;
     index::limit_reads(&connection, budget)?;
-    index::observe_cancellation(&connection, cancel)?;
+    cancel.check()?;
     Ok(connection)
 }
 

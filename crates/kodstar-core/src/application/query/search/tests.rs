@@ -41,7 +41,7 @@ fn selective_search_does_not_scan_unrelated_symbols()
         &Cancellation::default(),
         &mut |_| Ok(()),
     )?;
-    let c = crate::infrastructure::index::open(
+    let mut c = crate::infrastructure::index::open(
         &std::path::Path::new(&report.cache).join("index.sqlite"),
         &root,
         false,

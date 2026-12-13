@@ -56,6 +56,33 @@ fn file_only_generations_preserve_graph_counts_without_reading_relationships() -
         (value.symbols, value.relationships, value.unresolved),
         (2, 1, 2)
     );
+    assert_eq!(value.failed_files, 0);
+    assert_eq!(value.native_limited_files, 0);
+    c.execute_batch(
+        "INSERT INTO diagnostics VALUES
+            (1,'source_syntax_error'), (1,'configuration_invalid'), (2,'source_encoding_error'),
+            (1,'source_syntax_partial'), (1,'source_macro_incomplete'), (NULL,'source_syntax_partial'),
+            (3,'source_fragment_context'), (2,'unexpanded_native_macros'),
+            (3,'external_configuration'), (3,'configuration_incomplete'), (4,'other');
+         INSERT INTO native_analysis VALUES (1,'limited'), (2,'incomplete'), (3,'complete');",
+    )?;
+    let affected = read(&c)?;
+    assert_eq!(
+        (
+            affected.failed_files,
+            affected.partial_files,
+            affected.fragment_files,
+            affected.configuration_incomplete_files
+        ),
+        (2, 1, 2, 1)
+    );
+    assert_eq!(
+        (
+            affected.native_incomplete_files,
+            affected.native_limited_files
+        ),
+        (1, 1)
+    );
     forbid.store(false, Ordering::Relaxed);
     refresh(&c, 2, Update::All)?;
     let full = read(&c)?;

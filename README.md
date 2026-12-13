@@ -1,88 +1,69 @@
 # KodStar
 
 <p align="center">
-  <img src="docs/assets/kodstar-boot-logo.png" width="680" alt="KodStar" />
+  <img src="docs/assets/kodstar-boot-logo.png" width="420" alt="KodStar" />
 </p>
 
-KodStar is a local Rust CLI for exploring source code. It shows where a symbol is defined,
-what it calls, who uses it, and how dependencies connect across a project. Queries can also
-compare or read saved checkpoints. Tree-sitter extracts syntax, embedded Clang enriches C/C++
-analysis, and SQLite stores source history and the analysis index.
+Find a definition, trace its callers, and check what a change might affect. KodStar runs locally from the terminal or an MCP client.
 
-## Quick start
+## Install
 
-Download the archive for Apple Silicon or Linux x86-64 from the [latest release](https://github.com/keonho-kim/kodstar/releases/latest) and check it against `SHA256SUMS`. Extract it, then run this command from the extracted directory.
+Download the [release archive](https://github.com/keonho-kim/kodstar/releases/latest) for macOS 26+ on Apple Silicon or Linux x86-64. Verify it against `SHA256SUMS`, extract it, and run this from the extracted directory.
 
-```bash
+```sh
 ./install.sh --binary ./kodstar
 ```
 
-### Build from source
+Open a new terminal or use the PATH command printed by the installer. To build from source, see the [build guide](docs/development.md).
 
-Source builds run on macOS or Linux and require the pinned Rust toolchain, C/C++ build tools,
-and LLVM/Clang development headers and static libraries. Follow the [build requirements](docs/development.md#개발-환경).
+## Quick start
 
-```bash
-git clone https://github.com/keonho-kim/kodstar.git
-cd kodstar
-./install.sh
-```
+Run these commands at the root of the project you want to explore.
 
-In the project you want to explore, run `kodstar init` to create local source history and the
-initial index. The first run asks for confirmation because it preserves tracked source bytes
-in the project's `.kodstar/` directory. For automation, use `--yes` after selecting the intended project directory.
-
-```bash
-cd /work/project
+```sh
 kodstar init
 kodstar overview
-kodstar search 'order storage' --ranked
+kodstar search checkout
 ```
 
-Use your own file and symbol names in the examples below.
+The first `init` asks for confirmation before saving local copies of tracked files in `.kodstar/`. Exclude sensitive files before you start.
+
+## Trace a call
+
+Suppose `checkout` calls `subtotal` in `src/cart.py`. Substitute the path and names from your search results.
 
 | Question | Command |
 |---|---|
-| What does this file define? | `kodstar symbols src/api.rs` |
-| What calls this symbol, and where? | `kodstar refs src/api.rs handle_request --sites` |
-| How was a connection resolved? | `kodstar explain src/api.rs handle_request` |
-| How are two symbols connected? | `kodstar path 'src/api.rs::handle_request' 'src/store.rs::save' --undirected` |
-| Which code might a change affect? | `kodstar impact src/store.rs save` |
-| Which languages and inputs can this build analyze? | `kodstar languages` |
+| What does this file define? | `kodstar symbols src/cart.py` |
+| What does `checkout` use? | `kodstar deps src/cart.py checkout` |
+| Where is `subtotal` used? | `kodstar refs src/cart.py subtotal --sites` |
+| Which callers might a change affect? | `kodstar impact src/cart.py subtotal` |
+| How are the two functions connected? | `kodstar path 'src/cart.py::checkout' 'src/cart.py::subtotal'` |
 
-## Explore a saved state
+Queries check saved files for changes by default. Use `--no-refresh` to read the stored index immediately, or run `kodstar watch` in a separate terminal to keep it up to date.
 
-Regular queries check for changes and reuse the index for the latest observed state. Use
-`--no-refresh` for a query against the existing analysis, or `--rev` to select a checkpoint.
+## Review a change
 
-```bash
-kodstar history save baseline
-# Edit and save your source files.
+```sh
+kodstar history save before-edit
+# Edit subtotal and save the file.
 kodstar history diff
-kodstar impact --since baseline
-kodstar symbols src/api.rs --rev baseline
+kodstar impact --since before-edit
+kodstar symbols src/cart.py --rev before-edit
 ```
 
-Run `kodstar history diff --graph --from baseline --to NEW_CHECKPOINT` to compare relationships
-between two saved states. Replace `NEW_CHECKPOINT` with the ID or name displayed by `kodstar history`.
+Use `kodstar history` to list checkpoints. Reading a checkpoint with `--rev` leaves your working files untouched.
 
-## Use the results in tools
+## Connect a tool
 
-Use `--format json` for a single result object or `--format jsonl` for a stream. The result
-includes freshness, coverage, and completion status. `kodstar serve --stdio` provides a
-versioned session for tools that need multiple requests or per-request cancellation. See the
-[output contract](docs/reference/output.md).
+For scripts, run `kodstar refs src/cart.py subtotal --format json`. For an MCP client, configure `kodstar` as the executable with these arguments, replacing the project path.
 
-## Documentation
+```json
+["serve", "--protocol", "mcp", "--transport", "stdio", "--root", "/path/to/project"]
+```
 
-The detailed guides are in Korean. [Start with the documentation map](docs/README.md).
+The default MCP scope allows source diffs. Use [the integration guide](docs/integrations.md) to choose permissions or connect over HTTP.
 
-| Guide | What it covers |
-|---|---|
-| [Specification](kodstar-spec.md) | CLI commands, supported inputs, output contracts, and storage behavior |
-| [Architecture](docs/architecture.md) | Code folders, common execution flow, and where each module starts |
-| [Development](docs/development.md) | Build environment, checks, benchmarks, and dependency sources |
-| [Development principles](AGENTS.md) | Design review and repository conventions |
+Run `kodstar --help` or `kodstar refs --help` for more examples.
 
-Third-party sources and notices are recorded in [LICENSES](LICENSES). Run `kodstar --licenses`
-to print the notices bundled in the executable.
+[CLI and settings](kodstar-spec.md) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Licenses](LICENSES)

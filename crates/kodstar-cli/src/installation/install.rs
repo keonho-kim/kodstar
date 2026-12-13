@@ -8,7 +8,7 @@ use files::failure;
 use kodstar_core::{Error, Result};
 use std::{
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{Seek, Write},
     process::ExitCode,
 };
 
@@ -54,6 +54,11 @@ pub(crate) fn run() -> Result<ExitCode> {
             .ok_or_else(|| failure("missing binary directory"))?,
         &mut created,
     )?;
+    // Cargo can atomically replace current_exe during installation. Bind both
+    // reads to one inode and reject an in-place change before publishing.
+    files::regular(&source)?;
+    let mut input = File::open(&source).map_err(|e| Error::caused_by("open built binary", e))?;
+    let digest = files::copy_digest(&mut input, &mut std::io::sink())?;
     let mut receipt = match existing {
         Some(mut receipt) => {
             receipt.previous_digest = if binary.exists() {
@@ -61,13 +66,13 @@ pub(crate) fn run() -> Result<ExitCode> {
             } else {
                 None
             };
-            receipt.digest = files::digest(&source)?;
+            receipt.digest = digest;
             receipt
         }
         None => Receipt {
             version: 1,
             binary: binary.clone(),
-            digest: files::digest(&source)?,
+            digest,
             previous_digest: if binary.exists() {
                 Some(files::digest(&binary)?)
             } else {
@@ -110,16 +115,7 @@ pub(crate) fn run() -> Result<ExitCode> {
             shell::apply(edit)?;
         }
     }
-    files::atomic(
-        &binary,
-        &mut |out| {
-            let mut input =
-                File::open(&source).map_err(|e| Error::caused_by("open built binary", e))?;
-            std::io::copy(&mut input, out).map_err(|e| Error::caused_by("copy built binary", e))?;
-            Ok(())
-        },
-        0o755,
-    )?;
+    publish(&mut input, &binary, &receipt.digest)?;
     receipt.previous_digest = None;
     save(&home, &receipt)?;
     let mut stdout = std::io::stdout().lock();
@@ -151,4 +147,45 @@ pub(crate) fn run() -> Result<ExitCode> {
     )
     .map_err(|e| Error::caused_by("write PATH activation", e))?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn publish(input: &mut File, binary: &std::path::Path, expected: &str) -> Result<()> {
+    input
+        .rewind()
+        .map_err(|e| Error::caused_by("rewind built binary", e))?;
+    files::atomic(
+        binary,
+        &mut |out| {
+            if files::copy_digest(input, out)? != expected {
+                return Err(failure("installation source changed before publication"));
+            }
+            Ok(())
+        },
+        0o755,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_does_not_switch_sources_and_in_place_edits_do_not_publish()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("build");
+        let saved = temp.path().join("previous");
+        let binary = temp.path().join("installed");
+        fs::write(&source, b"first")?;
+        let mut input = File::open(&source)?;
+        let digest = files::copy_digest(&mut input, &mut std::io::sink())?;
+        fs::rename(&source, &saved)?;
+        fs::write(&source, b"next")?;
+        publish(&mut input, &binary, &digest)?;
+        assert_eq!(fs::read(&binary)?, b"first");
+        fs::write(&saved, b"changed")?;
+        assert!(publish(&mut input, &binary, &digest).is_err());
+        assert_eq!(fs::read(&binary)?, b"first");
+        Ok(())
+    }
 }

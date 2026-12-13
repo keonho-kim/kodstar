@@ -86,8 +86,18 @@ impl<'conn> SymbolReader<'conn> {
         ids: &[i64],
         cancel: &crate::domain::cancellation::Cancellation,
     ) -> Result<()> {
-        self.batch.clear();
-        if ids.len() < 4 {
+        // The relationship reader supplies sorted, unique IDs from one pinned
+        // snapshot. Keep only endpoints needed in both consecutive batches.
+        debug_assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+        cancel.check()?;
+        self.batch.retain(|(id, _)| ids.binary_search(id).is_ok());
+        let mut missing = ids.iter().copied().filter(|id| {
+            self.batch
+                .binary_search_by_key(id, |(key, _)| *key)
+                .is_err()
+        });
+        let parameters = std::array::from_fn::<_, 64, _>(|_| missing.next());
+        if parameters[0].is_none() || ids.len() < 4 {
             return Ok(());
         }
         if self.batch_statement.is_none() {
@@ -96,13 +106,15 @@ impl<'conn> SymbolReader<'conn> {
                 "{BATCH_IDS} SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id
                  WHERE s.id IN (SELECT id FROM batch) ORDER BY s.id"))?);
         }
-        let parameters = std::array::from_fn::<_, 64, _>(|at| ids.get(at).copied());
         let mut rows = self
             .batch_statement
             .as_mut()
             .unwrap()
             .query(rusqlite::params_from_iter(parameters))?;
         let mut used = 64 * std::mem::size_of::<(i64, Arc<Symbol>)>();
+        for (_, symbol) in &self.batch {
+            used = used.saturating_add(owned_bytes(symbol) + 2 * std::mem::size_of::<usize>());
+        }
         while let Some(row) = rows.next()? {
             cancel.check()?;
             let id: i64 = row.get(0)?;
@@ -128,6 +140,7 @@ impl<'conn> SymbolReader<'conn> {
             }
             self.batch.push((symbol.id, Arc::new(symbol)));
         }
+        self.batch.sort_unstable_by_key(|(id, _)| *id);
         Ok(())
     }
 }

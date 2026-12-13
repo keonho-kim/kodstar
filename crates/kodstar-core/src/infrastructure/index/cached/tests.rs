@@ -11,6 +11,8 @@ fn active_queries_are_not_reused_and_named_bindings_are_cleared() -> rusqlite::R
     connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 32768)?;
     let sql = Sql::new(&connection)?;
     let mut first = sql.cached_prepare("SELECT ?1")?;
+    // The pool charges per-statement memory even without SQLite global counters.
+    assert!(first.get_status(StatementStatus::MemUsed) > 0);
     let mut rows = first.query([7])?;
     assert_eq!(sql.cached_row("SELECT ?1", [9], |r| r.get::<_, i64>(0))?, 9);
     assert_eq!(

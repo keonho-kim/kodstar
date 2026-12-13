@@ -1,4 +1,4 @@
-// Purpose: LLVM 23.1.4 위치·정적 archive·native bridge 컴파일 계약.
+// Purpose: LLVM 위치·정적 archive·native bridge 컴파일 계약.
 // Pattern: Build Adapter.
 // Usage: build.rs가 검증한 toolchain으로만 native 코드를 연결.
 // Related: crates/kodstar-clang/build.rs, crates/kodstar-clang/native/frontend.cpp.
@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-pub(super) const VERSION: &str = "23.1.4";
+const VERSION: &str = "23.1.7";
 pub(super) struct Llvm {
     pub include: PathBuf,
     pub lib: PathBuf,
@@ -40,6 +40,7 @@ impl Llvm {
         if version != VERSION {
             return Err(format!("LLVM {VERSION} development archives required; found {version}. Set LLVM_CONFIG_PATH to the matching llvm-config").into());
         }
+        println!("cargo:rustc-env=KODSTAR_CLANG_VERSION={version}");
         let include = PathBuf::from(output(&config, &["--includedir"])?);
         let lib = PathBuf::from(output(&config, &["--libdir"])?);
         let resource = lib.join("clang/23/include");

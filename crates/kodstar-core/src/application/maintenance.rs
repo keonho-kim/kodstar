@@ -62,10 +62,13 @@ pub(crate) fn run(
             reason: None,
         },
     );
-    lease.write(&state)?;
     let outcome: Result<()> = (|| {
         let mut budget = ScanBudget::new();
         let catalog = Catalog::scan(store, cancel, Some(&mut budget))?;
+        // Only a nonempty catalog can cause partial deletion. Always record the outcome.
+        if !catalog.is_empty()? {
+            lease.write(&state)?;
+        }
         let mut summary = QuerySummary {
             complete: true,
             ..QuerySummary::default()
