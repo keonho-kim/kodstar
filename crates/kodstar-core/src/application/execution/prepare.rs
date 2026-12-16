@@ -21,7 +21,8 @@ pub(super) fn project(
 ) -> Result<ProjectContext> {
     let initialize = intent.initializes();
     let repository = Repository::open(&selected.root, initialize, cancel)?;
-    crate::infrastructure::installation::register(store, &selected.root, &repository.identity()?)?;
+    let identity = repository.identity()?;
+    crate::infrastructure::installation::register(store, &selected.root, &identity)?;
     let create = initialize || refresh != Refresh::None;
     let cache = store.acquire(&selected.root, create, cancel)?;
     let writer = if create {
@@ -41,11 +42,9 @@ pub(super) fn project(
     )?;
     if !create {
         if !intent.diagnostic() {
-            index::require_committed(&connection)?;
-        }
-        let generation = index::metadata::generation(&connection)?;
-        if generation > 0 {
-            index::require_history(&connection, &repository.identity()?, None)?;
+            index::require_stored(&connection, &identity, None)?;
+        } else if index::metadata::generation(&connection)? > 0 {
+            index::require_history(&connection, &identity, None)?;
         }
     }
     let changes = if watch {
@@ -84,7 +83,8 @@ pub(super) fn revision(
     cancel: &Cancellation,
 ) -> Result<ProjectContext> {
     let repository = Repository::open(&selected.root, false, cancel)?;
-    crate::infrastructure::installation::register(store, &selected.root, &repository.identity()?)?;
+    let identity = repository.identity()?;
+    crate::infrastructure::installation::register(store, &selected.root, &identity)?;
     selected.historical = true;
     let id =
         crate::infrastructure::history::checkpoints::resolve(&repository.connection, revision)?;
@@ -97,7 +97,6 @@ pub(super) fn revision(
     )?;
     state.analysis_checkpoint = Some(state.checkpoint.clone());
     selected.snapshot = Some(repository.snapshot(id));
-    selected.history = Some(state);
     let create = refresh != Refresh::None;
     let cache = store.acquire(&selected.root, create, cancel)?;
     let writer = if create {
@@ -116,15 +115,9 @@ pub(super) fn revision(
         selected.settings.db_cache_bytes,
     )?;
     if !create {
-        index::require_committed(&connection)?;
-        let checkpoint = index::metadata::checkpoint(&connection)?;
-        if checkpoint.as_deref() != selected.history.as_ref().map(|s| s.checkpoint.as_str()) {
-            return Err(crate::domain::diagnostics::Error::not_found(
-                "no cached analysis for this checkpoint; retry without --no-refresh",
-            ));
-        }
-        index::require_history(&connection, &repository.identity()?, checkpoint.as_deref())?;
+        index::require_stored(&connection, &identity, Some(&state.checkpoint))?;
     }
+    selected.history = Some(state);
     drop(writer);
     Ok(ProjectContext {
         files: None,

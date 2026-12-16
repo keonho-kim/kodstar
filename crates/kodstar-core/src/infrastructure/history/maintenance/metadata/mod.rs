@@ -6,7 +6,7 @@
 mod ancestry;
 #[cfg(test)]
 mod tests;
-mod verification;
+pub(super) mod verification;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -14,7 +14,6 @@ use crate::domain::{
 use crate::infrastructure::{cache::paths::path_from_bytes, history::paths};
 use ancestry::Ancestry;
 use rusqlite::{Connection, params};
-pub(super) use verification::run as verify;
 
 pub(super) fn convert(c: &Connection, cancel: &Cancellation) -> Result<()> {
     digests(c, cancel)?;

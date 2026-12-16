@@ -3,7 +3,7 @@
 // Usage: 기존 AST 사실 전달을 마친 native projection이 호출.
 // Related: crates/kodstar-core/src/infrastructure/clang/projection.rs, crates/kodstar-core/src/application/analysis/resolve/clang.rs.
 
-use super::Projection;
+use super::projection::Projection;
 use crate::domain::{
     diagnostics::{Error, ErrorKind, Result},
     facts::{Binding, Definition, Fact, Scope, SyntaxUse},

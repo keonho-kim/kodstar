@@ -1,12 +1,12 @@
 // Purpose: 명령의 프로젝트·lease·connection·초기 및 반복 동기화 수명.
 // Pattern: Command Context.
-// Usage: 공통 실행기가 준비하고 각 handler가 빌린다.
+// Usage: 명령 실행기가 준비하고 조회와 watch가 사용한다.
 // Related: crates/kodstar-core/src/application/execution/mod.rs, crates/kodstar-core/src/application/analysis/mod.rs, crates/kodstar-core/src/application/workspace/mod.rs.
 
 use super::super::{
     analysis::{self, InitOptions},
-    engine::Engine,
     maintenance,
+    query::metadata,
     workspace::{self, ProjectOptions, SelectedProject, Selection},
 };
 use super::state::{InputState, Intent};
@@ -19,7 +19,7 @@ use crate::domain::{
 };
 use crate::infrastructure::{
     cache::{CacheStore, ProjectCache, now_seconds},
-    history::{Repository, checkpoints},
+    history::Repository,
     index,
 };
 use rusqlite::Connection;
@@ -55,7 +55,6 @@ pub(crate) struct ProjectContext {
 
 pub(crate) struct Context<'a> {
     pub store: &'a CacheStore,
-    pub options: &'a ProjectOptions,
     pub project: Option<ProjectContext>,
     pub(super) leader: Option<super::refresh::Leader>,
     intent: Intent,
@@ -67,49 +66,34 @@ pub(crate) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(super) fn prepare(
         store: &'a CacheStore,
-        options: &'a ProjectOptions,
+        options: &ProjectOptions,
         plan: Plan<'_>,
         cancel: &Cancellation,
     ) -> Result<Self> {
         let started = Instant::now();
-        let (selection, optional, refresh, full, watch) = match plan {
+        let (selection, intent, refresh) = match plan {
             Plan::Init(options) => (
                 Selection::Init(options.path.as_deref()),
-                false,
-                if options.verify {
-                    Refresh::Verify
-                } else {
-                    Refresh::Metadata
-                },
-                options.full,
-                false,
+                Intent::Initialize { full: options.full },
+                options.refresh(),
             ),
-            Plan::StoredStatus | Plan::StoredRevision(..) => {
-                (Selection::Existing, false, Refresh::None, false, false)
+            Plan::StoredStatus => (Selection::Existing, Intent::Diagnostics, Refresh::None),
+            Plan::Diagnostics(refresh) => (Selection::Existing, Intent::Diagnostics, refresh),
+            Plan::Read(refresh, ..)
+            | Plan::Project(refresh)
+            | Plan::Optional(refresh)
+            | Plan::Revision(_, refresh) => (Selection::Existing, Intent::Regular, refresh),
+            Plan::Watch => (Selection::Existing, Intent::Regular, Refresh::Metadata),
+            Plan::StoredRevision(..) | Plan::Detached => {
+                (Selection::Existing, Intent::Regular, Refresh::None)
             }
-            Plan::Read(refresh, ..) | Plan::Project(refresh) => {
-                (Selection::Existing, false, refresh, false, false)
-            }
-            Plan::Diagnostics(refresh) => (Selection::Existing, false, refresh, false, false),
-            Plan::Revision(_, refresh) => (Selection::Existing, false, refresh, false, false),
-            Plan::Optional(refresh) => (Selection::Existing, true, refresh, false, false),
-            Plan::Watch => (Selection::Existing, false, Refresh::Metadata, false, true),
-            Plan::Detached => (Selection::Existing, false, Refresh::None, false, false),
         };
-        let initialize = matches!(selection, Selection::Init(_));
         let mut context = Self {
             _installation: crate::infrastructure::installation::lease(store, false, cancel)?,
             store,
-            options,
             project: None,
             leader: None,
-            intent: if initialize {
-                Intent::Initialize { full }
-            } else if matches!(plan, Plan::Diagnostics(_) | Plan::StoredStatus) {
-                Intent::Diagnostics
-            } else {
-                Intent::Regular
-            },
+            intent,
             started,
         };
         if matches!(plan, Plan::Detached) {
@@ -118,13 +102,17 @@ impl<'a> Context<'a> {
         let selected = match workspace::select(store, options, selection, cancel) {
             Ok(selected) => selected,
             Err(error)
-                if optional && options.root.is_none() && error.kind == ErrorKind::NotFound =>
+                if matches!(plan, Plan::Optional(_))
+                    && options.root.is_none()
+                    && error.kind == ErrorKind::NotFound =>
             {
                 return Ok(context);
             }
             Err(error) => return Err(error),
         };
-        if context._installation.is_none() && (initialize || Repository::exists(&selected.root)) {
+        if context._installation.is_none()
+            && (context.intent.initializes() || Repository::exists(&selected.root))
+        {
             context._installation =
                 crate::infrastructure::installation::lease(store, true, cancel)?;
         }
@@ -139,13 +127,19 @@ impl<'a> Context<'a> {
         let _scope = index::BusyScope::enter(shared);
         let prepared = (|| {
             let maintenance = maintenance::run(store, &selected, now_seconds()?, shared)?;
-            let mut project = if let Plan::Revision(revision, _)
-            | Plan::StoredRevision(revision, _) = plan
-            {
-                super::prepare::revision(store, selected, revision, refresh, shared)?
-            } else {
-                super::prepare::project(store, selected, &context.intent, refresh, watch, shared)?
-            };
+            let mut project =
+                if let Plan::Revision(revision, _) | Plan::StoredRevision(revision, _) = plan {
+                    super::prepare::revision(store, selected, revision, refresh, shared)?
+                } else {
+                    super::prepare::project(
+                        store,
+                        selected,
+                        &context.intent,
+                        refresh,
+                        matches!(plan, Plan::Watch),
+                        shared,
+                    )?
+                };
             project.maintenance = maintenance;
             Ok(project)
         })();
@@ -216,16 +210,13 @@ impl<'a> Context<'a> {
         if self.intent.initializes() || project.refresh != Refresh::None {
             if !project.input.historical() {
                 progress(&Progress::phase("capture"))?;
-                let mut state = capture::run(
+                let (mut state, id) = capture::run(
                     &mut project.repository,
                     &self.store.home,
                     &project.selected.settings,
                     project.refresh == Refresh::Verify,
                     cancel,
                 )?;
-                let id = checkpoints::head(&project.repository.connection)?.ok_or_else(|| {
-                    Error::operation("initialization did not create a checkpoint")
-                })?;
                 project.selected.snapshot = Some(project.repository.snapshot(id));
                 state.analysis_checkpoint = Some(state.checkpoint.clone());
                 project.selected.history = Some(state);
@@ -292,7 +283,7 @@ impl<'a> Context<'a> {
 
     pub(super) fn metadata(&self, cancel: &Cancellation) -> Result<QueryMetadata> {
         let Some(project) = &self.project else {
-            return Ok(Engine::detached_metadata());
+            return Ok(metadata::detached());
         };
         if let Some(report) = &project.report {
             return Ok(report.metadata(project.refresh));
@@ -300,23 +291,12 @@ impl<'a> Context<'a> {
         cancel.check()?;
         index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
         let snapshot = project.connection.unchecked_transaction()?;
-        let (generation, indexed_at, relation_registry_version) =
-            index::require_committed(&snapshot)?;
-        let coverage = index::coverage(&snapshot)?;
-        let metadata = QueryMetadata {
-            history: project.selected.history.clone(),
-            maintenance: project.maintenance.clone(),
-            schema_version: 2,
-            relation_registry_version,
-            engine_version: crate::VERSION,
-            root: Some(project.selected.root.to_string_lossy().into_owned()),
-            root_encoding: crate::infrastructure::cache::paths::encoding(&project.selected.root),
-            generation: Some(generation),
-            indexed_at: Some(indexed_at),
-            freshness: project.refresh.as_str(),
-            unresolved_count: coverage.unresolved,
-            coverage,
-        };
+        let metadata = metadata::read(
+            &snapshot,
+            &project.selected,
+            project.refresh,
+            project.maintenance.clone(),
+        )?;
         let _cleanup = index::BusyScope::cleanup();
         snapshot.finish()?;
         Ok(metadata)

@@ -160,9 +160,7 @@ fn ejs_rendering_diagnostics_and_scope_changes_follow_incremental_generations() 
     p.write("Main.ejs", "<script>const value=<%= value %>; function shared(){}</script><script type=\"module\">function boot(){shared();}</script>")?;
     p.build(false)?;
     let diagnostic = |p: &Project| -> std::result::Result<bool, Box<dyn std::error::Error>> {
-        let mut rows = Collected::default();
-        p.engine
-            .status(&p.options(), true, &Cancellation::default(), &mut rows)?;
+        let rows = p.doctor()?;
         Ok(rows
             .rows
             .iter()

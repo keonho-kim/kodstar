@@ -1,34 +1,34 @@
-// Purpose: 공개 명령 요청과 init·cache·watch의 공통 실행 연결.
-// Pattern: Command Handler.
-// Usage: CLI·stdio·Rust API가 Engine::execute 또는 편의 메서드를 호출.
+// Purpose: CLI와 두 서버가 공유하는 명령의 검증·실행과 결과 전달.
+// Pattern: Command Dispatcher.
+// Usage: CLI·JSONL·MCP가 파싱한 Command를 Engine::execute에 전달.
 // Related: crates/kodstar-core/src/application/execution/mod.rs, crates/kodstar-core/src/application/execution/reads.rs, crates/kodstar-core/src/application/engine.rs.
 
-use super::super::{
+use super::{Request, context::Plan, reads, watch};
+use crate::application::{
     analysis::InitOptions,
     cache::{self, CacheRequest},
     engine::Engine,
+    history,
     workspace::ProjectOptions,
-};
-use super::{
-    CommandHandler,
-    context::{Context, Plan},
-    reads,
 };
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
+    history::HistoryRequest,
     query::{Query, QueryOptions, Refresh},
     results::{InitReport, Progress, QueryRow, QuerySink, QuerySummary},
 };
 
-/// One engine command. Output formatting and process/session control remain with the caller.
-pub enum Command<'a> {
-    History(&'a crate::domain::history::HistoryRequest),
-    Init(&'a InitOptions),
-    Query {
-        query: &'a Query,
-        options: &'a QueryOptions,
-    },
+pub struct QueryRequest {
+    pub query: Query,
+    pub options: QueryOptions,
+}
+
+/// Parsed requests own their inputs while queued by a transport.
+pub enum Command {
+    History(HistoryRequest),
+    Init(InitOptions),
+    Query(Box<QueryRequest>),
     Status {
         doctor: bool,
         refresh: Refresh,
@@ -47,21 +47,16 @@ impl Engine {
     pub fn execute(
         &self,
         project: &ProjectOptions,
-        command: Command<'_>,
+        command: Command,
         cancel: &Cancellation,
         sink: &mut dyn QuerySink,
     ) -> Result<QuerySummary> {
         match command {
-            Command::History(request) => self.history(project, request, cancel, sink),
+            Command::History(request) => self.history(project, &request, cancel, sink),
             Command::Init(options) => {
-                let report = self.init(project, options.clone(), cancel, &mut |event| {
-                    sink.progress(event)
-                })?;
-                let refresh = if options.verify {
-                    Refresh::Verify
-                } else {
-                    Refresh::Metadata
-                };
+                let refresh = options.refresh();
+                let report =
+                    self.init(project, options, cancel, &mut |event| sink.progress(event))?;
                 sink.begin(&report.metadata(refresh))?;
                 let mut summary = QuerySummary {
                     complete: true,
@@ -74,110 +69,103 @@ impl Engine {
                 sink.finish(&summary)?;
                 Ok(summary)
             }
-            Command::Query { query, options } => self.query(project, query, options, cancel, sink),
-            Command::Status { doctor, refresh } => super::run(
-                &self.cache,
-                project,
-                reads::Status {
-                    doctor,
-                    refresh,
-                    sink,
-                },
-                cancel,
-            ),
-            Command::Languages { refresh } => super::run(
-                &self.cache,
-                project,
-                reads::Languages { refresh, sink },
-                cancel,
-            ),
-            Command::Cache { request, refresh } => super::run(
-                &self.cache,
-                project,
-                Cache {
+            Command::Query(request) => {
+                self.query(project, &request.query, &request.options, cancel, sink)
+            }
+            Command::Status { doctor, refresh } => {
+                let request = Request::start(self, project, cancel, "status")?;
+                let plan = if !doctor && refresh == Refresh::None {
+                    Plan::StoredStatus
+                } else {
+                    Plan::Diagnostics(refresh)
+                };
+                let mut context = request.prepare(plan, &mut |event| sink.progress(event))?;
+                reads::status(context.required()?, doctor, &request.cancel, sink)
+            }
+            Command::Languages { refresh } => {
+                let request = Request::start(self, project, cancel, "languages")?;
+                let context =
+                    request.prepare(Plan::Optional(refresh), &mut |event| sink.progress(event))?;
+                reads::languages(&context, &request.cancel, sink)
+            }
+            Command::Cache { request, refresh } => {
+                let scope = Request::start(self, project, cancel, "cache")?;
+                let plan = match request {
+                    CacheRequest::List => Plan::Optional(refresh),
+                    _ if refresh == Refresh::None => Plan::Detached,
+                    _ => {
+                        return Err(Error::argument(
+                            "cache recovery/cleanup does not accept refresh options",
+                        ));
+                    }
+                };
+                let context = scope.prepare(plan, &mut |event| sink.progress(event))?;
+                cache::run(
+                    &self.cache,
+                    project,
                     request,
-                    refresh,
+                    &scope.cancel,
                     sink,
-                },
-                cancel,
-            ),
-            Command::Watch => self.watch(project, cancel, sink),
+                    context.project.as_ref().map(|project| &project.selected),
+                    context.metadata(&scope.cancel)?,
+                )
+            }
+            Command::Watch => {
+                let request = Request::start(self, project, cancel, "watch")?;
+                let mut context =
+                    request.prepare(Plan::Watch, &mut |event| sink.progress(event))?;
+                watch::run(&mut context, &request.cancel, sink)
+            }
         }
     }
-}
 
-pub(in crate::application) struct Init<'a> {
-    pub options: &'a InitOptions,
-    pub progress: &'a mut dyn FnMut(&Progress) -> Result<()>,
-}
-impl CommandHandler for Init<'_> {
-    type Output = InitReport;
-    fn plan(&self) -> Plan<'_> {
-        Plan::Init(self.options)
-    }
-    fn progress(&mut self, event: &Progress) -> Result<()> {
-        (self.progress)(event)
-    }
-    fn execute(self, context: &mut Context<'_>, _: &Cancellation) -> Result<InitReport> {
+    pub fn init(
+        &self,
+        project: &ProjectOptions,
+        options: InitOptions,
+        cancel: &Cancellation,
+        progress: &mut dyn FnMut(&Progress) -> Result<()>,
+    ) -> Result<InitReport> {
+        let request = Request::start(self, project, cancel, "init")?;
+        let mut context = request.prepare(Plan::Init(&options), progress)?;
         context
             .required()?
             .report
             .take()
             .ok_or_else(|| Error::operation("initialization did not publish a report"))
     }
-}
 
-pub(in crate::application) struct Cache<'a> {
-    pub request: CacheRequest,
-    pub refresh: Refresh,
-    pub sink: &'a mut dyn QuerySink,
-}
-impl CommandHandler for Cache<'_> {
-    type Output = QuerySummary;
-    fn validate(&self) -> Result<()> {
-        if !matches!(self.request, CacheRequest::List) && self.refresh != Refresh::None {
-            return Err(Error::argument(
-                "cache recovery/cleanup does not accept refresh options",
-            ));
-        }
-        Ok(())
+    pub fn history(
+        &self,
+        project: &ProjectOptions,
+        request: &HistoryRequest,
+        cancel: &Cancellation,
+        sink: &mut dyn QuerySink,
+    ) -> Result<QuerySummary> {
+        let scope = Request::start(self, project, cancel, "history")?;
+        history::run(&self.cache, project, request, &scope.cancel, sink)
     }
-    fn plan(&self) -> Plan<'_> {
-        if matches!(self.request, CacheRequest::List) {
-            Plan::Optional(self.refresh)
-        } else {
-            Plan::Detached
-        }
-    }
-    fn progress(&mut self, event: &Progress) -> Result<()> {
-        self.sink.progress(event)
-    }
-    fn execute(self, context: &mut Context<'_>, cancel: &Cancellation) -> Result<QuerySummary> {
-        let metadata = context.metadata(cancel)?;
-        cache::run(
-            context.store,
-            context.options,
-            self.request,
-            cancel,
-            self.sink,
-            context.project.as_ref().map(|project| &project.selected),
-            metadata,
-        )
-    }
-}
 
-pub(in crate::application) struct Watch<'a> {
-    pub sink: &'a mut dyn QuerySink,
-}
-impl CommandHandler for Watch<'_> {
-    type Output = QuerySummary;
-    fn plan(&self) -> Plan<'_> {
-        Plan::Watch
-    }
-    fn progress(&mut self, event: &Progress) -> Result<()> {
-        self.sink.progress(event)
-    }
-    fn execute(self, context: &mut Context<'_>, cancel: &Cancellation) -> Result<QuerySummary> {
-        super::watch::run(context, cancel, self.sink)
+    pub fn query(
+        &self,
+        project: &ProjectOptions,
+        query: &Query,
+        options: &QueryOptions,
+        cancel: &Cancellation,
+        sink: &mut dyn QuerySink,
+    ) -> Result<QuerySummary> {
+        let request = Request::start(self, project, cancel, "query")?;
+        options.validate(query)?;
+        let plan = match (query, options.revision.as_deref(), options.refresh) {
+            (Query::Changes { .. }, _, Refresh::None) => {
+                Plan::Read(Refresh::None, query, &self.refreshes)
+            }
+            (Query::Changes { .. }, _, refresh) => Plan::Project(refresh),
+            (_, Some(revision), Refresh::None) => Plan::StoredRevision(revision, query),
+            (_, Some(revision), refresh) => Plan::Revision(revision, refresh),
+            (_, None, refresh) => Plan::Read(refresh, query, &self.refreshes),
+        };
+        let mut context = request.prepare(plan, &mut |event| sink.progress(event))?;
+        reads::query(context.required()?, query, options, &request.cancel, sink)
     }
 }

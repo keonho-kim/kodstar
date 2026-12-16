@@ -113,6 +113,7 @@ fn pin(
     // The connection belongs to this request. Dropping it rolls back every rejected attempt.
     connection.execute_batch("BEGIN")?;
     let index::metadata::Cached {
+        repository: stored,
         generation,
         checkpoint,
         error,
@@ -122,13 +123,14 @@ fn pin(
         return Ok(None);
     }
     if generation > 0 {
-        index::require_history(&connection, &state.repository, None)?;
+        index::check_source(
+            stored.as_deref(),
+            checkpoint.as_deref(),
+            &state.repository,
+            None,
+        )?;
     }
-    let target = checkpoint
-        .as_deref()
-        .map(|id| checkpoints::resolve(&repository.connection, id))
-        .transpose();
-    if let Some(rev) = revision {
+    let target = if let Some(rev) = revision {
         let id = checkpoints::resolve(&repository.connection, rev)?;
         state.checkpoint = checkpoints::display(id);
         if checkpoint.as_ref() != Some(&state.checkpoint) {
@@ -140,7 +142,13 @@ fn pin(
             |row| row.get(0),
         )?;
         selected.historical = true;
-    }
+        Ok(Some(id))
+    } else {
+        checkpoint
+            .as_deref()
+            .map(|id| checkpoints::resolve(&repository.connection, id))
+            .transpose()
+    };
     if let Some(expected) = expected {
         if expected.generation != generation
             || expected.history.repository != state.repository
@@ -154,7 +162,7 @@ fn pin(
         }
         state = expected.history.clone();
     }
-    let files = query.map(|q| query::requested_files(&connection, &selected, q));
+    let files = query.map(|q| query::selection::requested_files(&connection, &selected, q));
     repository.connection.execute_batch("ROLLBACK")?;
     if matches!(query, Some(Query::Changes { .. })) {
         // Keep the validated history snapshot through alias resolution and change folding.

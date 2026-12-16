@@ -1,6 +1,6 @@
 // Purpose: 엔진 공개 API와 빌드 버전의 선택적 노출.
 // Pattern: Simple Module.
-// Usage: 외부 엔진 소비자와 CLI가 import.
+// Usage: CLI와 저장소의 통합 검사·벤치마크가 import.
 // Related: crates/kodstar-core/src/application/engine.rs, crates/kodstar-core/src/domain/results.rs.
 
 //! KodStar analysis engine. Internal layers remain private behind the public engine API.
@@ -18,21 +18,20 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use application::analysis::InitOptions;
 pub use application::cache::CacheRequest;
 pub use application::engine::Engine;
-pub use application::execution::commands::Command;
-pub use application::installation::{InitializationTarget, LocalDataLease, LocalDataRemoval};
-pub use application::workspace::{ProjectOptions, Settings, SettingsOverrides};
-pub use domain::cancellation::Cancellation;
-pub use domain::diagnostics::{Coverage, Diagnostic, Error, ErrorKind, Result};
-pub use domain::history::{
-    Comparison, GraphEvidence, GraphTarget, HistoryRequest, HistoryRow, HistoryState,
+pub use application::execution::commands::{Command, QueryRequest};
+pub use application::installation::LocalDataLease;
+pub use application::workspace::{
+    ProjectOptions,
+    settings::{Settings, SettingsOverrides},
 };
+pub use domain::cancellation::Cancellation;
+pub use domain::diagnostics::{Error, ErrorKind, Result};
+pub use domain::history::{GraphEvidence, HistoryRequest, HistoryRow};
 pub use domain::languages::Language;
 pub use domain::query::{Depth, Limit, Query, QueryOptions, Refresh, Selector};
-pub use domain::relations::{Direction, RELATION_REGISTRY_VERSION, RelationKind, Resolution};
+pub use domain::relations::{Direction, RELATION_REGISTRY_VERSION, RelationKind};
 pub use domain::results::{
-    CacheEntry, DocumentationReference, FileConnection, InitReport, LanguageCapability,
-    MaintenanceReport, OverviewPath, OverviewRow, Progress, QueryMetadata, QueryRow, QuerySink,
-    QuerySummary, Relationship, Status, UseSite,
+    InitReport, OverviewRow, Progress, QueryMetadata, QueryRow, QuerySink, QuerySummary,
+    Relationship,
 };
-pub use domain::source::{PathEncoding, SourceSpan};
-pub use domain::symbols::{DefinitionLocation, Symbol, SymbolKind};
+pub use domain::symbols::Symbol;

@@ -20,7 +20,7 @@ pub(crate) enum Update {
 #[cfg(test)]
 mod tests;
 
-pub(super) fn refresh(c: &Connection, generation: i64, update: Update) -> Result<()> {
+pub(crate) fn refresh(c: &Connection, generation: i64, update: Update) -> Result<()> {
     let input = inputs::read(c)?;
     let previous: Option<(i64, i64)> = if matches!(update, Update::All) {
         None
@@ -91,7 +91,7 @@ struct Totals {
     native: bool,
 }
 
-pub(super) fn read(connection: &Connection) -> Result<Coverage> {
+pub(crate) fn read(connection: &Connection) -> Result<Coverage> {
     let totals: Totals = orm::one(
         connection,
         stats::table

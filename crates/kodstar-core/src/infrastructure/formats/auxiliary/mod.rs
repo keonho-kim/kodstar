@@ -3,7 +3,7 @@
 // Usage: 분석 worker가 보조 입력 추출 시 호출.
 // Related: crates/kodstar-core/src/infrastructure/formats/mod.rs, crates/kodstar-core/src/infrastructure/formats/xml.rs.
 
-pub(super) mod configuration;
+pub(crate) mod configuration;
 mod go;
 mod go_tokens;
 mod json;
@@ -24,40 +24,38 @@ use crate::domain::relations::RelationKind;
 use crate::domain::source::SourceSpan;
 use crate::infrastructure::parse::{ParseSession, file_root};
 
-pub(crate) fn language(path: &Path) -> Language {
-    if configuration::recognized(path) {
-        return Language::TypeScript;
-    }
-    match path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("")
-    {
-        "package.json" | "pnpm-workspace.yaml" | "pnpm-workspace.yml" => Language::JavaScript,
-        "composer.json" => Language::Php,
-        "pyproject.toml" => Language::Python,
-        "go.mod" | "go.work" => Language::Go,
-        "pom.xml" => Language::Java,
-        "Directory.Build.props" | "Directory.Build.targets" => Language::CSharp,
-        name if name.starts_with("tsconfig") => Language::TypeScript,
+pub(crate) fn language(path: &Path) -> Option<Language> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    Some(match name {
+        Some("Cargo.toml") => Language::Rust,
+        Some("package.json" | "pnpm-workspace.yaml" | "pnpm-workspace.yml") => Language::JavaScript,
+        Some("composer.json") => Language::Php,
+        Some("pyproject.toml") => Language::Python,
+        Some("go.mod" | "go.work") => Language::Go,
+        Some("pom.xml") => Language::Java,
+        Some("Directory.Build.props" | "Directory.Build.targets") => Language::CSharp,
         _ => match path.extension().and_then(|extension| extension.to_str()) {
-            Some("sln" | "slnx" | "csproj" | "vbproj" | "fsproj" | "xaml") => Language::CSharp,
-            _ => Language::Rust,
+            Some("sln" | "slnx" | "csproj" | "vbproj" | "fsproj" | "xaml") => {
+                // A tsconfig prefix takes priority for module identity even on overlapping extensions.
+                if name.is_some_and(|name| name.starts_with("tsconfig")) {
+                    Language::TypeScript
+                } else {
+                    Language::CSharp
+                }
+            }
+            _ => return None,
         },
-    }
+    })
 }
 
 pub(crate) fn extract(
     parser: &mut ParseSession,
+    language: Language,
     path: &Path,
     source: &[u8],
     cancel: &Cancellation,
     emit: &mut dyn FnMut(Language, Fact) -> Result<()>,
 ) -> Result<()> {
-    if configuration::recognized(path) {
-        return configuration::extract(parser, path, source, cancel, emit);
-    }
-    let language = language(path);
     let mut emit = |fact| emit(language, fact);
     file_root(path, source, &mut emit)?;
     let name = path

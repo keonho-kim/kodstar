@@ -26,7 +26,7 @@ pub(super) struct Work {
 #[derive(Clone, Copy)]
 pub(super) enum InputKind {
     Code(Language),
-    Auxiliary,
+    Auxiliary(Language),
     Configuration,
 }
 impl InputKind {

@@ -64,7 +64,7 @@ pub(super) fn changed(
             2 => Observation::File(row.get(2)?),
             _ => return Err(Error::operation("invalid native input observation")),
         };
-        let actual = crate::infrastructure::clang::observe(snapshot, Path::new(&path))?;
+        let actual = crate::infrastructure::clang::inputs::observe(snapshot, Path::new(&path))?;
         if actual != expected {
             return Ok(true);
         }

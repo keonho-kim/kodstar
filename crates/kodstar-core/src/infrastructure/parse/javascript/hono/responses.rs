@@ -105,7 +105,7 @@ impl Extractor<'_> {
             scope: context.scope,
             disabled: false,
         };
-        crate::infrastructure::formats::htmx::literal(
+        crate::infrastructure::formats::htmx::literal::extract(
             &self.source[range],
             origin,
             owner,

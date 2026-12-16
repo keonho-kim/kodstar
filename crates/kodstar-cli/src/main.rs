@@ -30,7 +30,7 @@ fn main() -> ExitCode {
                 "--licenses cannot be combined with a command",
             ));
         }
-        return output::render_licenses();
+        return output::licenses::render();
     }
     let verbose = *matches
         .get_one::<bool>("verbose")

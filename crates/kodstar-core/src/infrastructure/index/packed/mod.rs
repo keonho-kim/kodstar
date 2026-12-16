@@ -29,7 +29,7 @@ pub(super) fn prepare_changes(connection: &Connection) -> Result<()> {
     connection.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS dictionary_dirty_routes(id INTEGER PRIMARY KEY);",
     )?;
-    connection.execute_batch(super::relations::PRIOR_SCHEMA)
+    connection.execute_batch(super::relations::prior::SCHEMA)
 }
 
 // Standalone storage fixtures mutate packed tables without a full analysis session.

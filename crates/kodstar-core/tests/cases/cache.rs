@@ -37,23 +37,11 @@ fn cache_dry_run_and_cleanup_preserve_configuration_and_unknown_data() -> TestRe
     let cache = std::path::PathBuf::from(report.cache);
     let global = project.directory.join("cache/config.toml");
     fs::write(&global, "cache_ttl_days = 0\n")?;
-    let mut planned = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Gc { dry_run: true },
-        &Cancellation::default(),
-        &mut planned,
-    )?;
+    let planned = project.cleanup(CacheRequest::Gc { dry_run: true })?;
     assert!(cache.join("index.sqlite").exists());
     assert!(planned.rows.iter().any(|row| matches!(row, QueryRow::Cache(entry) if entry.action == "would_remove" && entry.reason == Some("expired"))));
     fs::write(cache.join("notes.txt"), "user-owned data")?;
-    let mut blocked = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: true },
-        &Cancellation::default(),
-        &mut blocked,
-    )?;
+    let blocked = project.cleanup(CacheRequest::Clean { all: true })?;
     assert!(cache.join("notes.txt").exists());
     assert!(cache.join("index.sqlite").exists());
     assert!(
@@ -62,13 +50,7 @@ fn cache_dry_run_and_cleanup_preserve_configuration_and_unknown_data() -> TestRe
         )
     );
     fs::remove_file(cache.join("notes.txt"))?;
-    let mut removed = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: false },
-        &Cancellation::default(),
-        &mut removed,
-    )?;
+    project.cleanup(CacheRequest::Clean { all: false })?;
     assert!(!cache.exists());
     assert!(global.exists());
     assert!(project.root.join("main.rs").exists());
@@ -86,13 +68,7 @@ fn cleanup_cannot_remove_a_cache_held_by_a_reader() -> TestResult {
     }
     impl QuerySink for Reader<'_> {
         fn begin(&mut self, _: &QueryMetadata) -> Result<()> {
-            let mut sink = Collected::default();
-            self.project.engine.cache(
-                &self.project.options(),
-                CacheRequest::Clean { all: true },
-                &Cancellation::default(),
-                &mut sink,
-            )?;
+            let sink = self.project.cleanup(CacheRequest::Clean { all: true })?;
             self.active = sink.rows.iter().any(|row| matches!(row, QueryRow::Cache(entry) if entry.active && entry.action == "keep"));
             Ok(())
         }
@@ -170,13 +146,7 @@ fn capacity_gc_removes_the_oldest_unused_cache_first() -> TestResult {
             total - 1
         ),
     )?;
-    let mut collected = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Gc { dry_run: false },
-        &Cancellation::default(),
-        &mut collected,
-    )?;
+    project.cleanup(CacheRequest::Gc { dry_run: false })?;
     assert!(!std::path::Path::new(&first.cache).exists());
     assert!(std::path::Path::new(&second.cache).exists());
     Ok(())
@@ -194,13 +164,7 @@ fn cleanup_preserves_symlink_targets_and_reports_unknown_cache_data() -> TestRes
         &outside,
         std::path::Path::new(&report.cache).join("index.sqlite-wal"),
     )?;
-    let mut collected = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: true },
-        &Cancellation::default(),
-        &mut collected,
-    )?;
+    let collected = project.cleanup(CacheRequest::Clean { all: true })?;
     assert_eq!(fs::read_to_string(outside)?, "keep this data");
     assert!(
         collected.rows.iter().any(

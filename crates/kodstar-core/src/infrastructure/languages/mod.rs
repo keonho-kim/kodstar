@@ -6,15 +6,13 @@
 //! Canonical upstream Tree-sitter grammars. No language-specific process is executed.
 
 mod header;
-mod syntax;
+pub(super) mod syntax;
 
 use std::path::Path;
 
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
 use crate::domain::results::LanguageCapability;
-
-pub(crate) use syntax::SyntaxConfig;
 
 pub(crate) fn grammar(language: Language, path: &Path) -> Result<tree_sitter::Language> {
     Ok(match language {

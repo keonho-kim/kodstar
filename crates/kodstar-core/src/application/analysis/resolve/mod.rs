@@ -109,7 +109,7 @@ pub(crate) fn run(
         preparation::run(connection, cancel, &prepared, all)?;
     }
     clang::prepare(connection)?;
-    http::prepare(connection, cancel, &prepared)?;
+    http::routes::prepare(connection, cancel, &prepared)?;
     native_macros::requirements::validate(connection, cancel)?;
     prepared
         .partial_sources

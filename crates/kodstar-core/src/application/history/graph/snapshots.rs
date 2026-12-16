@@ -187,7 +187,7 @@ fn collect(
     let result = (|| {
         let environment = index::metadata::environment(&transaction)?;
         let (generation, indexed_at, _) = index::require_committed(&transaction)?;
-        let coverage = index::coverage(&transaction)?;
+        let coverage = index::statistics::read(&transaction)?;
         if let Some((spool, side)) = spool {
             spool.capture(&transaction, side, cancel)?;
         }

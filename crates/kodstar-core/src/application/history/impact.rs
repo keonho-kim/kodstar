@@ -16,7 +16,10 @@ use crate::domain::{
     query::{QueryOptions, Refresh},
     results::{QuerySink, QuerySummary},
 };
-use crate::infrastructure::{history::checkpoints, index};
+use crate::infrastructure::{
+    history::{catalog, checkpoints},
+    index,
+};
 use rusqlite::Connection;
 use std::time::Instant;
 
@@ -33,20 +36,16 @@ pub(crate) fn run(
         .then(|| project.connection.unchecked_transaction())
         .transpose()?;
     let from = checkpoints::resolve(&project.repository.connection, since)?;
-    let to = checkpoints::head(&project.repository.connection)?
+    let head = catalog::head(&project.repository.connection)?;
+    let to = head
+        .checkpoint
         .ok_or_else(|| Error::not_found("current checkpoint is missing"))?;
     if options.refresh == Refresh::None {
         index::require_history(
             &project.connection,
-            &project.repository.state()?.repository,
+            &head.identity,
             Some(&checkpoints::display(to)),
         )?;
-        let actual = index::metadata::checkpoint(&project.connection)?;
-        if actual.as_deref() != Some(checkpoints::display(to).as_str()) {
-            return Err(Error::not_found(
-                "current checkpoint analysis is stale; retry without --no-refresh",
-            ));
-        }
     }
     if from == to {
         let mut metadata = crate::application::query::metadata::read(
@@ -114,18 +113,7 @@ pub(crate) fn run(
     let before = before.transaction()?;
     let after = &project.connection;
     if options.refresh == Refresh::None {
-        index::require_committed(&before)?;
-        index::require_history(
-            &before,
-            &project.repository.state()?.repository,
-            Some(&checkpoints::display(from)),
-        )?;
-        let cached = index::metadata::checkpoint(&before)?;
-        if cached.as_deref() != Some(checkpoints::display(from).as_str()) {
-            return Err(Error::not_found(
-                "previous checkpoint analysis is not cached; retry without --no-refresh",
-            ));
-        }
+        index::require_stored(&before, &head.identity, Some(&checkpoints::display(from)))?;
     }
     let before_environment = index::metadata::environment(&before)?;
     let after_environment = index::metadata::environment(after)?;
@@ -150,8 +138,8 @@ pub(crate) fn run(
     )?;
     if let Some(state) = &mut metadata.history {
         state.comparison = Some(Comparison {
-            before_coverage: Some(index::coverage(&before)?),
-            after_coverage: Some(index::coverage(after)?),
+            before_coverage: Some(index::statistics::read(&before)?),
+            after_coverage: Some(index::statistics::read(after)?),
             configuration: Some(before_environment.0),
             extraction_version: Some(before_environment.1),
             from: Some(checkpoints::display(from)),

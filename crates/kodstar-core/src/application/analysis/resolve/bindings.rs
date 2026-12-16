@@ -31,11 +31,22 @@ impl Lookup<'_, '_> {
     pub(super) fn binding(
         &mut self,
         context: &FileContext,
-        mut scope: u32,
+        scope: u32,
         position: usize,
         name: &str,
     ) -> Result<Option<Binding>> {
         let key = context.language.lookup_key(name);
+        self.binding_for_key(context, scope, position, name, &key)
+    }
+
+    pub(super) fn binding_for_key(
+        &mut self,
+        context: &FileContext,
+        mut scope: u32,
+        position: usize,
+        name: &str,
+        key: &str,
+    ) -> Result<Option<Binding>> {
         let ruby_method=context.language==Language::Ruby && self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbols s WHERE s.id=?1 AND s.kind IN ('method','function'))",[self.source],|r|r.get::<_,bool>(0))?;
         let module = if context.language == Language::Elixir {
             crate::application::analysis::resolve::namespaces::nearest_module(
@@ -48,7 +59,7 @@ impl Lookup<'_, '_> {
             None
         };
         for _ in 0..1025 {
-            if let Some(target) = self.python_scope(context, scope, &key)? {
+            if let Some(target) = self.python_scope(context, scope, key)? {
                 let Some(target) = target else {
                     return Ok(None);
                 };
@@ -58,7 +69,7 @@ impl Lookup<'_, '_> {
                 context.id,
                 scope,
                 position,
-                &key,
+                key,
                 self.namespace.as_str(),
             ) {
                 result
@@ -72,7 +83,7 @@ impl Lookup<'_, '_> {
                         language: context.language.as_str(),
                         namespace: self.namespace.as_str(),
                         ruby_method,
-                        name: &key,
+                        name: key,
                     },
                     || {
                         self.prepared.binding(

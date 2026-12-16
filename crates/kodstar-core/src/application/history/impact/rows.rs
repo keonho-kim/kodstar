@@ -5,7 +5,7 @@
 
 use crate::application::{
     query,
-    workspace::{SelectedProject, Settings},
+    workspace::{SelectedProject, settings::Settings},
 };
 use crate::domain::{
     cancellation::Cancellation,

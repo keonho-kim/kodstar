@@ -5,6 +5,7 @@
 
 //! Stable language identifiers; recognition and semantic capabilities remain separate.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
@@ -142,15 +143,13 @@ impl Language {
         }
     }
 
-    pub(crate) fn lookup_key(self, name: &str) -> String {
-        if self == Self::CommonLisp {
-            super::resolve::lisp::key(name)
-        } else if self == Self::Rust {
-            name.replace("r#", "")
-        } else if self == Self::Kotlin {
-            name.replace('`', "")
-        } else {
-            name.to_owned()
+    pub(crate) fn lookup_key<'a>(self, name: impl Into<Cow<'a, str>>) -> Cow<'a, str> {
+        let name = name.into();
+        match self {
+            Self::CommonLisp => Cow::Owned(super::resolve::lisp::key(&name)),
+            Self::Rust if name.contains("r#") => Cow::Owned(name.replace("r#", "")),
+            Self::Kotlin if name.contains('`') => Cow::Owned(name.replace('`', "")),
+            _ => name,
         }
     }
 }

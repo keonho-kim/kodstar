@@ -65,12 +65,7 @@ fn v5_branched_history_preserves_entries_and_every_restored_version() -> TestRes
         );
         assert_eq!(p.root.join("deleted.txt").exists(), present);
     }
-    p.engine.status(
-        &p.options(),
-        true,
-        &Cancellation::default(),
-        &mut Collected::default(),
-    )?;
+    p.doctor()?;
     Ok(())
 }
 
@@ -88,13 +83,7 @@ fn doctor_rejects_a_previous_state_that_disagrees_with_its_parent() -> TestResul
     )?;
     drop(c);
     let error = p
-        .engine
-        .status(
-            &p.options(),
-            true,
-            &Cancellation::default(),
-            &mut Collected::default(),
-        )
+        .doctor()
         .expect_err("inconsistent previous state accepted");
     assert!(error.to_string().contains("previous file state"), "{error}");
     Ok(())

@@ -2,7 +2,7 @@
 
 [기능 명세](../kodstar-spec.md) · [도구 연동](integrations.md) · [개발](development.md)
 
-KodStar는 한 실행 파일 안에서 CLI, JSONL, MCP 요청을 같은 분석 엔진으로 처리한다. 원문과 분석 결과는 로컬 SQLite에 저장한다.
+CLI, JSONL, MCP는 입력과 권한을 확인한 뒤 같은 [명령](../crates/kodstar-core/src/application/execution/commands.rs)을 단일 바이너리의 분석 엔진에 전달한다. 원문과 분석 결과는 로컬 SQLite에 저장한다.
 
 ## 코드의 책임
 
@@ -22,7 +22,7 @@ KodStar는 한 실행 파일 안에서 CLI, JSONL, MCP 요청을 같은 분석 �
 ## 조회 흐름
 
 1. [실행기](../crates/kodstar-core/src/application/execution)가 루트와 설정을 확인하고 현재 파일, 저장된 분석, 지정 체크포인트 중 읽을 대상을 정한다.
-2. [이력](../crates/kodstar-core/src/application/history)이 저장된 변경을 수집한다. 추적 상태가 바뀌면 원문을 체크포인트로 보존한다.
+2. [이력](../crates/kodstar-core/src/application/history/capture.rs)은 파일을 수집할 때 변경 여부를 판정하고 확정된 체크포인트 ID를 분석기에 전달한다. 최초 수집 이후에는 파일 추가·삭제, 내용·권한·종류 변경을 기록한다. 수정 시각만 바뀌면 새 체크포인트를 만들지 않는다.
 3. [분석기](../crates/kodstar-core/src/application/analysis)가 Tree-sitter와 내장 Clang에서 얻은 정의와 사용 위치를 연결한다. 변경의 영향 범위가 불확실하면 재분석 범위를 넓힌다.
 4. [조회](../crates/kodstar-core/src/application/query)는 한 분석 세대에서 심볼과 관계를 읽고 `QuerySink`에 메타데이터, 결과 행, 요약을 보낸다.
 
@@ -34,7 +34,7 @@ Rust 전체 해석에서는 메모리 한도 안에서 후보와 조회 기록�
 
 - 이력 저장과 분석 갱신은 별도로 커밋한다. 분석이 실패해도 저장한 소스와 마지막 정상 분석을 유지한다.
 - 같은 엔진에서 수집 전에 도착한 동일 조건의 조회는 갱신을 공유할 수 있다. 각 요청은 읽기 전에 저장소와 분석 시점을 검증한다.
-- 저장 조회는 검증한 SQLite 스냅샷을 읽는다. 캐시 사용권이 유지되는 동안 정리 작업이 해당 인덱스를 삭제할 수 없다.
+- 저장 조회는 같은 SQLite 스냅샷에서 읽은 세대와 저장소·체크포인트 정보를 함께 검증한다. 캐시 사용권이 유지되는 동안 정리 작업이 해당 인덱스를 삭제할 수 없다.
 - 복원과 브랜치 전환은 현재 변경을 보존하고 충돌을 검사한 뒤 파일을 바꾼다. 중단되면 적용 기록과 실제 파일을 대조한다. MCP는 복구가 필요한 경우 로컬 처리를 요구한다.
 
 [JSONL](../crates/kodstar-cli/src/session)은 요청을 순서대로 실행한다.

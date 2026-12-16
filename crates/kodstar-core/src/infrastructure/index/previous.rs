@@ -25,9 +25,6 @@ pub(crate) struct PreviousFile {
 }
 
 impl PreviousFile {
-    pub(crate) fn same_metadata(&self, record: &FileRecord) -> bool {
-        self.hash == record.content_hash && self.size == record.size && self.same_context(record)
-    }
     pub(crate) fn same_context(&self, record: &FileRecord) -> bool {
         self.language == record.language
             && self.status == record.status

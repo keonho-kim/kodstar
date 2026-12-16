@@ -5,8 +5,7 @@
 
 mod history;
 mod json;
-mod licenses;
-pub(crate) use licenses::render as render_licenses;
+pub(crate) mod licenses;
 mod overview;
 pub(crate) mod progress;
 mod text;

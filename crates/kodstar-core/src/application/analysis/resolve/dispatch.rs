@@ -12,12 +12,10 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     if selected {
         connection.cached_execute(
             "UPDATE facts SET
-            start_byte=(SELECT start_byte FROM symbols WHERE id=facts.source_id),
-            end_byte=(SELECT end_byte FROM symbols WHERE id=facts.source_id),
-            line=(SELECT line FROM symbols WHERE id=facts.source_id),
-            column_byte=(SELECT column_byte FROM symbols WHERE id=facts.source_id),
-            end_line=(SELECT end_line FROM symbols WHERE id=facts.source_id),
-            end_column_byte=(SELECT end_column_byte FROM symbols WHERE id=facts.source_id)
+            (start_byte,end_byte,line,column_byte,end_line,end_column_byte) = (
+                SELECT start_byte,end_byte,line,column_byte,end_line,end_column_byte
+                FROM symbols WHERE id=facts.source_id
+            )
             WHERE relation='overrides' AND file_id IN (SELECT id FROM body_files)",
             [],
         )?;

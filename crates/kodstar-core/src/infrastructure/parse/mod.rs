@@ -60,7 +60,7 @@ use crate::domain::facts::{Definition, Fact, Scope};
 use crate::domain::languages::Language;
 use crate::domain::source::SourceSpan;
 use crate::domain::symbols::SymbolKind;
-use crate::infrastructure::languages::SyntaxConfig;
+use crate::infrastructure::languages::syntax::SyntaxConfig;
 use context::{Context, NamePath};
 pub(crate) use session::{ParseSession, ParseSyntax};
 use std::path::Path;

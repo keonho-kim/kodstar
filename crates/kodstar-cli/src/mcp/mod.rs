@@ -10,8 +10,7 @@ mod schema;
 mod stdio;
 mod tools;
 
-use crate::invocation::Action;
-use kodstar_core::{Cancellation, Error, Refresh, Result};
+use kodstar_core::{Cancellation, Command, Error, Refresh, Result};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use schema::Access;
 use std::{
@@ -21,6 +20,7 @@ use tokio::{
     sync::{Semaphore, watch},
     time::timeout,
 };
+use tools::Action;
 
 const INPUT_LIMIT: usize = 65536;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -137,8 +137,8 @@ impl Server {
             Err(e) => return result::failure(e),
         };
         let cached = match &call.action {
-            Action::Query(req) => req.options.refresh == Refresh::None,
-            Action::Status { refresh, .. } => *refresh == Refresh::None,
+            Action::Run(Command::Query(req)) => req.options.refresh == Refresh::None,
+            Action::Run(Command::Status { refresh, .. }) => *refresh == Refresh::None,
             _ => false,
         };
         // Reserve at least half the workers for queries that never wait for publication.

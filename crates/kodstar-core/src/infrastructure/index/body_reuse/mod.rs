@@ -3,9 +3,8 @@
 // Usage: 파일 writer가 prepare·match·finish하고 분석이 임시 journal을 회수.
 // Related: crates/kodstar-core/src/infrastructure/index/body_reuse/matcher.rs, crates/kodstar-core/src/application/analysis/pipeline/start.rs.
 
-mod matcher;
+pub(super) mod matcher;
 use crate::domain::diagnostics::Result;
-pub(crate) use matcher::Matcher;
 use rusqlite::{Connection, Row, params};
 
 const FIELDS: &str = "f.file_id,f.source_id,f.scope_id,f.expression,f.relation,coalesce(f.condition,0),

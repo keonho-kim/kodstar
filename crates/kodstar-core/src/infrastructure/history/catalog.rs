@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/history/checkpoints.rs, crates/kodstar-core/src/infrastructure/orm.rs.
 
 use crate::domain::diagnostics::{Error, Result};
+use crate::domain::history::HistoryState;
 use crate::infrastructure::{cache::now_seconds, orm};
 use diesel::prelude::*;
 use rusqlite::{Connection, OptionalExtension};
@@ -11,13 +12,32 @@ use rusqlite::{Connection, OptionalExtension};
 use super::schema::{branches, checkpoints, repository, working};
 
 #[derive(Queryable)]
-pub(super) struct Head {
+pub(crate) struct Head {
     pub identity: String,
     pub branch: String,
     pub checkpoint: Option<i64>,
 }
 
-pub(super) fn head(c: &Connection) -> Result<Head> {
+impl Head {
+    pub(crate) fn into_state(self, tracked_files: u64) -> HistoryState {
+        HistoryState {
+            comparison: None,
+            repository: self.identity,
+            branch: self.branch,
+            checkpoint: self
+                .checkpoint
+                .map(super::checkpoints::display)
+                .unwrap_or_default(),
+            created: false,
+            changed_files: 0,
+            tracked_files,
+            analysis_checkpoint: None,
+            analysis_error: None,
+        }
+    }
+}
+
+pub(crate) fn head(c: &Connection) -> Result<Head> {
     Ok(orm::one(
         c,
         repository::table

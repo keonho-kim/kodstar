@@ -98,9 +98,7 @@ fn conditional_or_dynamic_compile_membership_never_merges_partial_types() -> Tes
     p.write("app/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup Condition=\"'$(Configuration)' == 'Debug'\"><Compile Remove=\"Second.cs\"/></ItemGroup></Project>")?;
     p.build(false)?;
     assert_ne!(key(&p, "app/First.cs")?, key(&p, "app/Second.cs")?);
-    let mut rows = Collected::default();
-    p.engine
-        .status(&p.options(), true, &Cancellation::default(), &mut rows)?;
+    let rows = p.doctor()?;
     assert!(
         rows.rows.iter().any(
             |r| matches!(r, QueryRow::Diagnostic(d) if d.code == "dotnet_membership_uncertain")
@@ -178,9 +176,7 @@ fn over_budget_patterns_report_uncertainty_without_partial_merging() -> TestResu
     p.write("app/App.csproj", &format!("<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><Compile Include=\"{patterns}\"/></ItemGroup></Project>"))?;
     p.build(false)?;
     assert_ne!(key(&p, "app/First.cs")?, key(&p, "app/Second.cs")?);
-    let mut rows = Collected::default();
-    p.engine
-        .status(&p.options(), true, &Cancellation::default(), &mut rows)?;
+    let rows = p.doctor()?;
     assert!(
         rows.rows.iter().any(
             |r| matches!(r, QueryRow::Diagnostic(d) if d.code == "dotnet_membership_uncertain")

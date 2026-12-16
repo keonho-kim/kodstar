@@ -5,7 +5,8 @@
 
 use super::context::ProjectContext;
 use crate::application::workspace::SelectedProject;
-use crate::{Cancellation, Error, ErrorKind, HistoryState, Refresh, Result};
+use crate::domain::history::HistoryState;
+use crate::{Cancellation, Error, ErrorKind, Refresh, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;

@@ -7,6 +7,7 @@ use super::{ParseSession, ParseSyntax, conditional, file_root, input, validation
 use crate::domain::{
     cancellation::Cancellation, diagnostics::Result, facts::Fact, languages::Language,
 };
+use crate::infrastructure::clang::projection::Projection;
 use std::path::Path;
 use tree_sitter::Tree;
 
@@ -83,8 +84,7 @@ impl ParseSession {
             validation::validate_rendered_names(&tree, original, path, cancel)?;
         }
         if let Some(native) = native {
-            let mut projection =
-                crate::infrastructure::clang::Projection::new(native, source, emit);
+            let mut projection = Projection::new(native, source, emit);
             self.extract_tree(
                 walk::Input {
                     syntax,

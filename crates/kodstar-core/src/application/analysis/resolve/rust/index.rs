@@ -39,7 +39,7 @@ struct Member {
 
 pub(in super::super) enum ModuleSearch {
     UseSql,
-    MissingProvider,
+    MissingProvider(String),
     Resolved,
 }
 

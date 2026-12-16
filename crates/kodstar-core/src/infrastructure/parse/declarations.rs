@@ -78,7 +78,7 @@ impl Extractor<'_> {
             if let Some(name) = name {
                 let name = self.bounded_text(text(name, self.source).trim_matches('\''))?;
                 let name = if self.language == Language::Kotlin {
-                    self.language.lookup_key(&name)
+                    self.language.lookup_key(name).into_owned()
                 } else {
                     name
                 };

@@ -17,7 +17,7 @@ pub(super) fn flush(c: &Connection, full: bool, journal: Journal<'_>) -> Result<
 
     flush_relationships(c, full)?;
 
-    crate::infrastructure::index::dictionary::retire(c)?;
+    crate::infrastructure::index::dictionary::retirement::run(c)?;
     crate::infrastructure::index::dictionary::routing::collect(c)?;
 
     c.execute_batch("DELETE FROM relation_prior;")?;

@@ -11,7 +11,7 @@ use crate::domain::{
     languages::Language,
 };
 use crate::infrastructure::index::cached::Sql as Connection;
-use crate::infrastructure::{formats, index, parse::ParseSession};
+use crate::infrastructure::{formats::auxiliary::configuration, index, parse::ParseSession};
 use std::path::Path;
 
 pub(super) struct File<'a> {
@@ -71,7 +71,7 @@ pub(super) fn parse(
     }
     let source = entry.read(selected.settings.max_file_bytes, cancel)?;
     parser.begin_file(true);
-    let checked = formats::extract_configuration(parser, path, &source, cancel, &mut |_, fact| {
+    let checked = configuration::extract(parser, path, &source, cancel, &mut |_, fact| {
         cancel.check()?;
         if fact.owned_bytes() > selected.settings.fact_batch_bytes {
             return Err(Error::new(
@@ -90,11 +90,10 @@ pub(super) fn parse(
     let mut context = index::FileFacts::new(id, &record, false);
     let mut writer = index::FactWriter::new(connection)?;
     parser.replay();
-    let result =
-        formats::extract_configuration(parser, path, &source, cancel, &mut |language, fact| {
-            cancel.check()?;
-            writer.persist(&mut context, language, fact)
-        });
+    let result = configuration::extract(parser, path, &source, cancel, &mut |language, fact| {
+        cancel.check()?;
+        writer.persist(&mut context, language, fact)
+    });
     parser.end_file();
     result
 }

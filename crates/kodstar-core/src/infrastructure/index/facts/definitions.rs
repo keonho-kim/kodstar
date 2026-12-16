@@ -32,8 +32,7 @@ impl FactWriter<'_> {
             .owner
             .map(|owner| self.local_symbol(file, owner))
             .transpose()?;
-        let name = self.atoms.intern(&definition.name)?;
-        let name_key = self.atoms.intern(&language.lookup_key(&definition.name))?;
+        let (name, name_key) = self.name_ids(language, &definition.name)?;
         let qualified = self.atoms.intern(&definition.qualified_name)?;
         let kind = self.atoms.intern(definition.kind.as_str())?;
         let signature = self.atoms.intern(&definition.signature)?;

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{Connection, params};
 
-use crate::application::workspace::Settings;
+use crate::application::workspace::settings::Settings;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -98,7 +98,7 @@ pub(super) fn run(
         if super::reached(limit, summary) {
             return Ok(());
         }
-        sink.row(&QueryRow::Symbol(index::symbol(connection, id)?))?;
+        sink.row(&QueryRow::Symbol(index::reader::symbol(connection, id)?))?;
         summary.result_count += 1;
         connection.execute("INSERT INTO q_seeds VALUES(?1)", [id])?;
     }

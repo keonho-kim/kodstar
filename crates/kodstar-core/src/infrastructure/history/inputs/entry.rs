@@ -15,7 +15,6 @@ use std::{path::PathBuf, rc::Rc};
 pub(crate) struct Entry {
     pub relative: PathBuf,
     pub language: Option<Language>,
-    pub auxiliary: bool,
     pub detect_prefix: bool,
     pub(super) connection: Rc<Connection>,
     pub(super) blob: i64,

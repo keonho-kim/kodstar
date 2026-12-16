@@ -6,6 +6,4 @@
 mod exports;
 mod origin;
 mod requests;
-mod routes;
-
-pub(super) use routes::prepare;
+pub(super) mod routes;

@@ -5,9 +5,9 @@
 
 //! Project selection, configuration precedence, ignore policy, and module boundaries.
 
-mod settings;
+pub(crate) mod settings;
 
-pub use settings::{Settings, SettingsOverrides};
+use settings::{Settings, SettingsOverrides};
 
 use std::path::{Path, PathBuf};
 

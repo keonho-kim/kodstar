@@ -11,7 +11,7 @@ mod ranked;
 mod relationship_rows;
 mod relationships;
 mod search;
-mod selection;
+pub(in crate::application) mod selection;
 mod traversal;
 
 use rusqlite::Connection;
@@ -22,7 +22,7 @@ use crate::domain::query::{Query, QueryOptions, Selector};
 use crate::domain::relations::Direction;
 use crate::domain::results::{MaintenanceReport, QueryRow, QuerySink, QuerySummary};
 use crate::infrastructure::history::Repository;
-use crate::infrastructure::index::{self};
+use crate::infrastructure::index;
 
 use crate::application::workspace::SelectedProject;
 
@@ -31,7 +31,6 @@ use selection::{prepared_file, select, stream_symbols};
 use traversal::{members, restrict_to_path, setup, traverse};
 
 pub(crate) type Files = (Option<Result<i64>>, Option<Result<i64>>);
-pub(crate) use selection::requested_files;
 pub(crate) struct ReadScope<'a> {
     pub files: Option<Files>,
     pub selected: &'a SelectedProject,
@@ -39,7 +38,8 @@ pub(crate) struct ReadScope<'a> {
     pub repository: Option<&'a mut Repository>,
 }
 
-pub(crate) fn run(
+/// The engine validates options before preparing the project or capturing changes.
+pub(super) fn run(
     connection: &Connection,
     scope: ReadScope<'_>,
     query: &Query,
@@ -53,11 +53,10 @@ pub(crate) fn run(
         visited = tracing::field::Empty
     );
     let _entered = span.enter();
-    options.validate(query)?;
     let selected = scope.selected;
     let (first, second) = scope
         .files
-        .unwrap_or_else(|| requested_files(connection, selected, query));
+        .unwrap_or_else(|| selection::requested_files(connection, selected, query));
     // Reading metadata pins the WAL snapshot before publication by another command.
     let metadata = metadata::read(connection, selected, options.refresh, scope.maintenance)?;
     if let Some(repository) = scope.repository {
@@ -150,7 +149,7 @@ pub(crate) fn run(
                             members(connection)?;
                         }
                         if matches!(query, Query::Explain { .. }) {
-                            sink.row(&QueryRow::Symbol(index::symbol(connection, id)?))?;
+                            sink.row(&QueryRow::Symbol(index::reader::symbol(connection, id)?))?;
                             summary.result_count += 1;
                             if options.direction != Some(Direction::In) {
                                 connection.execute("INSERT OR IGNORE INTO q_edges SELECT r.id,'out',1 FROM q_allowed r WHERE r.source_id IN (SELECT id FROM q_seeds)",[])?;
@@ -226,7 +225,7 @@ pub(crate) fn run(
                         )?;
                         connection.execute("INSERT INTO q_seeds VALUES(?1)", [from])?;
                         if from == to {
-                            sink.row(&QueryRow::Symbol(index::symbol(connection, from)?))?;
+                            sink.row(&QueryRow::Symbol(index::reader::symbol(connection, from)?))?;
                             summary.result_count += 1;
                             return Ok(());
                         }

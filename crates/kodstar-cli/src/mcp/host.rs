@@ -3,10 +3,12 @@
 // Usage: MCP worker가 실행 슬롯을 확보한 뒤 동기 명령을 실행한다.
 // Related: crates/kodstar-cli/src/mcp/mod.rs, crates/kodstar-cli/src/installation/mod.rs, crates/kodstar-core/src/application/engine.rs.
 
-use super::{Access, result, tools::Call};
-use crate::invocation::Action;
+use super::{
+    Access, result,
+    tools::{Action, Call},
+};
 use kodstar_core::{
-    CacheRequest, Cancellation, Engine, ErrorKind, LocalDataLease, ProjectOptions, Result,
+    CacheRequest, Cancellation, Command, Engine, ErrorKind, LocalDataLease, ProjectOptions, Result,
 };
 use rmcp::model::CallToolResult;
 use serde_json::json;
@@ -65,26 +67,29 @@ impl Host {
         if cancel.is_cancelled() {
             return result::error("cancelled", "request cancelled", false);
         }
-        if matches!(call.action, Action::Uninstall) {
-            let Ok(mut state) = self.state.try_write() else {
-                return busy();
-            };
-            let Some(lease) = state.lease.take() else {
-                return closed();
-            };
-            // No other local worker may start while we relinquish the shared lease.
-            // The normal remover still checks other processes and every receipt.
-            drop(lease);
-            return match crate::installation::remove(true, cancel) {
-                Ok(()) => CallToolResult::structured(json!({"uninstalled":true})),
-                Err(_) => result::error(
-                    "uninstall_failed",
-                    "inspect local installation before restarting the server",
-                    false,
-                ),
-            };
-        }
-        if matches!(call.action, Action::Init(_)) {
+        let command = match call.action {
+            Action::Run(command) => command,
+            Action::Uninstall => {
+                let Ok(mut state) = self.state.try_write() else {
+                    return busy();
+                };
+                let Some(lease) = state.lease.take() else {
+                    return closed();
+                };
+                // No other local worker may start while we relinquish the shared lease.
+                // The normal remover still checks other processes and every receipt.
+                drop(lease);
+                return match crate::installation::remove(true, cancel) {
+                    Ok(()) => CallToolResult::structured(json!({"uninstalled":true})),
+                    Err(_) => result::error(
+                        "uninstall_failed",
+                        "inspect local installation before restarting the server",
+                        false,
+                    ),
+                };
+            }
+        };
+        if matches!(command, Command::Init(_)) {
             let Ok(mut state) = self.state.try_write() else {
                 return busy();
             };
@@ -108,17 +113,16 @@ impl Host {
             return result::error("not_initialized", "initialize this project first", false);
         }
         let mut sink = result::Sink::new(call.limit, sender);
-        if let Action::Cache {
+        if let Command::Cache {
             request: CacheRequest::Clean { all: true } | CacheRequest::Gc { dry_run: false },
             ..
-        } = call.action
+        } = command
         {
             sink.finish_cleanup = true;
         }
-        let outcome = call
-            .action
-            .command()
-            .and_then(|cmd| state.engine.execute(&self.project, cmd, cancel, &mut sink));
+        let outcome = state
+            .engine
+            .execute(&self.project, command, cancel, &mut sink);
         if call.watch_seconds.is_some()
             && outcome
                 .as_ref()

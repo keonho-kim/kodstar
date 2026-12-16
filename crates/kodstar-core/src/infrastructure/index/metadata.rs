@@ -77,8 +77,33 @@ pub(crate) fn revision(c: &Connection) -> Result<(i64, u64, u32)> {
     Ok((generation, timestamp(at)?, version(registry)?))
 }
 
+// Read all the fields used to accept a stored project in one SQLite snapshot.
+pub(super) fn committed_source(c: &Connection) -> Result<(Option<String>, Option<String>)> {
+    let (generation, at, registry, repository, checkpoint): (
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = orm::one(
+        c,
+        m::table.find(1).select((
+            m::generation,
+            m::indexed_at,
+            m::relation_registry_version,
+            m::repository,
+            m::checkpoint,
+        )),
+    )?;
+    timestamp(at)?;
+    version(registry)?;
+    super::check_generation(generation)?;
+    Ok((repository, checkpoint))
+}
+
 #[derive(Queryable)]
 pub(crate) struct Cached {
+    pub repository: Option<String>,
     pub generation: i64,
     pub checkpoint: Option<String>,
     pub error: Option<String>,
@@ -87,9 +112,13 @@ pub(crate) struct Cached {
 pub(crate) fn cached(c: &Connection) -> Result<Cached> {
     Ok(orm::one(
         c,
-        m::table
-            .find(1)
-            .select((m::generation, m::checkpoint, m::last_error, m::config_hash)),
+        m::table.find(1).select((
+            m::repository,
+            m::generation,
+            m::checkpoint,
+            m::last_error,
+            m::config_hash,
+        )),
     )?)
 }
 

@@ -98,11 +98,7 @@ fn doctor_detects_corrupted_source_even_when_analysis_is_cached() -> TestResult 
         "UPDATE chunk_data SET content=?1",
         [b"corrupted bytes".as_slice()],
     )?;
-    let mut result = Collected::default();
-    let error = p
-        .engine
-        .status(&p.options(), true, &Cancellation::default(), &mut result)
-        .expect_err("content integrity must be checked");
+    let error = p.doctor().expect_err("content integrity must be checked");
     assert!(error.to_string().contains("checksum"));
     assert_eq!(
         fs::read_to_string(p.root.join("main.rs"))?,

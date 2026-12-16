@@ -29,7 +29,8 @@ mod workers;
 use super::workspace::SelectedProject;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
-use crate::domain::results::{InitReport, Progress};
+use crate::domain::query::Refresh;
+use crate::domain::results::{InitReport, MaintenanceReport, Progress};
 use crate::infrastructure::cache::{ProjectCache, now_seconds};
 use crate::infrastructure::index;
 use std::time::Instant;
@@ -41,15 +42,27 @@ pub struct InitOptions {
     pub verify: bool,
 }
 
+impl InitOptions {
+    pub(super) fn refresh(&self) -> Refresh {
+        if self.verify {
+            Refresh::Verify
+        } else {
+            Refresh::Metadata
+        }
+    }
+}
+
 pub(crate) struct Session<'a> {
     pub selected: &'a SelectedProject,
     pub cache: &'a ProjectCache,
     pub database: &'a std::path::Path,
     pub started: Instant,
-    pub maintenance: Option<crate::MaintenanceReport>,
+    pub maintenance: Option<MaintenanceReport>,
 }
 
-pub(crate) fn fingerprint(settings: &crate::application::workspace::Settings) -> Result<String> {
+pub(crate) fn fingerprint(
+    settings: &crate::application::workspace::settings::Settings,
+) -> Result<String> {
     Ok(crate::infrastructure::clang::fingerprint(
         &settings.fingerprint()?,
         settings.native_phase_bytes()?,
@@ -179,13 +192,13 @@ pub(crate) fn run(
                 }
                 index::ranked_terms::refresh(&transaction, cancel)?;
                 let update = match resolution {
-                    incremental::Resolution::None => index::CoverageUpdate::Files,
-                    incremental::Resolution::Selected => index::CoverageUpdate::Selected,
-                    incremental::Resolution::All => index::CoverageUpdate::All,
+                    incremental::Resolution::None => index::statistics::Update::Files,
+                    incremental::Resolution::Selected => index::statistics::Update::Selected,
+                    incremental::Resolution::All => index::statistics::Update::All,
                 };
                 index::atoms::collect(&transaction)?;
                 progress(&Progress::phase("publish"))?;
-                index::refresh_coverage(&transaction, next_generation, update)?;
+                index::statistics::refresh(&transaction, next_generation, update)?;
                 let at = now_seconds()?;
                 index::metadata::complete(&transaction, next_generation, &fingerprint, at)?;
                 at
@@ -220,7 +233,7 @@ pub(crate) fn run(
         let (changed, parsed, reused, deleted, at) = outcome;
         (changed, parsed, Some(reused), deleted, at)
     };
-    let mut coverage = index::coverage(connection)?;
+    let mut coverage = index::statistics::read(connection)?;
     coverage.reused_files = reused.unwrap_or(coverage.scanned_files);
     Ok(InitReport {
         history: selected.history.clone(),

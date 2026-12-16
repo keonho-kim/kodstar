@@ -68,7 +68,7 @@ fn watch_releases_repository_lock_between_synchronizations() -> TestResult {
     };
     let error = project
         .engine
-        .watch(&project.options(), &stop, &mut sink)
+        .execute(&project.options(), Command::Watch, &stop, &mut sink)
         .expect_err("watch cancelled after independent history read");
     assert!(sink.read);
     assert_eq!(error.kind, ErrorKind::Cancelled);

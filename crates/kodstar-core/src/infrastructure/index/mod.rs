@@ -24,9 +24,9 @@ mod lisp_metadata;
 pub(crate) mod metadata;
 pub(crate) mod native;
 mod packed;
-mod previous;
+pub(crate) mod previous;
 pub(crate) mod ranked_terms;
-mod reader;
+pub(crate) mod reader;
 mod records;
 pub(crate) mod relations;
 mod runtime;
@@ -38,16 +38,13 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, Row};
 
-use crate::domain::diagnostics::{Coverage, Error, Result};
+use crate::domain::diagnostics::{Error, Result};
 use crate::domain::source::SourceSpan;
 use crate::domain::symbols::Symbol;
 use crate::infrastructure::cache::paths::{encoding, path_bytes, path_from_bytes};
 
 pub(crate) use facts::{FactWriter, FileFacts};
-pub(crate) use previous::PreviousFiles;
-pub(crate) use reader::{ID_BATCH_SIZE, SymbolReader, batch_ids, symbol};
 pub(crate) use runtime::{BusyScope, bind_wait, limit_reads};
-pub(crate) use statistics::Update as CoverageUpdate;
 pub(crate) use write::{FileRecord, clear_file};
 
 pub(crate) const STORAGE_VERSION: u32 = 19;
@@ -58,15 +55,36 @@ pub(crate) fn require_history(
     checkpoint: Option<&str>,
 ) -> Result<()> {
     let (stored, source) = metadata::source(connection)?;
-    if stored.as_deref() != Some(repository)
-        || checkpoint.is_some_and(|id| source.as_deref() != Some(id))
-    {
+    check_source(stored.as_deref(), source.as_deref(), repository, checkpoint)
+}
+
+pub(crate) fn check_source(
+    stored: Option<&str>,
+    source: Option<&str>,
+    repository: &str,
+    checkpoint: Option<&str>,
+) -> Result<()> {
+    if stored != Some(repository) || checkpoint.is_some_and(|id| source != Some(id)) {
         return Err(Error::not_found(
             "no matching analysis for this repository/checkpoint; retry without --no-refresh",
         ));
     }
     Ok(())
 }
+pub(crate) fn require_stored(
+    c: &Connection,
+    repository: &str,
+    revision: Option<&str>,
+) -> Result<()> {
+    let (stored, source) = metadata::committed_source(c)?;
+    if revision.is_some() && source.as_deref() != revision {
+        return Err(Error::not_found(
+            "no cached analysis for this checkpoint; retry without --no-refresh",
+        ));
+    }
+    check_source(stored.as_deref(), source.as_deref(), repository, None)
+}
+
 const APPLICATION_ID: u32 = 0x4b535441;
 
 pub(crate) const SYMBOL_COLUMNS: &str = "
@@ -183,24 +201,17 @@ pub(crate) fn prepare_write(connection: &Connection) -> Result<()> {
 
 pub(crate) fn require_committed(connection: &Connection) -> Result<(i64, u64, u32)> {
     let metadata = metadata::revision(connection)?;
-    if metadata.0 == 0 {
+    check_generation(metadata.0)?;
+    Ok(metadata)
+}
+
+fn check_generation(generation: i64) -> Result<()> {
+    if generation == 0 {
         return Err(Error::not_found(
             "no completed index found; run kodstar init first",
         ));
     }
-    Ok(metadata)
-}
-
-pub(crate) fn coverage(connection: &Connection) -> Result<Coverage> {
-    statistics::read(connection)
-}
-
-pub(crate) fn refresh_coverage(
-    connection: &Connection,
-    generation: i64,
-    update: CoverageUpdate,
-) -> Result<()> {
-    statistics::refresh(connection, generation, update)
+    Ok(())
 }
 
 pub(crate) fn symbol_from_row(row: &Row<'_>) -> rusqlite::Result<Symbol> {

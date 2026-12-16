@@ -7,7 +7,7 @@ use super::{
     Job, Tokens,
     output::{Output, Sink},
 };
-use kodstar_core::{Cancellation, Engine, Error, ErrorKind, QuerySummary, Result};
+use kodstar_core::{Cancellation, Engine, Error, ErrorKind, Result};
 use std::sync::mpsc;
 
 pub(super) fn run(
@@ -29,16 +29,10 @@ pub(super) fn run(
                 "request cancelled before execution",
             ))
         } else {
-            execute(&engine, job.work, &job.cancel, &mut sink)
+            engine.execute(&job.work.project, job.work.command, &job.cancel, &mut sink)
         };
         let code = match outcome {
-            Ok(summary) => {
-                if summary.complete && !summary.truncated {
-                    0
-                } else {
-                    3
-                }
-            }
+            Ok(summary) => crate::run::exit_code(&summary),
             Err(error) => {
                 if let Err(write) = output.error(Some(&job.id), &error) {
                     stopped.cancel();
@@ -61,16 +55,4 @@ pub(super) fn run(
         }
     }
     Ok(())
-}
-
-fn execute(
-    engine: &Engine,
-    work: super::protocol::Work,
-    cancel: &Cancellation,
-    sink: &mut Sink,
-) -> Result<QuerySummary> {
-    let project = work
-        .project
-        .ok_or_else(|| Error::argument("project options are required"))?;
-    engine.execute(&project, work.action.command()?, cancel, sink)
 }

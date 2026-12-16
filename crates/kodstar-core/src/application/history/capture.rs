@@ -3,15 +3,13 @@
 // Usage: 공통 동기화와 이력 명령이 저장소 잠금 아래 호출.
 // Related: crates/kodstar-core/src/infrastructure/history/content/blobs.rs, crates/kodstar-core/src/infrastructure/scan/mod.rs.
 
-use crate::application::workspace::Settings;
+use crate::application::workspace::settings::Settings;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
     history::HistoryState,
 };
-use crate::infrastructure::history::{
-    Repository, catalog as history, checkpoints, paths::file_mode,
-};
+use crate::infrastructure::history::{Repository, catalog as history, paths::file_mode};
 use crate::infrastructure::{cache::paths::path_bytes, scan};
 use rusqlite::params;
 use std::fs::{self, File};
@@ -26,7 +24,7 @@ pub(crate) fn run(
     settings: &Settings,
     verify: bool,
     cancel: &Cancellation,
-) -> Result<HistoryState> {
+) -> Result<(HistoryState, i64)> {
     let _span = tracing::info_span!("capture", verify).entered();
     let connection = &mut repository.connection;
     let transaction =
@@ -38,6 +36,7 @@ pub(crate) fn run(
     let previous_count = history::tracked(&transaction)?;
     let mut seen = seen::Seen::new(settings.memory_budget / 64);
     let mut tracked = 0u64;
+    let mut updated = 0u64;
     scan::walk(
         &repository.root,
         cache_home,
@@ -55,18 +54,21 @@ pub(crate) fn run(
                 "file"
             };
             let mode = file_mode(metadata);
-            let old = catalog.previous(&path)?;
+            let old = if previous_count == 0 {
+                None
+            } else {
+                catalog.previous(&path)?
+            };
             let matching_kind = old.as_ref().filter(|value| value.kind == kind);
             let previous = matching_kind.map(|value| value.blob);
             tracked += 1;
-            if !verify
-                && matching_kind.is_some_and(|value| {
-                    value.size == metadata.len()
-                        && value.modified == modified
-                        && value.changed == changed
-                        && value.mode == mode
-                })
-            {
+            let same_metadata = matching_kind.is_some_and(|value| {
+                value.size == metadata.len()
+                    && value.modified == modified
+                    && value.changed == changed
+                    && value.mode == mode
+            });
+            if !verify && same_metadata {
                 return seen.push(&transaction, path, cancel);
             }
             let changes = match updates.as_mut() {
@@ -125,6 +127,14 @@ pub(crate) fn run(
                 }
                 blob
             };
+            // A verified file may have new bytes despite matching timestamps.
+            // Metadata-only edits refresh working without creating history entries.
+            let content_changed =
+                !matching_kind.is_some_and(|value| value.blob == blob && value.mode == mode);
+            if !content_changed && same_metadata {
+                return seen.push(&transaction, path, cancel);
+            }
+            updated += u64::from(content_changed);
             changes.observe(params![
                 &path,
                 blob,
@@ -132,7 +142,8 @@ pub(crate) fn run(
                 kind,
                 metadata.len(),
                 modified,
-                changed
+                changed,
+                content_changed
             ])?;
             if old.is_some() {
                 seen.push(&transaction, path, cancel)?;
@@ -143,25 +154,25 @@ pub(crate) fn run(
     let observed = updates.is_some();
     drop(updates);
     drop(catalog);
-    let parent = checkpoints::head(&transaction)?;
+    let mut head = history::head(&transaction)?;
     let deleted = seen.deleted(&transaction, previous_count, cancel)?;
-    let updated: u64 = if observed {
-        transaction.query_row("SELECT count(*) FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [], |r| r.get(0))?
-    } else {
-        0
-    };
     let count = updated + deleted;
-    let created = count > 0 || parent.is_none();
-    if created {
-        let id = history::save(&transaction, parent, count, tracked)?;
-        if observed {
-            transaction.execute("INSERT INTO entries SELECT ?1,o.path,o.blob,o.mode,o.kind FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [id])?;
+    let (id, created) = if let Some(parent) = head.checkpoint
+        && count == 0
+    {
+        (parent, false)
+    } else {
+        let id = history::save(&transaction, head.checkpoint, count, tracked)?;
+        if updated > 0 {
+            transaction.execute("INSERT INTO entries SELECT ?1,path,blob,mode,kind FROM observed WHERE content_changed", [id])?;
         }
         if deleted != 0 {
             transaction.execute("INSERT INTO entries SELECT ?1,w.path,NULL,w.mode,w.kind FROM deleted_paths d CROSS JOIN working w ON w.path=d.path", [id])?;
         }
         history::advance(&transaction, id)?;
-    }
+        head.checkpoint = Some(id);
+        (id, true)
+    };
     if deleted != 0 {
         transaction.execute_batch(
             "DELETE FROM working WHERE path IN (SELECT path FROM deleted_paths);
@@ -169,13 +180,13 @@ pub(crate) fn run(
         )?;
     }
     if observed {
-        transaction.execute_batch("INSERT INTO working SELECT * FROM observed o WHERE NOT EXISTS(SELECT 1 FROM working w WHERE w.path=o.path AND w.blob=o.blob AND w.mode=o.mode AND w.kind=o.kind AND w.size=o.size AND w.modified=o.modified AND w.changed=o.changed)
+        transaction.execute_batch("INSERT INTO working SELECT path,blob,mode,kind,size,modified,changed FROM observed WHERE true
         ON CONFLICT(path) DO UPDATE SET blob=excluded.blob,mode=excluded.mode,kind=excluded.kind,size=excluded.size,modified=excluded.modified,changed=excluded.changed;")?;
     }
     cancel.check()?;
     transaction.commit()?;
-    let mut state = repository.state()?;
+    let mut state = head.into_state(tracked);
     state.created = created;
     state.changed_files = count;
-    Ok(state)
+    Ok((state, id))
 }

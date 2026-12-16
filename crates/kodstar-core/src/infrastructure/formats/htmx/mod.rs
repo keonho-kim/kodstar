@@ -3,9 +3,8 @@
 // Usage: HTML·component 시작 태그와 JSX adapter가 속성 범위를 전달.
 // Related: crates/kodstar-core/src/infrastructure/formats/markup.rs, crates/kodstar-core/src/application/analysis/resolve/http/mod.rs.
 
-mod literal;
+pub(in crate::infrastructure) mod literal;
 pub(in crate::infrastructure::formats) mod scope;
-pub(in crate::infrastructure) use literal::extract as literal;
 
 use crate::domain::{
     diagnostics::Result,

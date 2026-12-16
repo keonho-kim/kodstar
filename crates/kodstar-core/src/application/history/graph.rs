@@ -7,7 +7,7 @@ mod cache;
 mod edges;
 mod snapshots;
 
-use crate::application::{analysis, engine::Engine, workspace::SelectedProject};
+use crate::application::{analysis, query::metadata, workspace::SelectedProject};
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -84,7 +84,7 @@ pub(super) fn run(
         None
     };
     repository.release();
-    let mut metadata = Engine::detached_metadata();
+    let mut metadata = metadata::detached();
     metadata.root = Some(project.root.to_string_lossy().into_owned());
     metadata.root_encoding = encoding(&project.root);
     metadata.freshness = "checkpoint";

@@ -1,6 +1,6 @@
 // Purpose: 변경 신호의 debounce·재스캔·갱신과 watch 취소 정책.
 // Pattern: Coordinator.
-// Usage: Engine watch API가 프로젝트·취소·결과 sink를 전달.
+// Usage: Command::Watch 실행 시 엔진이 프로젝트·취소·결과 sink를 전달.
 // Related: crates/kodstar-core/src/infrastructure/watch.rs, crates/kodstar-core/src/application/execution/context.rs.
 
 use super::context::Context;

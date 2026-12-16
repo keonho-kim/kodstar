@@ -11,7 +11,7 @@ use crate::domain::{
 };
 use crate::infrastructure::{
     cache::paths::{path_bytes, path_from_bytes},
-    formats, languages,
+    languages,
 };
 pub(crate) use entry::Entry;
 use rusqlite::OptionalExtension;
@@ -59,7 +59,6 @@ pub(crate) fn walk(
             && (relative.extension().is_some_and(|v| v == "h")
                 || relative.extension().is_none() && language.is_none());
         emit(Entry {
-            auxiliary: formats::is_auxiliary(&relative),
             relative,
             connection: Rc::clone(&connection),
             blob: row.get(1)?,
@@ -99,7 +98,6 @@ impl<'conn> Reader<'conn> {
             size,
             hash,
             language: None,
-            auxiliary: true,
             detect_prefix: false,
         })
     }

@@ -120,12 +120,7 @@ fn panicking_progress_rolls_back_and_joins_owned_workers() -> TestResult {
             .iter()
             .any(|row| matches!(row, QueryRow::Symbol(symbol) if symbol.name == "stable"))
     );
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: false },
-        &Cancellation::default(),
-        &mut Collected::default(),
-    )?;
+    project.cleanup(CacheRequest::Clean { all: false })?;
     assert!(!std::path::Path::new(&first.cache).exists());
     Ok(())
 }

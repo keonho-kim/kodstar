@@ -59,7 +59,9 @@ fn watching_publishes_saved_changes_and_finishes_on_cancellation() -> TestResult
                 deadline.cancel();
             }
         });
-        let result = project.engine.watch(&project.options(), &cancel, &mut sink);
+        let result = project
+            .engine
+            .execute(&project.options(), Command::Watch, &cancel, &mut sink);
         let _ = done.send(());
         assert_eq!(
             result.expect_err("watch ends on cancellation").kind,
@@ -72,13 +74,7 @@ fn watching_publishes_saved_changes_and_finishes_on_cancellation() -> TestResult
     );
     assert_eq!(sink.last, first.generation + 1);
     assert!(!sink.summary.ok_or("missing watch completion")?.complete);
-    let mut cleaned = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: true },
-        &Cancellation::default(),
-        &mut cleaned,
-    )?;
+    let cleaned = project.cleanup(CacheRequest::Clean { all: true })?;
     assert!(
         cleaned
             .rows

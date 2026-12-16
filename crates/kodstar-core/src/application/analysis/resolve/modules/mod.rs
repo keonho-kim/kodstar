@@ -78,22 +78,23 @@ impl Lookup<'_, '_> {
         {
             self.cxx_include_condition(context, scope, module)?;
         }
-        let (location, found) = match self.indexed_module(context, scope, module, imported)? {
-            ModuleSearch::Resolved => return Ok(()),
-            ModuleSearch::MissingProvider => (Location::Unmapped, false),
-            ModuleSearch::UseSql => {
-                let location = self.module_files(context, scope, module, depth)?;
-                if self.rust_exported_macro(context, scope, module, imported)? {
-                    return Ok(());
+        let (location, found, normalized) =
+            match self.indexed_module(context, scope, module, imported)? {
+                ModuleSearch::Resolved => return Ok(()),
+                ModuleSearch::MissingProvider(path) => (Location::Unmapped, false, Some(path)),
+                ModuleSearch::UseSql => {
+                    let location = self.module_files(context, scope, module, depth)?;
+                    if self.rust_exported_macro(context, scope, module, imported)? {
+                        return Ok(());
+                    }
+                    let found: bool = self.connection.cached_row(
+                        "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
+                        [depth],
+                        |r| r.get(0),
+                    )?;
+                    (location, found, None)
                 }
-                let found: bool = self.connection.cached_row(
-                    "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
-                    [depth],
-                    |r| r.get(0),
-                )?;
-                (location, found)
-            }
-        };
+            };
         if !matches!(
             context.language,
             Language::Go
@@ -111,7 +112,10 @@ impl Lookup<'_, '_> {
                 self.reason = Some("external wildcard module export list is not indexed");
             }
             if context.language == Language::Rust && !matches!(location, Location::Project) {
-                let normalized = self.module_path(context, scope, module)?;
+                let normalized = match normalized {
+                    Some(path) => path,
+                    None => self.module_path(context, scope, module)?,
+                };
                 if let Some((parent, owner)) = normalized.rsplit_once("::") {
                     let path = imported
                         .filter(|n| *n != "*")

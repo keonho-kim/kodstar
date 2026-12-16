@@ -53,13 +53,13 @@ pub(super) struct Updates<'conn> {
 impl<'conn> Updates<'conn> {
     pub fn new(c: &'conn Connection) -> crate::Result<Self> {
         c.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS observed AS SELECT * FROM working WHERE 0;
+            "CREATE TEMP TABLE IF NOT EXISTS observed AS SELECT *,0 AS content_changed FROM working WHERE 0;
              CREATE UNIQUE INDEX IF NOT EXISTS temp.observed_path ON observed(path);
              DELETE FROM observed;",
         )?;
         Ok(Self {
             contents: crate::infrastructure::history::content::blobs::Writer::new(c)?,
-            observed: c.prepare("INSERT INTO observed VALUES(?1,?2,?3,?4,?5,?6,?7)")?,
+            observed: c.prepare("INSERT INTO observed VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?,
         })
     }
 

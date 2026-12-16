@@ -92,7 +92,7 @@ impl Lookup<'_, '_> {
             !providers.is_empty(),
         )?;
         if providers.is_empty() {
-            return Ok(ModuleSearch::MissingProvider);
+            return Ok(ModuleSearch::MissingProvider(path));
         }
         let mut inserted = false;
         for p in providers {

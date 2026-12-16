@@ -3,7 +3,7 @@
 // Usage: pipeline과 configuration 추출이 transaction 안에서 writer를 소유.
 // Related: crates/kodstar-core/src/infrastructure/index/fact_statements.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
-use super::{FileRecord, fact_statements::Statements};
+use super::{FileRecord, body_reuse::matcher::Matcher, fact_statements::Statements};
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::facts::Fact;
 use crate::domain::languages::Language;
@@ -19,6 +19,7 @@ pub(crate) struct FileFacts {
     package: String,
     pub(super) module: String,
     preserve: bool,
+    last_source: Option<(u32, i64)>,
     pub(crate) call_reuse: bool,
     pub(crate) addition: Option<super::append_reuse::RetainedRows>,
 }
@@ -38,6 +39,7 @@ impl FileFacts {
             package: record.package.clone(),
             module: record.module.clone(),
             preserve,
+            last_source: None,
             call_reuse: false,
             addition: None,
         }
@@ -46,7 +48,7 @@ impl FileFacts {
 
 pub(crate) struct FactWriter<'conn> {
     connection: &'conn Connection,
-    body: Option<super::body_reuse::Matcher<'conn>>,
+    body: Option<Matcher<'conn>>,
     statements: Statements<'conn>,
     atoms: super::atoms::writer::Writer<'conn>,
 }
@@ -59,6 +61,18 @@ impl<'conn> FactWriter<'conn> {
             atoms: super::atoms::writer::Writer::new(connection)?,
         })
     }
+
+    fn name_ids(&mut self, language: Language, spelling: &str) -> Result<(i64, i64)> {
+        let name = self.atoms.intern(spelling)?;
+        let key = language.lookup_key(spelling);
+        let key_id = if key == spelling {
+            name
+        } else {
+            self.atoms.intern(&key)?
+        };
+        Ok((name, key_id))
+    }
+
     fn local_symbol(&mut self, file: i64, local: u32) -> Result<i64> {
         self.statements
             .local_symbol
@@ -136,8 +150,7 @@ impl<'conn> FactWriter<'conn> {
                     &binding.name,
                 )
                 .as_str();
-                let key = self.atoms.intern(&language.lookup_key(&binding.name))?;
-                let name = self.atoms.intern(&binding.name)?;
+                let (name, key) = self.name_ids(language, &binding.name)?;
                 let module = self.atoms.optional(binding.module.as_deref())?;
                 let imported = self.atoms.optional(binding.imported_name.as_deref())?;
                 let type_name = self.atoms.optional(binding.type_name.as_deref())?;
@@ -171,7 +184,15 @@ impl<'conn> FactWriter<'conn> {
                 {
                     return Ok(());
                 }
-                let source = self.local_symbol(file, usage.source)?;
+                // Files can interleave. A local ID stays stable only within its file's write.
+                let source = match context.last_source {
+                    Some((local, id)) if local == usage.source => id,
+                    _ => {
+                        let id = self.local_symbol(file, usage.source)?;
+                        context.last_source = Some((usage.source, id));
+                        id
+                    }
+                };
                 let span = usage.span;
                 let expression = self.atoms.intern(&usage.expression)?;
                 let relation = self.atoms.intern(usage.relation.as_str())?;
@@ -208,10 +229,9 @@ impl<'conn> FactWriter<'conn> {
                     ];
                     let matcher = match &mut self.body {
                         Some(matcher) => matcher,
-                        slot @ None => slot.insert(super::body_reuse::Matcher::new(
-                            self.connection,
-                            self.statements.remaining(),
-                        )?),
+                        slot @ None => {
+                            slot.insert(Matcher::new(self.connection, self.statements.remaining())?)
+                        }
                     };
                     if matcher.matches(&values)? {
                         return Ok(());

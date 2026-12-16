@@ -6,8 +6,8 @@
 use clap::ArgMatches;
 mod history;
 use kodstar_core::{
-    CacheRequest, Depth, Direction, Error, InitOptions, Limit, ProjectOptions, Query, QueryOptions,
-    Refresh, RelationKind, Result, Selector, SettingsOverrides,
+    CacheRequest, Command, Depth, Direction, Error, InitOptions, Limit, ProjectOptions, Query,
+    QueryOptions, QueryRequest, Refresh, RelationKind, Result, Selector, SettingsOverrides,
 };
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -20,38 +20,19 @@ pub(crate) enum Format {
     Tsv,
 }
 
-pub(crate) struct QueryRequest {
-    pub query: Query,
-    pub options: QueryOptions,
-}
-
-pub(crate) enum Action {
-    History(kodstar_core::HistoryRequest),
-    Init(InitOptions),
-    Query(Box<QueryRequest>),
-    Status {
-        doctor: bool,
-        refresh: Refresh,
+pub(crate) enum Invocation {
+    Run {
+        command: Command,
+        project: ProjectOptions,
+        format: Format,
+        yes: bool,
     },
-    Languages {
-        refresh: Refresh,
-    },
-    Watch,
     Serve,
     Mcp(crate::mcp::Options),
     Install,
-    Uninstall,
-    Cache {
-        request: CacheRequest,
-        refresh: Refresh,
+    Uninstall {
+        yes: bool,
     },
-}
-
-pub(crate) struct Invocation {
-    pub yes: bool,
-    pub project: Option<ProjectOptions>,
-    pub action: Action,
-    pub format: Format,
 }
 
 impl Invocation {
@@ -59,6 +40,17 @@ impl Invocation {
         let (name, outer) = matches
             .subcommand()
             .ok_or_else(|| Error::argument("a command is required"))?;
+        match name {
+            "serve" if flag(outer, "stdio") => return Ok(Self::Serve),
+            "serve" => return Ok(Self::Mcp(crate::mcp::Options::parse(outer)?)),
+            "__install" => return Ok(Self::Install),
+            "uninstall" => {
+                return Ok(Self::Uninstall {
+                    yes: flag(outer, "yes"),
+                });
+            }
+            _ => {}
+        }
         let args = if matches!(name, "cache" | "history" | "branch") {
             outer.subcommand().map(|(_, args)| args).unwrap_or(outer)
         } else {
@@ -70,42 +62,34 @@ impl Invocation {
             Some("tsv") => Format::Tsv,
             _ => Format::Text,
         };
-        let project = if matches!(name, "serve" | "__install" | "uninstall") {
-            None
-        } else {
-            let cwd = std::env::current_dir()
-                .map_err(|error| Error::caused_by("read current directory", error))?;
-            Some(ProjectOptions {
-                cwd,
-                root: value(args, "root"),
-                config: value(args, "config"),
-                overrides: SettingsOverrides {
-                    jobs: value(args, "jobs"),
-                    memory_budget: value(args, "memory-budget"),
-                    max_file_bytes: value(args, "max-file-bytes"),
-                },
-            })
+        let cwd = std::env::current_dir()
+            .map_err(|error| Error::caused_by("read current directory", error))?;
+        let project = ProjectOptions {
+            cwd,
+            root: value(args, "root"),
+            config: value(args, "config"),
+            overrides: SettingsOverrides {
+                jobs: value(args, "jobs"),
+                memory_budget: value(args, "memory-budget"),
+                max_file_bytes: value(args, "max-file-bytes"),
+            },
         };
-        let action = match name {
-            "init" => Action::Init(InitOptions {
+        let command = match name {
+            "init" => Command::Init(InitOptions {
                 path: value(args, "path"),
                 full: flag(args, "full"),
                 verify: flag(args, "verify"),
             }),
-            "status" | "doctor" => Action::Status {
+            "status" | "doctor" => Command::Status {
                 doctor: name == "doctor",
                 refresh: refresh(args),
             },
-            "languages" => Action::Languages {
+            "languages" => Command::Languages {
                 refresh: refresh(args),
             },
-            "watch" => Action::Watch,
-            "serve" if flag(args, "stdio") => Action::Serve,
-            "serve" => Action::Mcp(crate::mcp::Options::parse(args)?),
-            "__install" => Action::Install,
-            "uninstall" => Action::Uninstall,
-            "history" | "branch" => Action::History(history::parse(name, outer, args)?),
-            "cache" => Action::Cache {
+            "watch" => Command::Watch,
+            "history" | "branch" => Command::History(history::parse(name, outer, args)?),
+            "cache" => Command::Cache {
                 request: match outer.subcommand_name() {
                     Some("list") => CacheRequest::List,
                     Some("clean") => CacheRequest::Clean {
@@ -122,15 +106,15 @@ impl Invocation {
                     Refresh::None
                 },
             },
-            _ => Action::Query(Box::new(QueryRequest {
+            _ => Command::Query(Box::new(QueryRequest {
                 query: query(name, args)?,
                 options: query_options(args),
             })),
         };
-        Ok(Self {
+        Ok(Self::Run {
             yes: flag(args, "yes"),
             project,
-            action,
+            command,
             format,
         })
     }
@@ -247,34 +231,5 @@ fn refresh(args: &ArgMatches) -> Refresh {
         Refresh::Verify
     } else {
         Refresh::Metadata
-    }
-}
-
-impl Action {
-    pub(crate) fn command(&self) -> Result<kodstar_core::Command<'_>> {
-        use kodstar_core::Command;
-        Ok(match self {
-            Self::History(request) => Command::History(request),
-            Self::Init(options) => Command::Init(options),
-            Self::Query(request) => Command::Query {
-                query: &request.query,
-                options: &request.options,
-            },
-            Self::Status { doctor, refresh } => Command::Status {
-                doctor: *doctor,
-                refresh: *refresh,
-            },
-            Self::Languages { refresh } => Command::Languages { refresh: *refresh },
-            Self::Cache { request, refresh } => Command::Cache {
-                request: *request,
-                refresh: *refresh,
-            },
-            Self::Watch => Command::Watch,
-            Self::Serve | Self::Mcp(_) | Self::Install | Self::Uninstall => {
-                return Err(Error::argument(
-                    "session transport is not an engine command",
-                ));
-            }
-        })
     }
 }

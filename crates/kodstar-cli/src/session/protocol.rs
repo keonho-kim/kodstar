@@ -4,9 +4,8 @@
 // Related: crates/kodstar-cli/src/session/mod.rs, crates/kodstar-cli/src/session/query.rs.
 
 use super::query::{self, OptionsInput, QueryInput};
-use crate::invocation::Action;
 use kodstar_core::{
-    CacheRequest, Error, ErrorKind, InitOptions, ProjectOptions, Result, SettingsOverrides,
+    CacheRequest, Command, Error, ErrorKind, InitOptions, ProjectOptions, Result, SettingsOverrides,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -20,8 +19,8 @@ pub(super) enum Id {
 }
 
 pub(super) struct Work {
-    pub project: Option<ProjectOptions>,
-    pub action: Action,
+    pub project: ProjectOptions,
+    pub command: Command,
 }
 pub(super) enum Operation {
     Run(Box<Work>),
@@ -170,7 +169,7 @@ fn parameters<T: serde::de::DeserializeOwned>(value: Option<Box<RawValue>>) -> R
 }
 
 fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<Operation> {
-    let (project, action) = match method {
+    let (project, command) = match method {
         "cancel" => return Ok(Operation::Cancel(parameters::<Cancel>(params)?.request_id)),
         "shutdown" => {
             parameters::<Empty>(params)?;
@@ -179,16 +178,13 @@ fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<
         "languages" => {
             let params: ProjectParameters = parameters(params)?;
             let refresh = query::parse_refresh(params.options.refresh.as_deref())?;
-            (
-                Some(params.project.options(cwd)),
-                Action::Languages { refresh },
-            )
+            (params.project.options(cwd), Command::Languages { refresh })
         }
         "init" => {
             let params: InitInput = parameters(params)?;
             (
-                Some(params.project.options(cwd)),
-                Action::Init(InitOptions {
+                params.project.options(cwd),
+                Command::Init(InitOptions {
                     path: params.path,
                     full: params.full,
                     verify: params.verify,
@@ -198,22 +194,22 @@ fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<
         "query" => {
             let params: QueryParameters = parameters(params)?;
             (
-                Some(params.project.options(cwd)),
-                Action::Query(Box::new(query::parse(params.query, params.options)?)),
+                params.project.options(cwd),
+                Command::Query(Box::new(query::parse(params.query, params.options)?)),
             )
         }
         "history" => {
             let params: HistoryParameters = parameters(params)?;
             (
-                Some(params.project.options(cwd)),
-                Action::History(params.request),
+                params.project.options(cwd),
+                Command::History(params.request),
             )
         }
         "status" | "doctor" => {
             let params: ProjectParameters = parameters(params)?;
             (
-                Some(params.project.options(cwd)),
-                Action::Status {
+                params.project.options(cwd),
+                Command::Status {
                     doctor: method == "doctor",
                     refresh: query::parse_refresh(params.options.refresh.as_deref())?,
                 },
@@ -235,13 +231,13 @@ fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<
                 query::parse_refresh(Some(params.options.refresh.as_deref().unwrap_or("none")))?
             };
             (
-                Some(params.project.options(cwd)),
-                Action::Cache { request, refresh },
+                params.project.options(cwd),
+                Command::Cache { request, refresh },
             )
         }
         _ => return Err(Error::argument("unknown session method")),
     };
-    Ok(Operation::Run(Box::new(Work { project, action })))
+    Ok(Operation::Run(Box::new(Work { project, command })))
 }
 
 fn argument(context: &str, error: serde_json::Error) -> Error {

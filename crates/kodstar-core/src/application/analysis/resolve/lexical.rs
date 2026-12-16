@@ -98,7 +98,7 @@ impl Lookup<'_, '_> {
         depth: usize,
     ) -> Result<()> {
         let key = context.language.lookup_key(name);
-        if let Some(binding) = self.binding(context, scope, position, name)? {
+        if let Some(binding) = self.binding_for_key(context, scope, position, name, &key)? {
             if binding.kind == "import_type"
                 && matches!(self.relation, "calls" | "references" | "indirect_call")
                 && !self.receiver

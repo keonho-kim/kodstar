@@ -82,13 +82,7 @@ fn doctor_checks_fact_ownership_inside_compressed_lookup_blocks() -> TestResult 
     let payload = [254u8, 255, 255, 255, 255, 255, 255, 255, 255, 1];
     postings::lookup_pages::change_first(&database, &payload)?;
     let error = p
-        .engine
-        .status(
-            &p.options(),
-            true,
-            &Cancellation::default(),
-            &mut Collected::default(),
-        )
+        .doctor()
         .expect_err("doctor accepted a dangling packed dependency");
     assert!(error.to_string().contains("lookup dependency"), "{error}");
     Ok(())

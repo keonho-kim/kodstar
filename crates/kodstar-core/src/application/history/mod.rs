@@ -1,6 +1,6 @@
 // Purpose: 로컬 이력 요청의 체크포인트 선택과 실행 조정.
 // Pattern: Use Case.
-// Usage: 공통 명령 실행기가 history 준비 정책으로 호출.
+// Usage: Engine::history가 이력 요청과 저장소에 바인딩된 취소 토큰을 전달.
 // Related: crates/kodstar-core/src/application/history/compare.rs, crates/kodstar-core/src/application/history/graph.rs, crates/kodstar-core/src/application/history/branches.rs.
 
 mod analysis_state;
@@ -13,7 +13,7 @@ mod listing;
 mod text;
 
 use crate::application::{
-    engine::Engine,
+    query::metadata,
     workspace::{self, ProjectOptions, Selection},
 };
 use crate::domain::{
@@ -28,7 +28,7 @@ use crate::infrastructure::{
     history::{Repository, checkout, checkpoints},
 };
 
-pub(crate) fn validate(request: &HistoryRequest) -> Result<()> {
+fn validate(request: &HistoryRequest) -> Result<()> {
     match request {
         HistoryRequest::Save { name }
         | HistoryRequest::CreateBranch { name }
@@ -63,11 +63,13 @@ pub(crate) fn run(
     sink: &mut dyn QuerySink,
 ) -> Result<QuerySummary> {
     validate(request)?;
+    let lease = crate::infrastructure::installation::lease(store, false, cancel)?;
     let mut selected = workspace::select(store, options, Selection::Existing, cancel)?;
-    let _installation = if !store.home.exists() && Repository::exists(&selected.root) {
-        crate::infrastructure::installation::lease(store, true, cancel)?
-    } else {
-        None
+    let _installation = match lease {
+        None if Repository::exists(&selected.root) => {
+            crate::infrastructure::installation::lease(store, true, cancel)?
+        }
+        existing => existing,
     };
     let mut repository = if matches!(request, HistoryRequest::Upgrade) {
         Repository::upgrade(&selected.root, cancel)?
@@ -93,7 +95,7 @@ pub(crate) fn run(
         | HistoryRequest::SwitchBranch { .. } => Refresh::Verify,
         _ => Refresh::None,
     };
-    let mut state = if refresh != Refresh::None {
+    let (mut state, head) = if refresh != Refresh::None {
         capture::run(
             &mut repository,
             &store.home,
@@ -102,10 +104,14 @@ pub(crate) fn run(
             cancel,
         )?
     } else {
-        repository.state()?
+        let (state, head) = repository.state_with_head()?;
+        (
+            state,
+            head.ok_or_else(|| {
+                Error::not_found("initial checkpoint is missing; run kodstar init")
+            })?,
+        )
     };
-    let head = checkpoints::head(&repository.connection)?
-        .ok_or_else(|| Error::not_found("initial checkpoint is missing; run kodstar init"))?;
     let mut operation = None;
     let mut restored = None;
     match request {
@@ -143,7 +149,7 @@ pub(crate) fn run(
         }
         _ => {}
     }
-    if operation.is_some() {
+    if restored.is_some() || matches!(request, HistoryRequest::SwitchBranch { .. }) {
         let created = state.created;
         let changes = state.changed_files;
         state = repository.state()?;
@@ -184,7 +190,7 @@ pub(crate) fn run(
             to: checkpoints::display(to),
         });
     }
-    let mut metadata = Engine::detached_metadata();
+    let mut metadata = metadata::detached();
     analysis_state::read(store, &selected.root, &mut state, cancel);
     metadata.root = Some(selected.root.to_string_lossy().into_owned());
     metadata.root_encoding = encoding(&selected.root);

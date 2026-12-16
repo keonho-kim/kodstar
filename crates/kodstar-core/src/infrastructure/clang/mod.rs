@@ -5,8 +5,8 @@
 
 mod configuration;
 mod generated;
-mod inputs;
-mod projection;
+pub(crate) mod inputs;
+pub(super) mod projection;
 mod structural;
 use crate::domain::{
     cancellation::Cancellation,
@@ -15,8 +15,8 @@ use crate::domain::{
     native::Report,
 };
 use crate::infrastructure::history::Snapshot;
+use configuration::{context, database::Database};
 use kodstar_clang::{Analysis, Status};
-pub(crate) use projection::Projection;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -39,7 +39,7 @@ pub(crate) struct Session {
     config: Configuration,
     input: Option<inputs::ProjectInputs>,
     replay: Option<Arc<Output>>,
-    commands: Option<configuration::Database>,
+    commands: Option<Database>,
 }
 
 impl Session {
@@ -78,12 +78,11 @@ impl Session {
             )?),
         };
         input.begin(cancel);
-        let context =
-            match configuration::prepare(input, &self.config.root, path, &mut self.commands) {
-                Ok(context) => context,
-                Err(error) if error.kind == ErrorKind::Limit => configuration::unavailable(),
-                Err(error) => return Err(error),
-            };
+        let context = match context::prepare(input, &self.config.root, path, &mut self.commands) {
+            Ok(context) => context,
+            Err(error) if error.kind == ErrorKind::Limit => context::Context::default(),
+            Err(error) => return Err(error),
+        };
         let mut environment = blake3::Hasher::new();
         environment.update(kodstar_clang::VERSION.as_bytes());
         environment.update(kodstar_clang::RESOURCE_ID.as_bytes());
@@ -172,8 +171,6 @@ impl Session {
         Ok(result)
     }
 }
-
-pub(crate) use inputs::observe;
 
 pub(crate) fn fingerprint(settings: &str, budget: usize) -> String {
     let mut hash = blake3::Hasher::new();

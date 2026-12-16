@@ -6,16 +6,9 @@
 use super::inputs::ProjectInputs;
 use crate::domain::diagnostics::Result;
 use std::path::{Component, Path, PathBuf};
-mod context;
-mod database;
-pub(super) use context::prepare;
-pub(super) fn unavailable() -> context::Context {
-    context::Context {
-        arguments: None,
-        owner: None,
-    }
-}
-pub(super) use database::Database;
+pub(super) mod context;
+pub(super) mod database;
+use database::Database;
 
 #[derive(serde::Deserialize)]
 struct Command {

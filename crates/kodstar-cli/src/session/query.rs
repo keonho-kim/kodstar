@@ -1,11 +1,11 @@
 // Purpose: 세션 조회 입력을 엔진의 조회·옵션 값으로 변환.
 // Pattern: Boundary Parser.
 // Usage: 세션 protocol decoder가 query 매개변수를 전달.
-// Related: crates/kodstar-cli/src/session/protocol.rs, crates/kodstar-cli/src/invocation.rs.
+// Related: crates/kodstar-cli/src/session/protocol.rs, crates/kodstar-cli/src/mcp/tools.rs.
 
-use crate::invocation::QueryRequest;
 use kodstar_core::{
-    Depth, Direction, Error, Limit, Query, QueryOptions, Refresh, RelationKind, Result, Selector,
+    Depth, Direction, Error, Limit, Query, QueryOptions, QueryRequest, Refresh, RelationKind,
+    Result, Selector,
 };
 use serde::Deserialize;
 use std::num::NonZeroUsize;

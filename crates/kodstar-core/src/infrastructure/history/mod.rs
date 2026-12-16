@@ -256,23 +256,13 @@ impl Repository {
     }
 
     pub fn state(&self) -> Result<HistoryState> {
-        let catalog::Head {
-            identity: repository,
-            branch,
-            checkpoint: id,
-        } = catalog::head(&self.connection)?;
-        let tracked_files = catalog::tracked(&self.connection)?;
-        Ok(HistoryState {
-            comparison: None,
-            repository,
-            branch,
-            checkpoint: id.map(checkpoints::display).unwrap_or_default(),
-            created: false,
-            changed_files: 0,
-            tracked_files,
-            analysis_checkpoint: None,
-            analysis_error: None,
-        })
+        Ok(self.state_with_head()?.0)
+    }
+
+    pub(crate) fn state_with_head(&self) -> Result<(HistoryState, Option<i64>)> {
+        let head = catalog::head(&self.connection)?;
+        let id = head.checkpoint;
+        Ok((head.into_state(catalog::tracked(&self.connection)?), id))
     }
 
     pub fn identity(&self) -> Result<String> {

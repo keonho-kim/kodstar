@@ -23,16 +23,35 @@ pub struct Project {
     temporary: Option<tempfile::TempDir>,
 }
 impl Project {
-    pub fn history(&self, request: HistoryRequest) -> Result<Collected> {
+    pub fn run(&self, command: Command) -> Result<Collected> {
         let mut sink = Collected::default();
-        self.engine.history(
+        self.engine.execute(
             &self.options(),
-            &request,
+            command,
             &Cancellation::default(),
             &mut sink,
         )?;
         Ok(sink)
     }
+
+    pub fn history(&self, request: HistoryRequest) -> Result<Collected> {
+        self.run(Command::History(request))
+    }
+
+    pub fn doctor(&self) -> Result<Collected> {
+        self.run(Command::Status {
+            doctor: true,
+            refresh: Refresh::Metadata,
+        })
+    }
+
+    pub fn cleanup(&self, request: CacheRequest) -> Result<Collected> {
+        self.run(Command::Cache {
+            request,
+            refresh: Refresh::None,
+        })
+    }
+
     pub fn new() -> std::result::Result<Self, Box<dyn std::error::Error>> {
         let temporary = tempfile::Builder::new()
             .prefix("kodstar-core-test-")
@@ -71,19 +90,14 @@ impl Project {
         )
     }
     pub fn query(&self, query: Query) -> Result<Collected> {
-        let mut sink = Collected::default();
-        self.engine.query(
-            &self.options(),
-            &query,
-            &QueryOptions {
+        self.run(Command::Query(Box::new(QueryRequest {
+            query,
+            options: QueryOptions {
                 refresh: Refresh::None,
                 limit: Limit::Unlimited,
                 ..QueryOptions::default()
             },
-            &Cancellation::default(),
-            &mut sink,
-        )?;
-        Ok(sink)
+        })))
     }
 }
 impl Drop for Project {

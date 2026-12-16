@@ -1,9 +1,9 @@
 // Purpose: cache 목록·명시적 정리·TTL·용량 정책의 실행.
 // Pattern: Coordinator.
-// Usage: Engine cache API와 자동 maintenance가 같은 정책을 호출.
+// Usage: Command::Cache와 자동 maintenance가 같은 정책을 호출.
 // Related: crates/kodstar-core/src/application/maintenance.rs, crates/kodstar-core/src/infrastructure/cache/catalog.rs, crates/kodstar-core/src/infrastructure/cache/removal.rs.
 
-use super::workspace::{self, ProjectOptions, SelectedProject, Selection, Settings};
+use super::workspace::{self, ProjectOptions, SelectedProject, Selection, settings::Settings};
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},

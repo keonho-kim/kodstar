@@ -3,10 +3,11 @@
 // Usage: native session이 고정 snapshot 입력에서 TU와 flags를 요청.
 // Related: crates/kodstar-core/src/infrastructure/clang/configuration.rs, crates/kodstar-core/src/infrastructure/clang/configuration/database.rs.
 
-use super::{Database, ProjectInputs};
+use super::{ProjectInputs, database::Database};
 use crate::domain::{diagnostics::Result, native::Observation};
 use std::path::{Path, PathBuf};
 
+#[derive(Default)]
 pub(in crate::infrastructure::clang) struct Context {
     pub arguments: Option<Vec<String>>,
     pub owner: Option<(String, Vec<u8>)>,
@@ -20,10 +21,7 @@ pub(in crate::infrastructure::clang) fn prepare(
 ) -> Result<Context> {
     let mut arguments = super::arguments(input, root, file, database)?;
     if arguments.is_none() {
-        return Ok(Context {
-            arguments,
-            owner: None,
-        });
+        return Ok(Context::default());
     }
     let mut roots = vec![PathBuf::new(), PathBuf::from("include")];
     for directory in ["src", "lib"] {
@@ -45,10 +43,7 @@ pub(in crate::infrastructure::clang) fn prepare(
         None
     };
     if matches!(selected, Some(None)) {
-        return Ok(Context {
-            arguments: None,
-            owner: None,
-        });
+        return Ok(Context::default());
     }
     let candidate = if header {
         selected.flatten().or_else(|| {

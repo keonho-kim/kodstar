@@ -112,15 +112,7 @@ fn doctor_detects_inaccurate_shared_value_counts() -> TestResult {
         [],
     )?;
     drop(c);
-    let error = p
-        .engine
-        .status(
-            &p.options(),
-            true,
-            &Cancellation::default(),
-            &mut Collected::default(),
-        )
-        .expect_err("incorrect reference count");
+    let error = p.doctor().expect_err("incorrect reference count");
     assert!(
         error.to_string().contains("string reference counts"),
         "{error:?}"

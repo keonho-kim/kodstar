@@ -66,16 +66,10 @@ impl Lookup<'_, '_> {
             (head, None)
         };
         let name_filter = candidate_name_guard(context.language);
+        let key = context.language.lookup_key(head);
         self.connection.cached_execute(
             &CANDIDATES.replace("/* indexed name guard */", name_filter),
-            params![
-                head,
-                depth,
-                arity,
-                context.language.lookup_key(head),
-                context.id,
-                self.namespace.as_str()
-            ],
+            params![head, depth, arity, key, context.id, self.namespace.as_str()],
         )?;
         self.scala_targets()?;
         self.cxx_targets()?;
@@ -93,10 +87,10 @@ impl Lookup<'_, '_> {
             }
             return Ok(());
         }
-        let rust_key = (self.language == crate::domain::languages::Language::Rust)
-            .then(|| context.language.lookup_key(head));
+        let rust_key =
+            (self.language == crate::domain::languages::Language::Rust).then_some(key.as_ref());
         if !self.prepared.module_exports
-            || match rust_key.as_deref() {
+            || match rust_key {
                 Some(key) => !self.rust_export_possible(depth, head, key)?,
                 None => false,
             }
@@ -105,7 +99,7 @@ impl Lookup<'_, '_> {
             return self.component_default(head, depth);
         }
         // Explicit names win over star exports. Star exports never forward `default`.
-        if let Some(record) = self.single_export(head, rust_key.as_deref(), depth)? {
+        if let Some(record) = self.single_export(head, rust_key, depth)? {
             self.resolve_export(context, &record, head, tail, depth)?;
             self.component_default(head, depth)?;
             self.rule = "explicit_module_export";

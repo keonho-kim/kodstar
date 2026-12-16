@@ -32,13 +32,7 @@ fn all_secondary_commands_synchronize_before_running() -> TestResult {
     .enumerate()
     {
         project.write("main.rs", &format!("fn version_{index}() {{}}"))?;
-        let mut sink = Collected::default();
-        project.engine.execute(
-            &project.options(),
-            command,
-            &Cancellation::default(),
-            &mut sink,
-        )?;
+        let sink = project.run(command)?;
         let metadata = sink.metadata.ok_or("metadata")?;
         assert_eq!(
             metadata.generation,
@@ -68,16 +62,10 @@ fn partial_synchronization_keeps_diagnostics_recovery_and_cleanup_usable() -> Te
     )?;
     assert!(!summary.complete);
     assert!(sink.rows.is_empty());
-    let mut diagnostic = Collected::default();
-    project.engine.execute(
-        &project.options(),
-        Command::Status {
-            doctor: true,
-            refresh: Refresh::None,
-        },
-        &Cancellation::default(),
-        &mut diagnostic,
-    )?;
+    let diagnostic = project.run(Command::Status {
+        doctor: true,
+        refresh: Refresh::None,
+    })?;
     assert_eq!(
         diagnostic.metadata.as_ref().ok_or("metadata")?.generation,
         Some(first.generation + 1)
@@ -95,25 +83,17 @@ fn partial_synchronization_keeps_diagnostics_recovery_and_cleanup_usable() -> Te
         .ok_or("history")?;
     assert_eq!(Some(state.checkpoint), state.analysis_checkpoint);
     project.write("main.rs", "fn first() {}")?;
-    let mut recovered = Collected::default();
-    project.engine.status(
-        &project.options(),
-        false,
-        &Cancellation::default(),
-        &mut recovered,
-    )?;
+    let recovered = project.run(Command::Status {
+        doctor: false,
+        refresh: Refresh::Metadata,
+    })?;
     assert_eq!(
         recovered.metadata.ok_or("metadata")?.generation,
         Some(first.generation + 2)
     );
     assert!(recovered.summary.ok_or("summary")?.complete);
     project.write("main.rs", "fn broken( {")?;
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: false },
-        &Cancellation::default(),
-        &mut Collected::default(),
-    )?;
+    project.cleanup(CacheRequest::Clean { all: false })?;
     assert!(!std::path::Path::new(&first.cache).exists());
     Ok(())
 }
@@ -131,23 +111,14 @@ fn global_reports_do_not_create_an_initial_project_index() -> TestResult {
             refresh: Refresh::Metadata,
         },
     ] {
-        let mut sink = Collected::default();
-        project.engine.execute(
-            &project.options(),
-            command,
-            &Cancellation::default(),
-            &mut sink,
-        )?;
+        let sink = project.run(command)?;
         assert_eq!(sink.metadata.ok_or("metadata")?.generation, None);
     }
     let error = project
-        .engine
-        .status(
-            &project.options(),
-            false,
-            &Cancellation::default(),
-            &mut Collected::default(),
-        )
+        .run(Command::Status {
+            doctor: false,
+            refresh: Refresh::Metadata,
+        })
         .expect_err("build is required");
     assert_eq!(error.kind, ErrorKind::NotFound);
     Ok(())

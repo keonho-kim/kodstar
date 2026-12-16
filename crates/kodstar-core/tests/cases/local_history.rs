@@ -133,13 +133,7 @@ fn cache_cleanup_preserves_history_and_analysis_can_be_recreated() -> TestResult
     let project = Project::new()?;
     project.write("main.rs", "fn preserved() {}")?;
     let report = project.build(false)?;
-    let mut sink = Collected::default();
-    project.engine.cache(
-        &project.options(),
-        CacheRequest::Clean { all: false },
-        &Cancellation::default(),
-        &mut sink,
-    )?;
+    project.cleanup(CacheRequest::Clean { all: false })?;
     assert!(!std::path::Path::new(&report.cache).exists());
     assert!(project.root.join(".kodstar/repository.sqlite").exists());
     let mut sink = Collected::default();
@@ -187,5 +181,35 @@ fn unchanged_queries_do_not_rewrite_source_or_analysis_databases() -> TestResult
     )?;
     assert_eq!(fs::metadata(path)?.modified()?, old);
     assert_eq!(fs::metadata(index)?.modified()?, old);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn timestamps_do_not_create_history_but_permission_edits_are_restorable() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Project::new()?;
+    p.write("main.rs", "fn main() {}")?;
+    let path = p.root.join("main.rs");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
+    let initial = p.build(false)?.history.ok_or("missing initial history")?;
+
+    fs::File::open(&path)?
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000))?;
+    let touched = p.build(false)?.history.ok_or("missing verified history")?;
+    assert_eq!(touched.checkpoint, initial.checkpoint);
+    assert!(!touched.created);
+    assert_eq!(touched.changed_files, 0);
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    let edited = p.build(false)?.history.ok_or("missing edited history")?;
+    assert!(edited.created);
+    assert_eq!((edited.changed_files, edited.tracked_files), (1, 1));
+    p.history(HistoryRequest::Restore {
+        revision: initial.checkpoint,
+        path: None,
+    })?;
+    assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o644);
     Ok(())
 }

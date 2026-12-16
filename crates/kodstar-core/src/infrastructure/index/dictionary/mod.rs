@@ -5,9 +5,8 @@
 
 mod codec;
 mod large;
-mod retirement;
+pub(crate) mod retirement;
 mod verification;
-pub(crate) use retirement::run as retire;
 pub(crate) use verification::verify;
 #[cfg(test)]
 mod tests;

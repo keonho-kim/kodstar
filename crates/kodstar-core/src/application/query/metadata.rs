@@ -1,6 +1,6 @@
 // Purpose: 분석 세대와 선택 소스 상태의 공통 metadata 구성.
 // Pattern: Query.
-// Usage: 일반 조회와 변경 영향 비교가 같은 출력 계약 사용.
+// Usage: 조회·이력·캐시 명령이 같은 출력 계약을 사용.
 // Related: crates/kodstar-core/src/application/query/mod.rs.
 
 use crate::application::workspace::SelectedProject;
@@ -19,7 +19,7 @@ pub(crate) fn read(
     maintenance: Option<MaintenanceReport>,
 ) -> Result<QueryMetadata> {
     let (generation, indexed_at, relation_registry_version) = index::require_committed(connection)?;
-    let coverage = index::coverage(connection)?;
+    let coverage = index::statistics::read(connection)?;
     Ok(QueryMetadata {
         history: selected.history.clone(),
         maintenance,
@@ -38,4 +38,21 @@ pub(crate) fn read(
         unresolved_count: coverage.unresolved,
         coverage,
     })
+}
+
+pub(crate) fn detached() -> QueryMetadata {
+    QueryMetadata {
+        history: None,
+        maintenance: None,
+        schema_version: 2,
+        relation_registry_version: crate::domain::relations::RELATION_REGISTRY_VERSION,
+        engine_version: crate::VERSION,
+        root: None,
+        root_encoding: None,
+        generation: None,
+        indexed_at: None,
+        freshness: "not_checked",
+        coverage: Default::default(),
+        unresolved_count: 0,
+    }
 }

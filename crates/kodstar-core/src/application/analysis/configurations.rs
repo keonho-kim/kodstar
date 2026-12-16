@@ -31,7 +31,7 @@ pub(super) fn run(
         cancel.check()?;
         let id: i64 = row.get(0)?;
         let path = path_from_bytes(&row.get::<_, Vec<u8>>(1)?)?;
-        if crate::infrastructure::formats::is_configuration(&path) {
+        if crate::infrastructure::formats::auxiliary::configuration::recognized(&path) {
             connection.execute(
                 "INSERT OR IGNORE INTO configuration_queue VALUES(?1,0,0)",
                 [id],

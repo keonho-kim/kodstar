@@ -6,7 +6,7 @@
 use super::{Reader, StoredRelationship};
 use crate::{
     domain::{cancellation::Cancellation, diagnostics::Result},
-    infrastructure::index::{ID_BATCH_SIZE, batch_ids},
+    infrastructure::index::reader::{ID_BATCH_SIZE, batch_ids},
 };
 use rusqlite::params_from_iter;
 use std::sync::Arc;

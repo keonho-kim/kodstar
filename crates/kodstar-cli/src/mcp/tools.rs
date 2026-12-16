@@ -4,10 +4,9 @@
 // Related: crates/kodstar-cli/src/mcp/mod.rs, crates/kodstar-cli/src/session/query.rs.
 
 use super::schema::{Access, properties};
-use crate::invocation::Action;
 use crate::session::query;
 use kodstar_core::{
-    CacheRequest, Error, HistoryRequest, InitOptions, Query, Refresh, Result, Selector,
+    CacheRequest, Command, Error, HistoryRequest, InitOptions, Query, Refresh, Result, Selector,
 };
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
@@ -24,6 +23,11 @@ fn check_path(path: &Path) -> Result<()> {
         return Err(Error::argument("expected a project-relative source path"));
     }
     Ok(())
+}
+
+pub(super) enum Action {
+    Run(Command),
+    Uninstall,
 }
 
 pub(super) struct Call {
@@ -83,22 +87,26 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let action = match name {
+    let command = match name {
         "uninstall" => {
             if args.remove("confirm") != Some(json!("remove_all_histories")) {
                 return Err(Error::argument("uninstall confirmation required"));
             }
-            Action::Uninstall
+            return Ok(Call {
+                action: Action::Uninstall,
+                limit,
+                watch_seconds,
+            });
         }
         "init" => {
             confirm(&mut args)?;
-            Action::Init(InitOptions {
+            Command::Init(InitOptions {
                 path: None,
                 full: flag(&mut args, "full"),
                 verify: flag(&mut args, "verify"),
             })
         }
-        "watch" if matches!(watch_seconds, Some(1..=60)) => Action::Watch,
+        "watch" if matches!(watch_seconds, Some(1..=60)) => Command::Watch,
         "watch" => return Err(Error::argument("seconds must be 1..60")),
         "branch" => {
             let branch = args.remove("name");
@@ -112,7 +120,7 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
             if matches!(verb.as_str(), "switch" | "delete") {
                 confirm(&mut args)?;
             }
-            Action::History(match verb.as_str() {
+            Command::History(match verb.as_str() {
                 "list" if branch.is_none() => HistoryRequest::Branches,
                 "create" => HistoryRequest::CreateBranch { name: required()? },
                 "switch" => HistoryRequest::SwitchBranch { name: required()? },
@@ -138,12 +146,12 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
                 }
                 _ => return Err(Error::argument("invalid cache operation")),
             };
-            Action::Cache {
+            Command::Cache {
                 request,
                 refresh: Refresh::None,
             }
         }
-        "languages" => Action::Languages {
+        "languages" => Command::Languages {
             refresh: args
                 .remove("refresh")
                 .map(serde_json::from_value)
@@ -151,7 +159,7 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
                 .map_err(invalid)?
                 .unwrap_or(Refresh::Metadata),
         },
-        "status" | "doctor" => Action::Status {
+        "status" | "doctor" => Command::Status {
             doctor: name == "doctor",
             refresh: args
                 .remove("refresh")
@@ -187,7 +195,7 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
                     if access >= Access::Write => {}
                 _ => return Err(Error::argument("history operation unavailable")),
             }
-            Action::History(request)
+            Command::History(request)
         }
         _ => {
             let mut opts = JsonObject::new();
@@ -250,11 +258,11 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Result<
             if matches!(query.query, Query::Changes { .. }) && query.options.revision.is_some() {
                 return Err(Error::argument("since conflicts with revision"));
             }
-            Action::Query(Box::new(query))
+            Command::Query(Box::new(query))
         }
     };
     Ok(Call {
-        action,
+        action: Action::Run(command),
         limit,
         watch_seconds,
     })

@@ -97,7 +97,7 @@ impl Lookup<'_, '_> {
         };
         Ok(
             if matches!(context.language, Language::Rust | Language::Kotlin) {
-                context.language.lookup_key(&module)
+                context.language.lookup_key(module).into_owned()
             } else {
                 module
             },

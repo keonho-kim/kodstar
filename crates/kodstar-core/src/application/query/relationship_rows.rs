@@ -7,7 +7,7 @@ use crate::domain::diagnostics::Result;
 use crate::domain::results::{Relationship, UseSite};
 use crate::domain::source::SourceSpan;
 use crate::infrastructure::cache::paths::{encoding, path_from_bytes};
-use crate::infrastructure::index::SymbolReader;
+use crate::infrastructure::index::reader::SymbolReader;
 use crate::infrastructure::index::relations::Relation;
 use rusqlite::{Connection, Statement};
 use std::collections::VecDeque;

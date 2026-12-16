@@ -9,7 +9,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use crate::application::workspace::Settings;
+use crate::application::workspace::settings::Settings;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::Result,
@@ -228,7 +228,7 @@ fn hubs(connection: &Connection, cancel: &Cancellation, output: &mut Output<'_>)
             return Ok(false);
         }
         output.emit(OverviewRow::Hub {
-            symbol: Box::new(index::symbol(connection, row.get(0)?)?),
+            symbol: Box::new(index::reader::symbol(connection, row.get(0)?)?),
             incoming: row.get(1)?,
         })?;
     }

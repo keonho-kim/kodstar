@@ -8,8 +8,9 @@ use super::events::{Event, Events, InputKind, Work};
 use super::module_identity::{module_identity, package_path};
 use crate::application::workspace::SelectedProject;
 use crate::domain::diagnostics::{Error, Result};
+use crate::domain::languages::Language;
 use crate::infrastructure::index::{self, FileRecord};
-use crate::infrastructure::{formats, history::inputs, languages};
+use crate::infrastructure::{formats::auxiliary, history::inputs, languages};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -56,19 +57,13 @@ impl Pipeline<'_> {
             })
             .collect::<std::result::Result<_, _>>()
             .map_err(|error| Error::caused_by("compile language overrides", error))?;
-        let mut previous_query = index::PreviousFiles::new(&reader)?;
+        let mut previous_query = index::previous::PreviousFiles::new(&reader)?;
         let mut touched = 0u64;
         let mut emit = |mut entry: inputs::Entry| {
             let previous = previous_query.get(&entry.relative)?;
             let native_changed = !self.full
                 && previous.is_some()
-                && matches!(
-                    entry.language,
-                    Some(
-                        crate::domain::languages::Language::C
-                            | crate::domain::languages::Language::Cpp
-                    )
-                )
+                && matches!(entry.language, Some(Language::C | Language::Cpp))
                 && super::native_inputs::changed(
                     &reader,
                     &selection.connection,
@@ -76,13 +71,13 @@ impl Pipeline<'_> {
                     &self.events.cancel,
                 )?;
             touched += u64::from(previous.is_some());
+            let unchanged = !self.full
+                && previous.as_ref().is_some_and(|old| {
+                    old.hash == entry.content_hash() && old.size == entry.size()
+                });
             let mut detected_input = None;
             if entry.detect_prefix {
-                entry.language = if !self.full
-                    && !self.verify
-                    && previous.as_ref().is_some_and(|old| {
-                        old.hash == entry.content_hash() && old.size == entry.size()
-                    }) {
+                entry.language = if unchanged && !self.verify {
                     previous.as_ref().and_then(|old| old.language.parse().ok())
                 } else if entry
                     .relative
@@ -103,28 +98,23 @@ impl Pipeline<'_> {
                     entry.detect_from_prefix()?
                 };
             }
-            let configuration = entry.language.is_none()
-                && (formats::is_configuration(&entry.relative)
-                    || previous.as_ref().is_some_and(|old| old.configuration));
-            let auxiliary = entry.language.is_none() && (entry.auxiliary || configuration);
-            let language =
-                entry
-                    .language
-                    .map(|language| language.as_str())
-                    .unwrap_or(if auxiliary {
-                        "auxiliary"
-                    } else {
-                        "unsupported"
-                    });
-            let identity_language = entry.language.or_else(|| {
-                auxiliary.then(|| {
-                    if configuration {
-                        crate::domain::languages::Language::TypeScript
-                    } else {
-                        formats::auxiliary_language(&entry.relative)
-                    }
-                })
-            });
+            let kind = if let Some(language) = entry.language {
+                Some(InputKind::Code(language))
+            } else if auxiliary::configuration::recognized(&entry.relative)
+                || previous.as_ref().is_some_and(|old| old.configuration)
+            {
+                Some(InputKind::Configuration)
+            } else {
+                auxiliary::language(&entry.relative).map(InputKind::Auxiliary)
+            };
+            let (identity_language, language, status) = match kind {
+                Some(InputKind::Code(lang)) => (Some(lang), lang.as_str(), "analyzed"),
+                Some(InputKind::Configuration) => {
+                    (Some(Language::TypeScript), "auxiliary", "auxiliary")
+                }
+                Some(InputKind::Auxiliary(lang)) => (Some(lang), "auxiliary", "auxiliary"),
+                None => (None, "unsupported", "unsupported"),
+            };
             let package_path = package_path(&entry, identity_language)?;
             let (package, module) = module_identity(
                 &self.selected.root,
@@ -139,52 +129,31 @@ impl Pipeline<'_> {
                 package,
                 content_hash: entry.content_hash(),
                 size: entry.size(),
-                status: if auxiliary { "auxiliary" } else { "analyzed" },
+                status,
             };
-            if entry.language.is_none() && !auxiliary {
-                record.status = "unsupported";
-                if !self.full
-                    && previous
-                        .as_ref()
-                        .is_some_and(|old| old.same_metadata(&record))
-                {
-                    return self.events.send(Event::Reuse {
-                        record,
-                        update: false,
-                    });
-                }
+            let oversized = entry.size() > self.selected.settings.max_file_bytes as u64;
+            if kind.is_some() && oversized {
+                record.status = "skipped";
+            }
+            let previous = previous.filter(|old| !self.full && old.same_context(&record));
+            // Skipped inputs need no source read, even during verification.
+            let must_read = kind.is_some() && !oversized && (native_changed || self.verify);
+            if unchanged && previous.is_some() && !must_read {
+                return self.events.send(Event::Reuse {
+                    record,
+                    update: false,
+                });
+            }
+            let Some(kind) = kind else {
                 return self.events.send(Event::Skip {
                     record,
                     reason: "unsupported_input",
                 });
-            }
-            if entry.size() > self.selected.settings.max_file_bytes as u64 {
-                record.status = "skipped";
-                if !self.full
-                    && previous
-                        .as_ref()
-                        .is_some_and(|old| old.same_metadata(&record))
-                {
-                    return self.events.send(Event::Reuse {
-                        record,
-                        update: false,
-                    });
-                }
+            };
+            if oversized {
                 return self.events.send(Event::Skip {
                     record,
                     reason: "file_size_limit",
-                });
-            }
-            if !self.full
-                && !native_changed
-                && !self.verify
-                && previous
-                    .as_ref()
-                    .is_some_and(|old| old.same_metadata(&record))
-            {
-                return self.events.send(Event::Reuse {
-                    record,
-                    update: false,
                 });
             }
             let (input, source) = match detected_input {
@@ -207,42 +176,28 @@ impl Pipeline<'_> {
                     reason: "file_size_limit",
                 });
             }
-            record.content_hash = entry.content_hash();
-            if !self.full
-                && !native_changed
+            if !native_changed
                 && previous
                     .as_ref()
-                    .is_some_and(|old| old.hash == record.content_hash && old.same_context(&record))
+                    .is_some_and(|old| old.hash == record.content_hash)
             {
                 return self.events.send(Event::Reuse {
                     record,
                     update: true,
                 });
             }
-            let prefix = previous
-                .as_ref()
-                .filter(|old| !self.full && old.same_context(&record))
-                .and_then(|old| {
-                    usize::try_from(old.size).ok().map(|bytes| {
-                        crate::domain::facts::append::Prefix {
-                            bytes,
-                            hash: old.hash,
-                        }
+            let prefix = previous.as_ref().and_then(|old| {
+                usize::try_from(old.size)
+                    .ok()
+                    .map(|bytes| crate::domain::facts::append::Prefix {
+                        bytes,
+                        hash: old.hash,
                     })
-                });
-            let previous = previous
-                .filter(|old| !self.full && old.same_context(&record))
-                .and_then(|old| old.fingerprints);
+            });
+            let previous = previous.and_then(|old| old.fingerprints);
             let work = Work {
                 record,
-                kind: entry
-                    .language
-                    .map(InputKind::Code)
-                    .unwrap_or(if configuration {
-                        InputKind::Configuration
-                    } else {
-                        InputKind::Auxiliary
-                    }),
+                kind,
                 source,
                 previous,
                 prefix,

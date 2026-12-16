@@ -4,8 +4,7 @@
 // Related: install.sh, crates/kodstar-cli/src/installation/files.rs, crates/kodstar-cli/src/installation/shell.rs.
 
 mod files;
-mod install;
-pub(crate) use install::run as install;
+pub(crate) mod install;
 mod shell;
 use files::failure;
 use kodstar_core::{Cancellation, Engine, Error, Result};
