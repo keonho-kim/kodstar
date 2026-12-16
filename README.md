@@ -66,4 +66,17 @@ The default MCP scope allows source diffs. Use [the integration guide](docs/inte
 
 Run `kodstar --help` or `kodstar refs --help` for more examples.
 
+## Performance vs. Graphify
+
+Median CLI times on an Apple M1 Max using [523 Rust files from KodStar](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fefe1c8a00e938591d0022435d/crates/kodstar-core/src).
+
+| Operation | KodStar 0.2.1 | Graphify 0.9.130 | KodStar speedup |
+|---|---:|---:|---:|
+| Build the first index | 1.78 s | 2.52 s | 1.4× |
+| Reindex after renaming a function and updating its callers | 73.8 ms | 795.5 ms | 10.8× |
+| Reindex after editing a constant in the function body | 24.6 ms | 787.5 ms | 32.0× |
+| Find a two-hop call path in the saved graph | 19.7 ms | 240.3 ms | 12.2× |
+
+Each tool ran six times with a fresh index and three path queries per run. Graphify used `--no-cluster`. Both tools returned the same call path, though their graphs differ in scope.
+
 [CLI and settings](kodstar-spec.md) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Licenses](LICENSES)

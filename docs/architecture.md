@@ -17,9 +17,7 @@ KodStar는 한 실행 파일 안에서 CLI, JSONL, MCP 요청을 같은 분석 �
 
 ## SQLite 접근
 
-[이력](../crates/kodstar-core/src/infrastructure/history/schema.rs)과 [인덱스](../crates/kodstar-core/src/infrastructure/index/schema.rs)의 일반 조회·갱신에는 Diesel의 테이블 정의와 모델을 사용한다. [어댑터](../crates/kodstar-core/src/infrastructure/orm.rs)는 Diesel이 만든 쿼리와 바인딩을 호출자가 보유한 rusqlite 연결에서 실행한다. 이 방식으로 트랜잭션, 임시 테이블, 잠금 대기와 취소 처리를 공유한다.
-
-SQLite 제약·트리거·가상 테이블, 재귀 탐색과 반복 실행하는 일괄 처리 쿼리는 담당 Rust 모듈에서 직접 관리한다. 설치하거나 실행할 때 별도 SQL 파일이나 마이그레이션 도구가 필요하지 않다.
+[이력](../crates/kodstar-core/src/infrastructure/history/schema.rs)과 [인덱스](../crates/kodstar-core/src/infrastructure/index/schema.rs)의 일반 조회·갱신에는 Diesel을 사용한다. [어댑터](../crates/kodstar-core/src/infrastructure/orm.rs)는 기존 rusqlite 연결에서 쿼리를 실행해 트랜잭션과 취소 처리를 공유한다. 트리거, 가상 테이블, 재귀 탐색 등 SQLite 전용 SQL은 담당 Rust 모듈에서 관리한다.
 
 ## 조회 흐름
 
@@ -28,13 +26,9 @@ SQLite 제약·트리거·가상 테이블, 재귀 탐색과 반복 실행하는
 3. [분석기](../crates/kodstar-core/src/application/analysis)가 Tree-sitter와 내장 Clang에서 얻은 정의와 사용 위치를 연결한다. 변경의 영향 범위가 불확실하면 재분석 범위를 넓힌다.
 4. [조회](../crates/kodstar-core/src/application/query)는 한 분석 세대에서 심볼과 관계를 읽고 `QuerySink`에 메타데이터, 결과 행, 요약을 보낸다.
 
-Rust 단일 언어 프로젝트에서는 [변경 전후 검사](../crates/kodstar-core/src/infrastructure/index/invalidation/static_modules.rs)를 통과한 함수 파일과 그 파일을 참조했거나 찾지 못했던 코드만 다시 연결한다. 타입 소유권이나 가져오기 경로가 바뀔 수 있으면 전체 관계를 다시 계산한다. 지역 이름과 상위 스코프는 현재 파일 안에서만 재사용한다.
+Rust 단일 언어 프로젝트에서 함수 선언이 바뀌면 [변경 범위](../crates/kodstar-core/src/infrastructure/index/invalidation/static_modules.rs)를 확인해 해당 함수와 관련된 참조를 다시 해석한다. 이전에 대상을 찾지 못한 참조도 포함한다. 타입 소유권이나 가져오기 경로가 바뀔 수 있으면 전체 관계를 다시 계산한다.
 
-Rust 전체 해석에서는 소유자와 상속 관계가 정해지면 모듈과 한정 이름을 [읽기 전용 후보 인덱스](../crates/kodstar-core/src/application/analysis/resolve/rust/index.rs)에서 찾는다. 별칭이 있거나 예산이 부족하면 SQLite를 사용한다. 후보는 결과 저장 전에 해제한다.
-
-분석기는 행 ID가 즉시 필요하지 않은 바인딩과 사용 위치를 묶어 저장한다. Rust 최초 구축에서는 [조회 기록 버퍼](../crates/kodstar-core/src/infrastructure/index/dependencies/initial.rs)에 성공과 실패를 함께 모은다. 한도를 넘으면 입력 순서대로 SQLite에 옮긴다. 두 경로는 같은 트랜잭션과 저장 형식을 사용한다.
-
-구문 저장과 관계 해석은 [고정 SQL](../crates/kodstar-core/src/infrastructure/index/fixed.rs)의 바인딩 해제와 메모리 측정 규칙을 공유하고, 단계별로 예산을 관리한다. [동적 SQL 캐시](../crates/kodstar-core/src/infrastructure/index/cached.rs)는 사용 중인 커서를 제외하고 오래된 문장부터 비운다.
+Rust 전체 해석에서는 메모리 한도 안에서 후보와 조회 기록을 보관한다. 한도를 넘으면 SQLite를 사용하며 같은 트랜잭션과 저장 형식을 유지한다.
 
 ## 동시 실행과 복구
 
