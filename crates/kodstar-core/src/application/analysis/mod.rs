@@ -32,7 +32,6 @@ use crate::domain::diagnostics::{Error, Result};
 use crate::domain::results::{InitReport, Progress};
 use crate::infrastructure::cache::{ProjectCache, now_seconds};
 use crate::infrastructure::index;
-use rusqlite::params;
 use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
@@ -77,24 +76,20 @@ pub(crate) fn run(
         .history
         .as_ref()
         .map(|state| state.checkpoint.as_str());
-    let (previous_repository, generation, previous_hash, previous_version, indexed_at, previous_registry, current):
-        (Option<String>,i64,String,u32,u64,u32,bool) = connection.query_row(
-        "SELECT repository,generation,config_hash,extraction_version,indexed_at,relation_registry_version,
-         checkpoint IS ?1 AND last_update='complete' AND last_error IS NULL
-         FROM metadata WHERE singleton=1",
-        [checkpoint],
-        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?)))?;
+    let previous = index::metadata::previous(connection, checkpoint)?;
+    let generation = previous.generation;
+    let indexed_at = previous.indexed_at()?;
     let fingerprint = fingerprint(&selected.settings)?;
     let full = options.full
-        || previous_repository.as_deref()
+        || previous.repository.as_deref()
             != selected.history.as_ref().map(|s| s.repository.as_str())
-        || previous_hash != fingerprint
-        || previous_version != index::EXTRACTION_VERSION
-        || previous_registry != crate::domain::relations::RELATION_REGISTRY_VERSION;
+        || previous.config != fingerprint
+        || !previous.compatible()?;
     let next_generation = generation
         .checked_add(1)
         .ok_or_else(|| Error::operation("index generation overflow"))?;
-    let reusable = !full && !options.verify && generation > 0 && checkpoint.is_some() && current;
+    let reusable =
+        !full && !options.verify && generation > 0 && checkpoint.is_some() && previous.current;
     let (changed, parsed, reused, deleted, at) = if reusable {
         cancel.check()?;
         (false, 0, None, 0, indexed_at)
@@ -162,11 +157,7 @@ pub(crate) fn run(
                 .history
                 .as_ref()
                 .map(|state| state.checkpoint.as_str());
-            let previous_checkpoint: Option<String> = transaction.query_row(
-                "SELECT checkpoint FROM metadata WHERE singleton=1",
-                [],
-                |r| r.get(0),
-            )?;
+            let previous_checkpoint = index::metadata::checkpoint(&transaction)?;
             changed |= full || previous_checkpoint.as_deref() != checkpoint;
             index::limit_reads(&transaction, selected.settings.memory_budget)?;
             let (configuration_changed, configuration_parsed) =
@@ -196,24 +187,18 @@ pub(crate) fn run(
                 progress(&Progress::phase("publish"))?;
                 index::refresh_coverage(&transaction, next_generation, update)?;
                 let at = now_seconds()?;
-                transaction.execute("UPDATE metadata SET generation=?1,config_hash=?2,indexed_at=?3,last_update='complete',last_error=NULL,engine_version=?4,extraction_version=?5,relation_registry_version=?6 WHERE singleton=1",params![next_generation,fingerprint,at,crate::VERSION,index::EXTRACTION_VERSION,crate::domain::relations::RELATION_REGISTRY_VERSION])?;
+                index::metadata::complete(&transaction, next_generation, &fingerprint, at)?;
                 at
             } else {
                 index::statistics::inputs::finish(&transaction)?;
-                transaction.execute(
-                    "UPDATE metadata SET last_update='complete',last_error=NULL
-                 WHERE singleton=1 AND (last_update<>'complete' OR last_error IS NOT NULL)",
-                    [],
-                )?;
+                index::metadata::clear_error(&transaction)?;
                 indexed_at
             };
             cancel.check()?;
-            transaction.execute(
-                "UPDATE metadata SET checkpoint=?1,repository=?2 WHERE singleton=1",
-                params![
-                    checkpoint,
-                    selected.history.as_ref().map(|s| s.repository.as_str())
-                ],
+            index::metadata::bind_source(
+                &transaction,
+                checkpoint,
+                selected.history.as_ref().map(|s| s.repository.as_str()),
             )?;
             Ok((changed, parsed, reused, deleted, at))
         })();
@@ -227,17 +212,7 @@ pub(crate) fn run(
                         rollback,
                     )
                 })?;
-                connection.execute(
-                    "UPDATE metadata SET last_update=?1,last_error=?2 WHERE singleton=1",
-                    params![
-                        if error.kind == crate::domain::diagnostics::ErrorKind::Cancelled {
-                            "cancelled"
-                        } else {
-                            "failed"
-                        },
-                        error.to_string()
-                    ],
-                )?;
+                index::metadata::failed(connection, &error)?;
                 return Err(error);
             }
         };

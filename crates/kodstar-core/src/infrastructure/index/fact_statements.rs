@@ -1,117 +1,143 @@
-// Purpose: fact 저장에 필요한 고정 SQL과 native 본문 근거의 메모리·binding 수명 소유.
+// Purpose: fact 저장에 필요한 고정 SQL과 개별·일괄 INSERT의 행 구성.
 // Pattern: Prepared Statements.
 // Usage: FactWriter가 transaction 동안 하나를 소유하고 파일들에서 재사용.
-// Related: crates/kodstar-core/src/infrastructure/index/facts.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/fixed.rs.
 
-use crate::domain::diagnostics::{Error, ErrorKind, Result};
-use rusqlite::{Connection, Params, Statement, StatementStatus};
+use super::fixed::{Budget, Plan};
+use crate::domain::diagnostics::{Error, Result};
+use rusqlite::{Connection, ToSql};
+use std::rc::Rc;
 
-#[derive(Clone, Copy)]
-pub(super) enum Write {
-    Scope,
-    Definition,
-    Binding,
-    Usage,
-    Ordinal,
-    LocalSymbol,
-    DeclaredModule,
-    Module,
-    UpdateScope,
-    UpdateDefinition,
-    UpdateCallableSpan,
-    NativeCallModule,
-    MoveBinding,
-    MoveUsage,
-}
-
-const STATEMENT_COUNT: usize = 14;
+const BATCH_ROWS: usize = 16;
+const BIND: &str = "INSERT INTO bindings_rows(file_id,scope_id,name,name_key,target_local,module_name,imported_name,type_name,kind,start_byte,end_byte,namespace)";
+const USAGE: &str = "INSERT INTO facts_rows(file_id,source_id,scope_id,expression,relation,condition,type_only,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)";
 
 pub(super) struct Statements<'conn> {
-    statements: [Statement<'conn>; STATEMENT_COUNT],
-    bytes: usize,
-    limit: usize,
+    budget: Rc<Budget<'conn>>,
+    pub(super) scope: Plan<'conn>,
+    pub(super) definition: Plan<'conn>,
+    pub(super) binding: Insert<'conn>,
+    pub(super) usage: Insert<'conn>,
+    pub(super) ordinal: Plan<'conn>,
+    pub(super) local_symbol: Plan<'conn>,
+    pub(super) declared_module: Plan<'conn>,
+    pub(super) module: Plan<'conn>,
+    pub(super) update_scope: Plan<'conn>,
+    pub(super) update_definition: Plan<'conn>,
+    pub(super) update_callable_span: Plan<'conn>,
+    pub(super) native_call_module: Plan<'conn>,
+    pub(super) move_binding: Plan<'conn>,
+    pub(super) move_usage: Plan<'conn>,
 }
+
 impl<'conn> Statements<'conn> {
     pub(super) fn new(connection: &'conn Connection) -> Result<Self> {
-        let mut statements = Vec::with_capacity(STATEMENT_COUNT);
-        for sql in [
-            "INSERT INTO scopes(file_id,local_id,parent,start_byte,end_byte)
-            VALUES(?1,?2,?3,?4,?5)",
-            "INSERT INTO symbols_rows(file_id,local_id,scope_id,syntax_key,name,name_key,syntax_qualified_name,syntax_kind,signature,condition,owner_id,exported,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
-            "INSERT INTO bindings_rows(file_id,scope_id,name,name_key,target_local,module_name,imported_name,type_name,kind,start_byte,end_byte,namespace)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            "INSERT INTO facts_rows(file_id,source_id,scope_id,expression,relation,condition,type_only,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
-            "SELECT COUNT(*) FROM symbols_rows
-            WHERE file_id=?1 AND qualified_id=?2 AND kind_value=?3 AND signature=?4 AND condition IS ?5",
-            "SELECT id FROM symbols_rows
-            WHERE file_id=?1 AND local_id=?2",
-            "UPDATE files_rows SET declared_module=?1
-            WHERE id=?2",
-            "UPDATE files_rows SET module=?1,declared_module=?1
-            WHERE id=?2",
-            "UPDATE scopes SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND local_id=?4",
-            "UPDATE symbols_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND local_id=?8",
-            "UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND target_local=?4
-             AND kind=(SELECT id FROM atoms WHERE value=?5)",
-            "SELECT COALESCE((SELECT module_name FROM bindings_rows WHERE file_id=?1 AND scope_id=?2 AND name_key=(SELECT id FROM atoms WHERE value='@clang_call') AND start_byte=?3 AND end_byte=?4 LIMIT 1),0)",
-            "UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND id<=?4 AND start_byte=?5 AND end_byte=?6",
-            "UPDATE facts_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND id<=?8 AND start_byte=?9 AND end_byte=?10",
-        ] {
-            statements.push(connection.prepare(sql)?);
-        }
-        let bytes = statements
-            .iter()
-            .map(|s| s.get_status(StatementStatus::MemUsed) as usize)
-            .sum();
-        let limit = connection.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize;
-        if bytes > limit {
-            return Err(limit_error());
-        }
+        let budget = Budget::new(
+            connection,
+            "prepared fact statements exceed the working-memory read budget",
+        )?;
         Ok(Self {
-            statements: statements
-                .try_into()
-                .map_err(|_| Error::operation("invalid fact statement count"))?,
-            bytes,
-            limit,
+            scope: budget.prepare("INSERT INTO scopes(file_id,local_id,parent,start_byte,end_byte)
+            VALUES(?1,?2,?3,?4,?5)")?,
+            definition: budget.prepare("INSERT INTO symbols_rows(file_id,local_id,scope_id,syntax_key,name,name_key,syntax_qualified_name,syntax_kind,signature,condition,owner_id,exported,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)")?,
+            binding: Insert::new(&budget, BIND, 12)?,
+            usage: Insert::new(&budget, USAGE, 14)?,
+            ordinal: budget.prepare("SELECT COUNT(*) FROM symbols_rows
+            WHERE file_id=?1 AND qualified_id=?2 AND kind_value=?3 AND signature=?4 AND condition IS ?5")?,
+            local_symbol: budget.prepare("SELECT id FROM symbols_rows
+            WHERE file_id=?1 AND local_id=?2")?,
+            declared_module: budget.prepare("UPDATE files_rows SET declared_module=?1
+            WHERE id=?2")?,
+            module: budget.prepare("UPDATE files_rows SET module=?1,declared_module=?1
+            WHERE id=?2")?,
+            update_scope: budget.prepare("UPDATE scopes SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND local_id=?4")?,
+            update_definition: budget.prepare("UPDATE symbols_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND local_id=?8")?,
+            update_callable_span: budget.prepare("UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND target_local=?4
+             AND kind=(SELECT id FROM atoms WHERE value=?5)")?,
+            native_call_module: budget.prepare("SELECT COALESCE((SELECT module_name FROM bindings_rows WHERE file_id=?1 AND scope_id=?2 AND name_key=(SELECT id FROM atoms WHERE value='@clang_call') AND start_byte=?3 AND end_byte=?4 LIMIT 1),0)")?,
+            move_binding: budget.prepare("UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND id<=?4 AND start_byte=?5 AND end_byte=?6")?,
+            move_usage: budget.prepare("UPDATE facts_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND id<=?8 AND start_byte=?9 AND end_byte=?10")?,
+            budget,
         })
     }
-    pub(super) fn memory_bytes(&self) -> usize {
-        self.bytes
+
+    pub(super) fn remaining(&self) -> usize {
+        self.budget.remaining()
     }
 
-    pub(super) fn execute<P: Params>(&mut self, kind: Write, parameters: P) -> Result<()> {
-        let index = kind as usize;
-        let statement = &mut self.statements[index];
-        let before = statement.get_status(StatementStatus::MemUsed) as usize;
-        let result = statement.execute(parameters).map(|_| ());
-        self.finish(index, before, result)
-    }
-    pub(super) fn integer<P: Params>(&mut self, kind: Write, parameters: P) -> Result<i64> {
-        let index = kind as usize;
-        let statement = &mut self.statements[index];
-        let before = statement.get_status(StatementStatus::MemUsed) as usize;
-        let result = statement.query_row(parameters, |r| r.get(0));
-        self.finish(index, before, result)
-    }
-    fn finish<T>(&mut self, index: usize, before: usize, result: rusqlite::Result<T>) -> Result<T> {
-        let statement = &mut self.statements[index];
-        statement.clear_bindings();
-        self.bytes = self
-            .bytes
-            .saturating_sub(before)
-            .saturating_add(statement.get_status(StatementStatus::MemUsed) as usize);
-        let value = result?;
-        if self.bytes > self.limit {
-            return Err(limit_error());
+    pub(super) fn start_batches(&mut self, rows: usize) -> Result<()> {
+        if rows < BATCH_ROWS || self.binding.batch.is_some() || self.remaining() < 1 << 20 {
+            return Ok(());
         }
-        Ok(value)
+        let binding = self.binding.prepare_batch(&self.budget)?;
+        let usage = self.usage.prepare_batch(&self.budget)?;
+        if self.remaining() >= self.budget.limit.div_ceil(2) {
+            self.binding.batch = Some(binding);
+            self.usage.batch = Some(usage);
+        }
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self) -> Result<()> {
+        self.binding.flush()?;
+        self.usage.flush()
     }
 }
-fn limit_error() -> Error {
-    Error::new(
-        ErrorKind::Limit,
-        "prepared fact statements exceed the working-memory read budget",
-    )
+
+// A single insert and its grouped variant must agree on column order and width.
+pub(super) struct Insert<'conn> {
+    sql: &'static str,
+    width: usize,
+    single: Plan<'conn>,
+    batch: Option<Plan<'conn>>,
+    rows: usize,
+}
+
+impl<'conn> Insert<'conn> {
+    fn new(budget: &Rc<Budget<'conn>>, sql: &'static str, width: usize) -> Result<Self> {
+        let single = budget.prepare(&format!("{sql} VALUES ({})", vec!["?"; width].join(",")))?;
+        Ok(Self {
+            sql,
+            width,
+            single,
+            batch: None,
+            rows: 0,
+        })
+    }
+
+    fn prepare_batch(&self, budget: &Rc<Budget<'conn>>) -> Result<Plan<'conn>> {
+        let tuple = format!("({})", vec!["?"; self.width].join(","));
+        let values = vec![tuple; BATCH_ROWS].join(",");
+        // Clearing bindings after execution leaves NULL file IDs in unused slots.
+        budget.prepare(&format!(
+            "WITH batch AS (VALUES {values}) {} SELECT * FROM batch WHERE column1 IS NOT NULL",
+            self.sql
+        ))
+    }
+
+    pub(super) fn push(&mut self, row: &[&dyn ToSql], grouped: bool) -> Result<()> {
+        if row.len() != self.width {
+            return Err(Error::operation("invalid number of fact columns"));
+        }
+        if grouped && let Some(batch) = &mut self.batch {
+            batch.bind_row(self.rows * self.width, row)?;
+            self.rows += 1;
+            if self.rows == BATCH_ROWS {
+                self.flush()?;
+            }
+            return Ok(());
+        }
+        self.single.execute(row)
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        if self.rows > 0
+            && let Some(batch) = &self.batch
+        {
+            self.rows = 0;
+            batch.run(|s| s.raw_execute())?;
+        }
+        Ok(())
+    }
 }

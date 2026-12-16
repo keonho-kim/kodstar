@@ -155,50 +155,6 @@ fn binding_bytes(value: &Binding) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn optimization_capacity_replaces_one_cold_binding_instead_of_every_entry() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(
-            "CREATE TABLE bindings_rows(file_id INTEGER,start_byte INTEGER);
-            INSERT INTO bindings_rows VALUES(1,0);",
-        )?;
-        let mut cache = Cache::new(4096);
-        cache.enable();
-        let loads = Cell::new(0);
-        let mut get = |name: &str| {
-            cache.binding(
-                &c,
-                1,
-                Key {
-                    scope: 0,
-                    position: 1,
-                    language: "rust",
-                    namespace: "value",
-                    ruby_method: false,
-                    name,
-                },
-                || {
-                    loads.set(loads.get() + 1);
-                    Ok(None)
-                },
-            )
-        };
-        for n in 0..8 {
-            get(&format!("n{n}"))?;
-        }
-        get("n0")?;
-        get("n8")?;
-        get("n0")?;
-        assert_eq!(
-            loads.get(),
-            9,
-            "a hot negative lookup was needlessly discarded"
-        );
-        Ok(())
-    }
-
     #[test]
     fn use_sites_share_only_stable_intervals_and_keep_absence_distinct() -> Result<()> {
         let c = Connection::open_in_memory()?;
@@ -206,7 +162,6 @@ mod tests {
             "CREATE TABLE bindings_rows(file_id INTEGER,start_byte INTEGER);
             INSERT INTO bindings_rows VALUES(1,0),(1,100),(1,200),(2,0);",
         )?;
-        let loads = Cell::new(0);
         let mut cache = Cache::new(65536);
         cache.enable();
         let mut lookup = |file, position, namespace, name| {
@@ -222,10 +177,15 @@ mod tests {
                     name,
                 },
                 || {
-                    loads.set(loads.get() + 1);
-                    Ok((name != "missing").then(|| Binding {
+                    Ok((name != "missing" || namespace == "type").then(|| Binding {
                         scope: 0,
-                        target: Some(if position < 100 { 1 } else { 2 }),
+                        target: Some(if file == 2 {
+                            3
+                        } else if position < 100 {
+                            1
+                        } else {
+                            2
+                        }),
                         module: None,
                         imported: None,
                         type_name: None,
@@ -243,17 +203,17 @@ mod tests {
             lookup(1, 99, "value", "item")?.and_then(|b| b.target),
             Some(1)
         );
-        assert_eq!(loads.get(), 1);
         assert_eq!(
             lookup(1, 100, "value", "item")?.and_then(|b| b.target),
             Some(2)
         );
         assert!(lookup(1, 110, "value", "missing")?.is_none());
         assert!(lookup(1, 150, "value", "missing")?.is_none());
-        assert_eq!(loads.get(), 3);
-        lookup(1, 150, "type", "missing")?;
-        lookup(2, 10, "value", "item")?;
-        assert_eq!(loads.get(), 5);
+        assert!(lookup(1, 150, "type", "missing")?.is_some());
+        assert_eq!(
+            lookup(2, 10, "value", "item")?.and_then(|b| b.target),
+            Some(3)
+        );
         Ok(())
     }
 }

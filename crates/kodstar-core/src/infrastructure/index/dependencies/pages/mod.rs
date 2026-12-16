@@ -1,7 +1,7 @@
 // Purpose: 희소 lookup 페이지의 물리 저장과 기존 논리 행의 경계.
 // Pattern: Paged Storage Adapter.
 // Usage: packed virtual table과 dependency publication이 같은 transaction에서 호출.
-// Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/codec.rs, crates/kodstar-core/src/infrastructure/index/dependencies/schema.sql.
+// Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/codec.rs, crates/kodstar-core/src/infrastructure/index/dependencies/mod.rs.
 
 mod codec;
 mod mutation;

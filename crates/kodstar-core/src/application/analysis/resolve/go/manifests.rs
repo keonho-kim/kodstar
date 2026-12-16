@@ -1,7 +1,7 @@
 // Purpose: 인덱스에 포함된 Go manifest와 최근접 workspace 구성원 선택.
 // Pattern: Simple Module.
 // Usage: Go 경로 해석이 현재 파일의 정적 module 문맥을 요청.
-// Related: crates/kodstar-core/src/application/analysis/resolve/go/mod.rs, crates/kodstar-core/src/application/analysis/resolve/path_caches.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/go/mod.rs, crates/kodstar-core/src/application/analysis/resolve/preparation.rs.
 
 use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;

@@ -35,7 +35,7 @@ fn text(bytes: &mut &[u8]) -> Result<String> {
     Ok(text)
 }
 
-pub(super) fn keys(mut bytes: &[u8], count: usize) -> Result<Vec<(u64, String)>> {
+fn keys(mut bytes: &[u8], count: usize) -> Result<Vec<(u64, String)>> {
     let mut previous = String::new();
     let mut rows = Vec::new();
     for _ in 0..count {

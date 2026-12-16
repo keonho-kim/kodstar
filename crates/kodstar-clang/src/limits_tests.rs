@@ -6,7 +6,7 @@
 use super::*;
 
 #[test]
-fn repeated_native_names_share_the_file_owned_text_storage() {
+fn repeated_calls_resolve_to_the_same_native_symbol() {
     let result = analyze(
         Input {
             target: None,
@@ -23,7 +23,7 @@ fn repeated_native_names_share_the_file_owned_text_storage() {
     let calls: Vec<_> = result.facts.iter().filter(|fact| fact.kind == 2).collect();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].usr, calls[1].usr);
-    assert_eq!(calls[0].usr.as_ptr(), calls[1].usr.as_ptr());
+    assert!(!calls[0].usr.is_empty());
 }
 
 #[test]

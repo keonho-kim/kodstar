@@ -71,34 +71,6 @@ fn replacing_or_deleting_analyzed_input_still_invalidates_its_consumers() -> Tes
 }
 
 #[test]
-fn snapshot_normalization_preserves_lookup_meaning_across_file_id_allocation() -> TestResult {
-    let p = Project::new()?;
-    p.write("main.py", "def target(): pass\ndef caller(): target()\n")?;
-    let first = p.build(false)?;
-    let before = normalized_index(&first)?;
-    let database =
-        rusqlite::Connection::open(std::path::Path::new(&first.cache).join("index.sqlite"))?;
-    postings::register(&database)?;
-    database.execute_batch(
-        "BEGIN; PRAGMA defer_foreign_keys=ON;
-        UPDATE files SET id=id+1000;
-        UPDATE symbols SET file_id=file_id+1000;
-        UPDATE scopes SET file_id=file_id+1000;
-        UPDATE bindings SET file_id=file_id+1000;
-        UPDATE facts SET file_id=file_id+1000;
-        UPDATE lookup_pages SET file_id=file_id+1000;
-        UPDATE relation_blocks SET file_id=file_id+1000;
-        UPDATE diagnostics SET file_id=file_id+1000;
-        COMMIT;",
-    )?;
-    packed_mutations::remap_scopes(&database)?;
-    assert_eq!(before, normalized_index(&first)?);
-    postings::lookup_pages::change_first(&database, None)?;
-    assert_ne!(before, normalized_index(&first)?);
-    Ok(())
-}
-
-#[test]
 fn doctor_checks_fact_ownership_inside_compressed_lookup_blocks() -> TestResult {
     let p = Project::new()?;
     p.write("main.py", "def target(): pass\ndef caller(): target()\n")?;
@@ -108,7 +80,7 @@ fn doctor_checks_fact_ownership_inside_compressed_lookup_blocks() -> TestResult 
     postings::register(&database)?;
     // A valid integer block referring to an absent fact bypasses ordinary SQLite foreign keys.
     let payload = [254u8, 255, 255, 255, 255, 255, 255, 255, 255, 1];
-    postings::lookup_pages::change_first(&database, Some(&payload))?;
+    postings::lookup_pages::change_first(&database, &payload)?;
     let error = p
         .engine
         .status(

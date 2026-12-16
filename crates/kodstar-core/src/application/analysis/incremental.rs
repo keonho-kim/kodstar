@@ -32,6 +32,7 @@ impl Resolution {
 #[derive(Default)]
 pub(super) struct ReusePolicy {
     go_only: Option<bool>,
+    rust_functions: bool,
     simple_modules: Option<(&'static str, bool)>,
 }
 
@@ -48,11 +49,15 @@ impl ReusePolicy {
                         group,
                         invalidation::static_modules::project(connection, language)?,
                     );
+                    if !value.1 && language == "rust" {
+                        self.rust_functions =
+                            invalidation::static_modules::rust_project(connection)?;
+                    }
                     self.simple_modules = Some(value);
                     value
                 }
             };
-            return Ok(selected == group && eligible);
+            return Ok(selected == group && (eligible || self.rust_functions));
         }
         let eligible = match self.go_only {
             Some(eligible) => eligible,
@@ -64,14 +69,31 @@ impl ReusePolicy {
         };
         Ok(eligible)
     }
-}
 
-pub(super) fn scoped_declarations(connection: &Connection, record: &FileRecord) -> Result<bool> {
-    if let Some(id) = invalidation::prior_file(connection, record)?
-        && !invalidation::safe_file(connection, id)?
-    {
-        return Ok(false);
+    pub fn completed_file(&self, connection: &Connection, id: i64) -> Result<bool> {
+        if self.rust_functions {
+            return invalidation::static_modules::rust_file(connection, id, false);
+        }
+        invalidation::safe_file(connection, id)
     }
-    invalidation::capture(connection, record)?;
-    Ok(true)
+
+    pub fn scoped_declarations(
+        &self,
+        connection: &Connection,
+        record: &FileRecord,
+    ) -> Result<bool> {
+        let prior = invalidation::prior_file(connection, record)?;
+        if self.rust_functions {
+            let Some(id) = prior else { return Ok(false) };
+            if !invalidation::static_modules::rust_file(connection, id, true)? {
+                return Ok(false);
+            }
+        } else if let Some(id) = prior
+            && !invalidation::safe_file(connection, id)?
+        {
+            return Ok(false);
+        }
+        invalidation::capture(connection, record)?;
+        Ok(true)
+    }
 }

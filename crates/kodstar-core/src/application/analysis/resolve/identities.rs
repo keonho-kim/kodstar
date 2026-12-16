@@ -6,13 +6,11 @@
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::index::cached::Sql as Connection;
-mod added;
+pub(super) mod added;
 mod csharp;
 mod elixir;
 mod erlang;
 mod swift;
-pub(super) use added::rebuild as rebuild_added;
-pub(super) use added::run as added;
 
 pub(super) fn run(c: &Connection, cancel: &Cancellation) -> Result<()> {
     c.execute_batch("DELETE FROM symbol_aliases; UPDATE symbols SET resolved_key=NULL,resolved_qualified_name=NULL,resolved_kind=NULL WHERE resolved_key IS NOT NULL OR resolved_qualified_name IS NOT NULL OR resolved_kind IS NOT NULL;")?;

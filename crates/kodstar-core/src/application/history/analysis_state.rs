@@ -22,10 +22,7 @@ pub(super) fn read(
             2 * 1024 * 1024,
         )?;
         index::require_history(&connection, &state.repository, None)?;
-        let (checkpoint, error): (Option<String>, Option<String>) =
-            connection.query_row("SELECT checkpoint,last_error FROM metadata", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+        let (checkpoint, error) = index::metadata::outcome(&connection)?;
         state.analysis_checkpoint = checkpoint;
         state.analysis_error = error;
         Ok::<_, crate::domain::diagnostics::Error>(())

@@ -32,7 +32,33 @@ impl Export {
     }
 }
 
+// Only the spelling filter is shared. The resolver still checks scope and re-exports.
+pub(in crate::application::analysis::resolve) fn prepare_exports(
+    c: &rusqlite::Connection,
+) -> Result<bool> {
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS resolution_exports(
+        file_id INTEGER,name_key INTEGER,PRIMARY KEY(file_id,name_key)) WITHOUT ROWID;
+        DELETE FROM resolution_exports;",
+    )?;
+    Ok(c.execute("INSERT OR IGNORE INTO resolution_exports
+        SELECT file_id,name_key FROM bindings_rows WHERE kind IN
+        (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports'))",[])? > 0)
+}
+
 impl Lookup<'_, '_> {
+    // A negative result rules out both named and star re-exports. Positive
+    // matches still need the existing lexical ownership and precedence checks.
+    pub(super) fn rust_export_possible(&self, depth: usize, head: &str, key: &str) -> Result<bool> {
+        Ok(self.connection.cached_row(
+            "SELECT EXISTS(SELECT 1 FROM resolution_modules m
+             CROSS JOIN resolution_exports b ON b.file_id=m.id
+             WHERE m.depth=?1 AND b.name_key IN (SELECT id FROM atoms WHERE value IN (?2,?3,'*')))",
+            params![depth, head, key],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(in crate::application::analysis::resolve) fn single_export(
         &self,
         head: &str,

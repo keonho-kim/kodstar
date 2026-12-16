@@ -5,7 +5,7 @@
 
 use crate::application::workspace::SelectedProject;
 use crate::domain::{
-    diagnostics::{Error, Result},
+    diagnostics::Result,
     query::Refresh,
     results::{MaintenanceReport, QueryMetadata},
 };
@@ -18,17 +18,7 @@ pub(crate) fn read(
     refresh: Refresh,
     maintenance: Option<MaintenanceReport>,
 ) -> Result<QueryMetadata> {
-    let (generation, indexed_at, relation_registry_version): (i64, u64, u32) = connection
-        .query_row(
-            "SELECT generation,indexed_at,relation_registry_version FROM metadata",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-    if generation == 0 {
-        return Err(Error::not_found(
-            "no completed index found; run kodstar init first",
-        ));
-    }
+    let (generation, indexed_at, relation_registry_version) = index::require_committed(connection)?;
     let coverage = index::coverage(connection)?;
     Ok(QueryMetadata {
         history: selected.history.clone(),

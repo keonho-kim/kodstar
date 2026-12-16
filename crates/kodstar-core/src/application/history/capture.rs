@@ -9,11 +9,10 @@ use crate::domain::{
     diagnostics::{Error, Result},
     history::HistoryState,
 };
-use crate::infrastructure::history::{Repository, checkpoints, paths::file_mode};
-use crate::infrastructure::{
-    cache::{now_seconds, paths::path_bytes},
-    scan,
+use crate::infrastructure::history::{
+    Repository, catalog as history, checkpoints, paths::file_mode,
 };
+use crate::infrastructure::{cache::paths::path_bytes, scan};
 use rusqlite::params;
 use std::fs::{self, File};
 use std::path::Path;
@@ -36,8 +35,7 @@ pub(crate) fn run(
     // this scan has initialized its own set of observations.
     let mut updates = None;
     let mut catalog = catalog::Catalog::new(&transaction)?;
-    let previous_count =
-        transaction.query_row("SELECT count(*) FROM working", [], |row| row.get(0))?;
+    let previous_count = history::tracked(&transaction)?;
     let mut seen = seen::Seen::new(settings.memory_budget / 64);
     let mut tracked = 0u64;
     scan::walk(
@@ -155,21 +153,14 @@ pub(crate) fn run(
     let count = updated + deleted;
     let created = count > 0 || parent.is_none();
     if created {
-        transaction.execute(
-            "INSERT INTO checkpoints(parent,created_at,changed_files,tracked_files) VALUES(?1,?2,?3,?4)",
-            params![parent, now_seconds()?, count, tracked],
-        )?;
-        let id = transaction.last_insert_rowid();
+        let id = history::save(&transaction, parent, count, tracked)?;
         if observed {
             transaction.execute("INSERT INTO entries SELECT ?1,o.path,o.blob,o.mode,o.kind FROM observed o LEFT JOIN working w ON w.path=o.path WHERE w.path IS NULL OR o.blob<>w.blob OR o.mode<>w.mode OR o.kind<>w.kind", [id])?;
         }
         if deleted != 0 {
             transaction.execute("INSERT INTO entries SELECT ?1,w.path,NULL,w.mode,w.kind FROM deleted_paths d CROSS JOIN working w ON w.path=d.path", [id])?;
         }
-        transaction.execute(
-            "UPDATE branches SET checkpoint=?1 WHERE name=(SELECT current_branch FROM repository)",
-            [id],
-        )?;
+        history::advance(&transaction, id)?;
     }
     if deleted != 0 {
         transaction.execute_batch(

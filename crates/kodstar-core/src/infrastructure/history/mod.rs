@@ -1,8 +1,9 @@
 // Purpose: 영구 이력 DB·저장 버전·잠금의 소유권.
 // Pattern: Resource Adapter.
 // Usage: application/history와 공통 실행 문맥이 저장소를 연다.
-// Related: crates/kodstar-core/src/infrastructure/history/schema.sql, crates/kodstar-core/src/infrastructure/cache/locks.rs.
+// Related: crates/kodstar-core/src/infrastructure/history/schema.rs, crates/kodstar-core/src/infrastructure/cache/locks.rs.
 
+pub(crate) mod catalog;
 pub(crate) mod changes;
 pub(crate) mod checkout;
 pub(crate) mod checkpoints;
@@ -10,6 +11,7 @@ pub(crate) mod content;
 pub(crate) mod inputs;
 mod maintenance;
 mod reader;
+mod schema;
 use reader::stamp;
 use std::os::unix::fs::DirBuilderExt;
 pub(crate) mod paths;
@@ -171,8 +173,8 @@ impl Repository {
             // Finish the bounded schema transaction even if cancellation arrives mid-DDL.
             let _initializing = crate::infrastructure::index::BusyScope::cleanup();
             connection.execute_batch("BEGIN IMMEDIATE")?;
-            connection.execute_batch(include_str!("schema.sql"))?;
-            connection.execute_batch(include_str!("metadata.sql"))?;
+            connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
+            connection.execute_batch(crate::infrastructure::history::schema::ENTRIES)?;
             connection.execute_batch(content::chunks::SCHEMA)?;
             let identity = blake3::hash(
                 format!(
@@ -185,7 +187,7 @@ impl Repository {
             )
             .to_hex()
             .to_string();
-            connection.execute("UPDATE repository SET identity=?1", [&identity])?;
+            catalog::initialize(&connection, &identity)?;
             connection.pragma_update(None, "user_version", VERSION)?;
             connection.pragma_update(None, "application_id", APPLICATION)?;
             connection.execute_batch("COMMIT")?;
@@ -248,20 +250,18 @@ impl Repository {
 
     pub(crate) fn query_snapshot(&mut self) -> Result<rusqlite::Transaction<'_>> {
         let transaction = self.connection.transaction()?;
-        transaction.query_row("SELECT singleton FROM repository", [], |row| {
-            row.get::<_, i64>(0)
-        })?;
+        catalog::pin(&transaction)?;
         self.lock = None;
         Ok(transaction)
     }
 
     pub fn state(&self) -> Result<HistoryState> {
-        let (repository, branch, id): (String, String, Option<i64>) = self.connection.query_row(
-            "SELECT r.identity,r.current_branch,b.checkpoint FROM repository r JOIN branches b ON b.name=r.current_branch", [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let tracked_files = self
-            .connection
-            .query_row("SELECT count(*) FROM working", [], |r| r.get(0))?;
+        let catalog::Head {
+            identity: repository,
+            branch,
+            checkpoint: id,
+        } = catalog::head(&self.connection)?;
+        let tracked_files = catalog::tracked(&self.connection)?;
         Ok(HistoryState {
             comparison: None,
             repository,
@@ -276,9 +276,7 @@ impl Repository {
     }
 
     pub fn identity(&self) -> Result<String> {
-        Ok(self
-            .connection
-            .query_row("SELECT identity FROM repository", [], |r| r.get(0))?)
+        catalog::identity(&self.connection)
     }
 }
 

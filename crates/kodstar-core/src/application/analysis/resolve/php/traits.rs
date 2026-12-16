@@ -1,7 +1,7 @@
 // Purpose: 정적 trait 별칭·제외 규칙을 실제 정의와 대응해 세대별 cache 구성.
 // Pattern: Simple Module.
 // Usage: PHP 멤버 해석의 첫 조회가 제한된 인덱스 사실을 순회.
-// Related: crates/kodstar-core/src/application/analysis/resolve/php/members.rs, crates/kodstar-core/src/application/analysis/resolve/php/traits.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/php/members.rs.
 
 use crate::application::analysis::resolve::Lookup;
 use crate::domain::diagnostics::Result;

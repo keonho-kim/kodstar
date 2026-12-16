@@ -1,7 +1,7 @@
 // Purpose: 관계 역조회의 압축 페이지와 블록 측 검색 key 관리.
 // Pattern: Paged Routing.
 // Usage: writer·SQLite trigger·packed cursor·doctor가 같은 transaction을 사용.
-// Related: crates/kodstar-core/src/infrastructure/index/relations/routing/schema.sql, crates/kodstar-core/src/infrastructure/index/relations/writer.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/relations/mod.rs, crates/kodstar-core/src/infrastructure/index/relations/writer.rs.
 
 mod codec;
 mod cursor;

@@ -1,17 +1,16 @@
 // Purpose: Ruby instance/singleton 조회와 정적 생성자·lookup barrier 적용.
 // Pattern: Simple Module.
 // Usage: lexical·멤버 해석과 fact 공개 전 검증이 호출.
-// Related: crates/kodstar-core/src/application/analysis/resolve/ruby/members.sql, crates/kodstar-core/src/infrastructure/parse/ruby/mod.rs.
+// Related: crates/kodstar-core/src/infrastructure/parse/ruby/mod.rs.
 
 use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use rusqlite::params;
 
-mod side;
-pub(super) use side::Side;
-mod barriers;
-pub(super) use barriers::Barriers;
+pub(super) mod barriers;
+pub(super) mod side;
+use side::Side;
 
 impl Lookup<'_, '_> {
     pub(in crate::application::analysis::resolve) fn ruby_members(
@@ -23,7 +22,7 @@ impl Lookup<'_, '_> {
         self.connection
             .cached_execute("DELETE FROM resolution_members", [])?;
         self.connection
-            .cached_execute(include_str!("members.sql"), params![name, side.as_str()])?;
+            .cached_execute(MEMBERS, params![name, side.as_str()])?;
         self.connection.execute_batch("DELETE FROM resolution_candidates; INSERT INTO resolution_candidates SELECT id FROM resolution_members;")?;
         if barred || side == Side::Ambiguous {
             self.candidate_only = true;
@@ -110,3 +109,24 @@ impl Lookup<'_, '_> {
         Ok(())
     }
 }
+
+const MEMBERS: &str = r#"INSERT OR IGNORE INTO resolution_members
+WITH RECURSIVE matching(id,owner,side) AS (
+  SELECT s.id,s.owner_id,COALESCE(b.module_name,'any') FROM symbols s
+  LEFT JOIN bindings b ON b.file_id=s.file_id AND b.target_local=s.local_id
+    AND b.kind_id=(SELECT id FROM atoms WHERE value='ruby_dispatch')
+  WHERE s.language_id=(SELECT id FROM atoms WHERE value='ruby')
+    AND s.name_key_id=(SELECT id FROM atoms WHERE value=?1)
+), owners(id,side) AS (
+  SELECT id,?2 FROM resolution_candidates
+  UNION
+  SELECT r.target_id,CASE WHEN f.relation='mixes_in' THEN 'instance' ELSE o.side END
+  FROM owners o JOIN relationships r ON r.source_id=o.id JOIN facts f ON f.id=r.fact_id
+  WHERE r.resolution='resolved' AND f.relation IN ('inherits','mixes_in')
+    AND (f.relation='inherits'
+      OR o.side IN ('singleton','ambiguous') AND f.expression LIKE '@ruby-mixin:extend#%'
+      OR o.side IN ('instance','ambiguous') AND (f.expression LIKE '@ruby-mixin:include#%' OR f.expression LIKE '@ruby-mixin:prepend#%'))
+    AND (f.expression LIKE '@ruby-mixin:prepend#%' OR NOT EXISTS(SELECT 1 FROM matching m WHERE m.owner=o.id AND (o.side='ambiguous' OR m.side IN (o.side,'any','ambiguous'))))
+)
+SELECT m.id FROM owners o JOIN matching m ON m.owner=o.id
+WHERE o.side='ambiguous' OR m.side IN (o.side,'any','ambiguous');"#;

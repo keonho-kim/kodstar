@@ -16,7 +16,6 @@ mod native_tokens;
 mod native_types;
 pub(super) mod native_validation;
 pub(super) mod typescript;
-pub(super) use native_headers::has_macro_functions;
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;

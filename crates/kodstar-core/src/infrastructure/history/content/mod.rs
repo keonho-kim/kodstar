@@ -5,7 +5,7 @@
 
 pub(crate) mod blobs;
 pub(crate) mod chunk_ranges;
-pub(super) mod chunk_read;
+pub(in crate::infrastructure) mod chunk_read;
 mod chunking;
 pub(super) mod chunks;
 pub(super) mod encoding;

@@ -4,11 +4,54 @@
 // Related: crates/kodstar-core/src/infrastructure/index/write.rs, crates/kodstar-core/src/application/analysis/pipeline/writer.rs.
 
 use super::FileRecord;
+use super::schema::diagnostics as table;
 use crate::domain::{
     diagnostics::{InputIssue, Result},
     native::Report,
 };
-use rusqlite::{Connection, params};
+use crate::infrastructure::orm;
+use diesel::prelude::*;
+use rusqlite::Connection;
+
+#[derive(Insertable)]
+#[diesel(table_name=table,treat_none_as_default_value=false)]
+struct Diagnostic<'a> {
+    file_id: i64,
+    code: &'a str,
+    message: &'a str,
+    line: Option<i64>,
+}
+
+pub(crate) fn report(
+    c: &Connection,
+    file_id: i64,
+    code: &str,
+    message: &str,
+    line: Option<usize>,
+) -> Result<()> {
+    let line = line
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| crate::domain::diagnostics::Error::operation("diagnostic line overflow"))?;
+    orm::execute(
+        c,
+        diesel::insert_into(table::table).values(Diagnostic {
+            file_id,
+            code,
+            message,
+            line,
+        }),
+    )?;
+    Ok(())
+}
+
+pub(super) fn clear(c: &Connection, file: i64, codes: &[&str]) -> Result<()> {
+    let rows = table::table
+        .filter(table::file_id.eq(file))
+        .filter(table::code.eq_any(codes));
+    orm::execute(c, diesel::delete(rows))?;
+    Ok(())
+}
 
 pub(crate) fn replace(
     connection: &super::cached::Sql<'_>,
@@ -27,11 +70,7 @@ pub(crate) fn replace(
     let id = record.persist(connection)?;
     super::clear_file(connection, id)?;
     super::native::replace(connection, id, native)?;
-    connection.execute(
-        "INSERT INTO diagnostics(file_id,code,message,line) VALUES(?1,?2,?3,?4)",
-        params![id, issue.code, message, issue.line],
-    )?;
-    Ok(())
+    report(connection, id, issue.code, message, issue.line)
 }
 
 pub(crate) fn unavailable(connection: &Connection, file: i64) -> Result<bool> {
@@ -52,24 +91,34 @@ pub(crate) fn partial(
     file: i64,
     span: Option<crate::domain::source::SourceSpan>,
 ) -> Result<()> {
-    connection.execute(
-        "DELETE FROM diagnostics WHERE file_id=?1 AND code='source_syntax_partial'",
-        [file],
-    )?;
+    let code = "source_syntax_partial";
+    clear(connection, file, &[code])?;
     if let Some(span) = span {
-        connection.execute("INSERT INTO diagnostics(file_id,code,message,line) VALUES(?1,'source_syntax_partial',?2,?3)", params![file, format!("Tree-sitter recovered source at {}:{}; uncertain scopes and providers retain candidate relationships", span.line, span.column), span.line])?;
+        report(
+            connection,
+            file,
+            code,
+            &format!(
+                "Tree-sitter recovered source at {}:{}; uncertain scopes and providers retain candidate relationships",
+                span.line, span.column
+            ),
+            Some(span.line),
+        )?;
     }
     Ok(())
 }
 
 pub(crate) fn fragments(connection: &Connection, file: i64, lines: &[usize]) -> Result<()> {
-    connection.execute(
-        "DELETE FROM diagnostics WHERE file_id=?1 AND code='source_fragment_context'",
-        [file],
-    )?;
-    for line in lines {
-        connection.execute("INSERT INTO diagnostics(file_id,code,message,line) VALUES(?1,'source_fragment_context',?2,?3)",
-            params![file, "Macro-provided syntax is a token fragment; complete expression semantics are unavailable", line])?;
+    let code = "source_fragment_context";
+    clear(connection, file, &[code])?;
+    for &line in lines {
+        report(
+            connection,
+            file,
+            code,
+            "Macro-provided syntax is a token fragment; complete expression semantics are unavailable",
+            Some(line),
+        )?;
     }
     Ok(())
 }

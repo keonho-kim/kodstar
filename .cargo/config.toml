@@ -1,7 +1,8 @@
-# Purpose: Avoid unused process-wide allocation statistics in bundled SQLite.
+# Purpose: Bound SQLite statement journals and avoid unused global allocation statistics.
 # Pattern: Build Configuration.
 # Usage: Cargo workspace builds pass the default to libsqlite3-sys unless overridden.
 # Related: Cargo.toml, docs/development.md, crates/kodstar-core/src/infrastructure/index/cached.rs.
 
 [env]
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+# Keep a spill chunk below the bundled Unix VFS single-write limit (0x1ffff).
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_STMTJRNL_SPILL=130048"

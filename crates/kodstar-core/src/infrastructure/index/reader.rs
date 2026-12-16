@@ -1,7 +1,7 @@
 // Purpose: 객체 행의 제한된 배치 복원과 snapshot 안의 반복 객체 공유.
 // Pattern: Bounded Reader.
 // Usage: 관계 스트림이 하나를 소유하며 단일 객체 조회도 같은 행 계약 사용.
-// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/application/query/relationship_rows.rs, crates/kodstar-core/src/infrastructure/index/reader/batch.sql.
+// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/application/query/relationship_rows.rs.
 
 use super::{SYMBOL_COLUMNS, complete_symbol, symbol_from_row};
 use crate::domain::diagnostics::Result;
@@ -9,7 +9,17 @@ use crate::domain::symbols::Symbol;
 use rusqlite::{Connection, Statement};
 use std::sync::Arc;
 
-pub(crate) const BATCH_IDS: &str = include_str!("reader/batch.sql");
+pub(crate) const ID_BATCH_SIZE: usize = 64;
+
+pub(crate) fn batch_ids() -> &'static str {
+    static INPUT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "WITH batch(id) AS (VALUES {})",
+            ["(?)"; ID_BATCH_SIZE].join(",")
+        )
+    });
+    &INPUT
+}
 
 pub(crate) struct SymbolReader<'conn> {
     connection: &'conn Connection,
@@ -96,22 +106,23 @@ impl<'conn> SymbolReader<'conn> {
                 .binary_search_by_key(id, |(key, _)| *key)
                 .is_err()
         });
-        let parameters = std::array::from_fn::<_, 64, _>(|_| missing.next());
+        let parameters = std::array::from_fn::<_, ID_BATCH_SIZE, _>(|_| missing.next());
         if parameters[0].is_none() || ids.len() < 4 {
             return Ok(());
         }
         if self.batch_statement.is_none() {
-            self.batch_statement =
-                Some(self.connection.prepare(&format!(
-                "{BATCH_IDS} SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id
-                 WHERE s.id IN (SELECT id FROM batch) ORDER BY s.id"))?);
+            let input = batch_ids();
+            self.batch_statement = Some(self.connection.prepare(&format!(
+                "{input} SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id
+                 WHERE s.id IN (SELECT id FROM batch) ORDER BY s.id"
+            ))?);
         }
         let mut rows = self
             .batch_statement
             .as_mut()
             .unwrap()
             .query(rusqlite::params_from_iter(parameters))?;
-        let mut used = 64 * std::mem::size_of::<(i64, Arc<Symbol>)>();
+        let mut used = ID_BATCH_SIZE * std::mem::size_of::<(i64, Arc<Symbol>)>();
         for (_, symbol) in &self.batch {
             used = used.saturating_add(owned_bytes(symbol) + 2 * std::mem::size_of::<usize>());
         }

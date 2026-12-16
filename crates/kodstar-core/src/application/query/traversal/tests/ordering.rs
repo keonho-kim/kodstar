@@ -6,7 +6,7 @@
 use super::*;
 
 #[test]
-fn optimization_shared_paths_fit_a_bounded_frontier_sort() -> Result<()> {
+fn shared_paths_keep_global_order_with_a_bounded_frontier() -> Result<()> {
     let c = fixture(32)?;
     c.execute(
         "UPDATE files_rows SET path=?1 WHERE id=1",

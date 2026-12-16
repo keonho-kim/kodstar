@@ -3,7 +3,7 @@
 // Usage: 분석 worker가 보조 입력 추출 시 호출.
 // Related: crates/kodstar-core/src/infrastructure/formats/mod.rs, crates/kodstar-core/src/infrastructure/formats/xml.rs.
 
-mod configuration;
+pub(super) mod configuration;
 mod go;
 mod go_tokens;
 mod json;
@@ -13,7 +13,6 @@ mod packages;
 mod pnpm;
 mod text;
 mod toml;
-pub(crate) use configuration::{extract as extract_configuration, recognized as is_configuration};
 
 use std::path::Path;
 
@@ -26,7 +25,7 @@ use crate::domain::source::SourceSpan;
 use crate::infrastructure::parse::{ParseSession, file_root};
 
 pub(crate) fn language(path: &Path) -> Language {
-    if is_configuration(path) {
+    if configuration::recognized(path) {
         return Language::TypeScript;
     }
     match path
@@ -55,8 +54,8 @@ pub(crate) fn extract(
     cancel: &Cancellation,
     emit: &mut dyn FnMut(Language, Fact) -> Result<()>,
 ) -> Result<()> {
-    if is_configuration(path) {
-        return extract_configuration(parser, path, source, cancel, emit);
+    if configuration::recognized(path) {
+        return configuration::extract(parser, path, source, cancel, emit);
     }
     let language = language(path);
     let mut emit = |fact| emit(language, fact);

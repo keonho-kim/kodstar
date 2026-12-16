@@ -42,6 +42,8 @@ impl Lookup<'_, '_> {
             Some(true) => {
                 let frame = self.external_scope()?;
                 self.expression(context, scope, position, "getattr", 0)?;
+                // getattr must observe shadowing recorded by this very lookup.
+                self.prepared.journal.borrow_mut().prepare_read()?;
                 let builtin:bool=self.connection.cached_row("SELECT
                     NOT EXISTS(SELECT 1 FROM resolution_candidates)
                     AND EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key='builtin:python:getattr')

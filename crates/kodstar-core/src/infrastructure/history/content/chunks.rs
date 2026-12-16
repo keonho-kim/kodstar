@@ -1,7 +1,7 @@
 // Purpose: 원문 주소 청크의 공유·물리 인코딩·단일 기준 델타와 정규 읽기.
 // Pattern: Storage Adapter.
 // Usage: blob 작성·복원과 명시적 이력 전환이 제한된 청크를 전달.
-// Related: crates/kodstar-core/src/infrastructure/history/content/chunks.sql, crates/kodstar-core/src/infrastructure/history/content/chunk_read.rs.
+// Related: crates/kodstar-core/src/infrastructure/history/content/chunk_read.rs.
 
 use super::encoding;
 use crate::domain::{
@@ -11,7 +11,9 @@ use crate::domain::{
 use rusqlite::{Connection, OptionalExtension, Statement, functions::FunctionFlags, params};
 use std::io::Read;
 
-pub(in crate::infrastructure::history) const SCHEMA: &str = include_str!("chunks.sql");
+pub(in crate::infrastructure::history) const SCHEMA: &str = r#"CREATE TABLE chunk_data(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE CHECK(length(hash)=32), size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 65536), codec INTEGER NOT NULL CHECK(codec BETWEEN 0 AND 2), base INTEGER REFERENCES chunk_data(id) CHECK(base<id), lines INTEGER NOT NULL CHECK(lines>=0), first_newline INTEGER NOT NULL, last_newline INTEGER NOT NULL, content BLOB NOT NULL CHECK(length(content) BETWEEN 1 AND 65536), CHECK((codec=2)=(base IS NOT NULL)));
+CREATE TABLE chunk_refs(blob INTEGER NOT NULL REFERENCES blobs(id) ON DELETE CASCADE, part INTEGER NOT NULL CHECK(part>=0), start INTEGER NOT NULL CHECK(start>=0), chunk INTEGER NOT NULL REFERENCES chunk_data(id), PRIMARY KEY(blob,part), UNIQUE(blob,start)) WITHOUT ROWID;
+CREATE VIEW chunks AS SELECT r.blob,r.part,kodstar_content(d.content,d.codec,d.size,b.content,b.codec,b.size) AS content FROM chunk_refs r JOIN chunk_data d ON d.id=r.chunk LEFT JOIN chunk_data b ON b.id=d.base;"#;
 
 pub(in crate::infrastructure::history) struct Writer<'conn> {
     connection: &'conn Connection,

@@ -30,7 +30,7 @@ fn cpp_namespace_queries_do_not_scan_unrelated_symbols() -> Result<(), Box<dyn s
         false,
         1024 * 1024,
     )?;
-    c.execute_batch(include_str!("../staging.sql"))?;
+    c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
     let package: String = c.query_row("SELECT package FROM files LIMIT 1", [], |row| row.get(0))?;
     let mut calls = 0;
     c.progress_handler(

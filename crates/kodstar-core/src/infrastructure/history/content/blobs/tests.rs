@@ -9,7 +9,7 @@ use std::io::{Cursor, Read};
 #[test]
 fn small_edits_share_unchanged_chunks_without_losing_content() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("../../schema.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
     connection.execute_batch(crate::infrastructure::history::content::chunks::SCHEMA)?;
     super::super::chunks::register(&connection)?;
     let cancel = Cancellation::default();
@@ -38,7 +38,7 @@ fn small_edits_share_unchanged_chunks_without_losing_content() -> Result<()> {
 #[test]
 fn duplicate_contents_do_not_write_or_allocate_database_pages() -> Result<()> {
     let mut connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("../../schema.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
     connection.execute_batch(crate::infrastructure::history::content::chunks::SCHEMA)?;
     super::super::chunks::register(&connection)?;
     let cancel = Cancellation::default();
@@ -84,7 +84,7 @@ impl Read for SequentialInput {
 fn truncated_or_cancelled_input_rolls_back_new_contents() -> Result<()> {
     for change in [true, false] {
         let mut connection = Connection::open_in_memory()?;
-        connection.execute_batch(include_str!("../../schema.sql"))?;
+        connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
         connection.execute_batch(crate::infrastructure::history::content::chunks::SCHEMA)?;
         super::super::chunks::register(&connection)?;
         let cancel = Cancellation::default();
@@ -123,7 +123,7 @@ fn truncated_or_cancelled_input_rolls_back_new_contents() -> Result<()> {
 #[test]
 fn one_pass_input_round_trips_large_contents() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("../../schema.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
     connection.execute_batch(crate::infrastructure::history::content::chunks::SCHEMA)?;
     let data = vec![3; CHUNK * 2 + 1];
     let size = data.len();
@@ -140,7 +140,7 @@ fn one_pass_input_round_trips_large_contents() -> Result<()> {
 #[test]
 fn corrupted_length_never_writes_beyond_the_declared_size() -> Result<()> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("../../schema.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
     connection.execute_batch(crate::infrastructure::history::content::chunks::SCHEMA)?;
     super::super::chunks::register(&connection)?;
     let cancel = Cancellation::default();

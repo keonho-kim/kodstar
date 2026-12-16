@@ -7,8 +7,8 @@ use super::*;
 
 fn fixture() -> Result<Connection> {
     let c = Connection::open_in_memory()?;
-    c.execute_batch(include_str!("../../schema.sql"))?;
-    c.execute_batch(include_str!("../../metadata.sql"))?;
+    c.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
+    c.execute_batch(crate::infrastructure::history::schema::ENTRIES)?;
     c.execute_batch("INSERT INTO blobs VALUES(1,zeroblob(32),0),(2,randomblob(32),0);
       WITH RECURSIVE ids(i) AS(VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<20000)
       INSERT INTO checkpoints SELECT i,nullif(i-1,0),0,CASE WHEN i=1 THEN 100 ELSE 1 END,100 FROM ids;

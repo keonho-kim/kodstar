@@ -41,10 +41,7 @@ pub(crate) fn run(
             &project.repository.state()?.repository,
             Some(&checkpoints::display(to)),
         )?;
-        let actual: Option<String> =
-            project
-                .connection
-                .query_row("SELECT checkpoint FROM metadata", [], |r| r.get(0))?;
+        let actual = index::metadata::checkpoint(&project.connection)?;
         if actual.as_deref() != Some(checkpoints::display(to).as_str()) {
             return Err(Error::not_found(
                 "current checkpoint analysis is stale; retry without --no-refresh",
@@ -58,11 +55,7 @@ pub(crate) fn run(
             project.refresh,
             project.maintenance.clone(),
         )?;
-        let (configuration, extraction): (String, u32) = project.connection.query_row(
-            "SELECT config_hash,extraction_version FROM metadata",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (configuration, extraction, _) = index::metadata::environment(&project.connection)?;
         if let Some(state) = &mut metadata.history {
             state.comparison = Some(Comparison {
                 from: Some(checkpoints::display(from)),
@@ -127,24 +120,15 @@ pub(crate) fn run(
             &project.repository.state()?.repository,
             Some(&checkpoints::display(from)),
         )?;
-        let cached: Option<String> =
-            before.query_row("SELECT checkpoint FROM metadata", [], |r| r.get(0))?;
+        let cached = index::metadata::checkpoint(&before)?;
         if cached.as_deref() != Some(checkpoints::display(from).as_str()) {
             return Err(Error::not_found(
                 "previous checkpoint analysis is not cached; retry without --no-refresh",
             ));
         }
     }
-    let before_environment: (String, u32, u32) = before.query_row(
-        "SELECT config_hash,extraction_version,relation_registry_version FROM metadata",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
-    let after_environment: (String, u32, u32) = after.query_row(
-        "SELECT config_hash,extraction_version,relation_registry_version FROM metadata",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let before_environment = index::metadata::environment(&before)?;
+    let after_environment = index::metadata::environment(after)?;
     if before_environment != after_environment {
         return Err(Error::operation(
             "comparison analysis environments differ; retry without --no-refresh",

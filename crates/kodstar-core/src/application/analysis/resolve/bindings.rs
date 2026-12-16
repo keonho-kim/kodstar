@@ -8,6 +8,25 @@ use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use rusqlite::params;
 
+impl Binding {
+    // Keep the visibility priority used by the BINDINGS query in prepared.rs.
+    pub(super) fn visible_at(&self, position: usize) -> bool {
+        self.position <= position
+            || matches!(
+                self.kind.as_str(),
+                "function"
+                    | "lisp_local_function"
+                    | "type"
+                    | "import"
+                    | "export"
+                    | "rust_constructor"
+                    | "value_constructor"
+                    | "value"
+                    | "razor_injection"
+            )
+    }
+}
+
 impl Lookup<'_, '_> {
     pub(super) fn binding(
         &mut self,
@@ -35,33 +54,43 @@ impl Lookup<'_, '_> {
                 };
                 scope = target;
             }
-            let binding = self.prepared.reuse.borrow_mut().binding(
-                self.connection.connection(),
+            let binding = if let Some(result) = self.prepared.lexical.borrow().binding(
                 context.id,
-                super::reuse::Key {
-                    scope,
-                    position,
-                    language: context.language.as_str(),
-                    namespace: self.namespace.as_str(),
-                    ruby_method,
-                    name: &key,
-                },
-                || {
-                    self.prepared.binding(
-                        params![
-                            context.id,
-                            scope,
-                            key,
-                            position,
-                            context.language.as_str(),
-                            self.namespace.as_str(),
-                            key.trim_end_matches('!'),
-                            ruby_method
-                        ],
-                        context.language != Language::Php && self.namespace.as_str() != "macro",
-                    )
-                },
-            )?;
+                scope,
+                position,
+                &key,
+                self.namespace.as_str(),
+            ) {
+                result
+            } else {
+                self.prepared.reuse.borrow_mut().binding(
+                    self.connection.connection(),
+                    context.id,
+                    super::reuse::Key {
+                        scope,
+                        position,
+                        language: context.language.as_str(),
+                        namespace: self.namespace.as_str(),
+                        ruby_method,
+                        name: &key,
+                    },
+                    || {
+                        self.prepared.binding(
+                            params![
+                                context.id,
+                                scope,
+                                key,
+                                position,
+                                context.language.as_str(),
+                                self.namespace.as_str(),
+                                key.trim_end_matches('!'),
+                                ruby_method
+                            ],
+                            context.language != Language::Php && self.namespace.as_str() != "macro",
+                        )
+                    },
+                )?
+            };
             self.dependency(
                 &format!("scope:{}", self.namespace.as_str()),
                 &format!("{}:{scope}:{key}", context.id),
@@ -110,19 +139,7 @@ impl Lookup<'_, '_> {
                         position: binding.position,
                     }));
                 }
-                if binding.position > position
-                    && !matches!(
-                        binding.kind.as_str(),
-                        "function"
-                            | "lisp_local_function"
-                            | "type"
-                            | "import"
-                            | "export"
-                            | "rust_constructor"
-                            | "value_constructor"
-                            | "value"
-                            | "razor_injection"
-                    )
+                if !binding.visible_at(position)
                     && !matches!(
                         context.language,
                         Language::Python | Language::JavaScript | Language::TypeScript
@@ -133,11 +150,16 @@ impl Lookup<'_, '_> {
                     return Ok(Some(binding));
                 }
             }
-            let parent: Option<u32> = self.connection.cached_row(
-                "SELECT parent FROM scopes WHERE file_id=?1 AND local_id=?2",
-                params![context.id, scope],
-                |row| row.get(0),
-            )?;
+            let parent: Option<u32> =
+                if let Some(parent) = self.prepared.lexical.borrow().parent(context.id, scope) {
+                    parent
+                } else {
+                    self.connection.cached_row(
+                        "SELECT parent FROM scopes WHERE file_id=?1 AND local_id=?2",
+                        params![context.id, scope],
+                        |row| row.get(0),
+                    )?
+                };
             match parent {
                 Some(parent) => scope = parent,
                 None => break,

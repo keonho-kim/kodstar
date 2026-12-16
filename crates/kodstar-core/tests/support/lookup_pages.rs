@@ -99,19 +99,15 @@ fn integer(bytes: &mut Vec<u8>, mut n: u64) {
     bytes.push(n as u8);
 }
 
-pub fn change_first(c: &Connection, replacement: Option<&[u8]>) -> Result<()> {
+pub fn change_first(c: &Connection, replacement: &[u8]) -> Result<()> {
     let (id, count, bytes): (i64, usize, Vec<u8>) = c.query_row(
         "SELECT id,count,payload FROM lookup_pages ORDER BY id LIMIT 1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let mut rows = decode(&bytes, count)?;
-    if let Some(payload) = replacement {
-        rows[0].payload = payload.to_vec();
-        rows[0].count = 1;
-    } else {
-        rows[0].payload[0] ^= 1;
-    }
+    rows[0].payload = replacement.to_vec();
+    rows[0].count = 1;
     let mut output = Vec::new();
     for row in rows {
         for value in [

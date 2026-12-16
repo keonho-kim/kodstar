@@ -5,14 +5,13 @@
 
 use std::time::Instant;
 
-use rusqlite::{Connection, OptionalExtension, backup, params};
+use rusqlite::{Connection, backup};
 
 use super::{cache, edges};
 use crate::application::{analysis, workspace::SelectedProject};
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Coverage, Error, ErrorKind, Result},
-    relations::RELATION_REGISTRY_VERSION,
     results::QuerySink,
 };
 use crate::infrastructure::{
@@ -61,9 +60,7 @@ impl Build<'_> {
             let mut connection =
                 index::open(&path, &project.root, true, project.settings.db_cache_bytes)?;
             if let Some((source, _)) = &current
-                && connection.query_row("SELECT generation=0 FROM metadata", [], |row| {
-                    row.get::<_, bool>(0)
-                })?
+                && index::metadata::generation(&connection)? == 0
             {
                 seed(source, &mut connection, self.cancel)?;
             }
@@ -124,23 +121,13 @@ impl Build<'_> {
                 false,
                 project.settings.db_cache_bytes,
             )?;
-            let checkpoint: Option<String> = connection
-                .query_row(
-                    "SELECT checkpoint FROM metadata
-                 WHERE generation>0 AND last_update='complete' AND last_error IS NULL
-                   AND repository=?1 AND config_hash=?2 AND extraction_version=?3
-                   AND relation_registry_version=?4 AND checkpoint IN (?5,?6)",
-                    params![
-                        self.repository_id,
-                        self.configuration,
-                        index::EXTRACTION_VERSION,
-                        RELATION_REGISTRY_VERSION,
-                        from.map(checkpoints::display),
-                        checkpoints::display(to)
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let checkpoint = index::metadata::matching(
+                &connection,
+                self.repository_id,
+                self.configuration,
+                from.map(checkpoints::display),
+                checkpoints::display(to),
+            )?;
             Ok(checkpoint.map(|checkpoint| (connection, checkpoint)))
         })();
         match result {
@@ -198,12 +185,8 @@ fn collect(
     index::limit_reads(connection, budget)?;
     let transaction = connection.transaction()?;
     let result = (|| {
-        let environment = transaction.query_row(
-            "SELECT config_hash,extraction_version,relation_registry_version FROM metadata",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        let (generation, indexed_at) = index::require_committed(&transaction)?;
+        let environment = index::metadata::environment(&transaction)?;
+        let (generation, indexed_at, _) = index::require_committed(&transaction)?;
         let coverage = index::coverage(&transaction)?;
         if let Some((spool, side)) = spool {
             spool.capture(&transaction, side, cancel)?;

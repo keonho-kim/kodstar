@@ -106,3 +106,59 @@ pub(crate) fn capture(c: &Connection, record: &FileRecord) -> Result<()> {
     }
     Ok(())
 }
+
+// A free function changes the value namespace only. Keep existing impl owners
+// and aliases only when the file cannot alter types or redirect any imports.
+pub(crate) fn rust_project(c: &Connection) -> Result<bool> {
+    let eligible = c.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM files WHERE status='analyzed' AND language<>'rust')
+         AND NOT EXISTS(SELECT 1 FROM symbol_aliases)
+         AND NOT EXISTS(SELECT 1 FROM symbols_rows WHERE resolved_key IS NOT NULL
+            OR resolved_qualified_name IS NOT NULL OR resolved_kind IS NOT NULL)",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if eligible {
+        c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS prior_rust_imports(
+            file_id,ordinal,scope_id,name,name_key,module_name,imported_name,type_name,kind,namespace,
+            PRIMARY KEY(file_id,ordinal)) WITHOUT ROWID;
+            DELETE FROM prior_rust_imports;")?;
+    }
+    Ok(eligible)
+}
+
+pub(crate) fn rust_file(c: &Connection, id: i64, before: bool) -> Result<bool> {
+    let functions = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND language='rust' AND status='analyzed'
+            AND module=path_module AND package=path_package)
+         AND NOT EXISTS(SELECT 1 FROM symbols s WHERE file_id=?1
+            AND (kind NOT IN ('file','function') OR scope_id<>0
+                OR EXISTS(SELECT 1 FROM symbols_rows t WHERE t.identity=s.key_blob AND t.id<>s.id)))
+         AND NOT EXISTS(SELECT 1 FROM bindings WHERE file_id=?1 AND NOT (
+            kind IN ('function','parameter','import') OR (kind='local' AND scope_id<>0)))
+         AND NOT EXISTS(SELECT 1 FROM facts WHERE file_id=?1 AND relation IN
+            ('inherits','implements','mixes_in','overrides','dispatch_candidate'))",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )?;
+    if !functions {
+        return Ok(false);
+    }
+    let imports = "SELECT file_id,row_number() OVER(ORDER BY id),scope_id,name,name_key,
+        module_name,imported_name,type_name,kind,namespace FROM bindings_rows
+        WHERE file_id=?1 AND kind=(SELECT id FROM atoms WHERE value='import')";
+    if before {
+        c.execute(&format!("INSERT INTO prior_rust_imports {imports}"), [id])?;
+        return Ok(true);
+    }
+    Ok(c.query_row(
+        &format!(
+            "WITH current AS ({imports}),
+        prior AS (SELECT * FROM prior_rust_imports WHERE file_id=?1)
+        SELECT NOT EXISTS(SELECT * FROM current EXCEPT SELECT * FROM prior)
+        AND NOT EXISTS(SELECT * FROM prior EXCEPT SELECT * FROM current)"
+        ),
+        [id],
+        |r| r.get(0),
+    )?)
+}

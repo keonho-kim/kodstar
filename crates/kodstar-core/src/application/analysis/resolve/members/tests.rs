@@ -1,7 +1,7 @@
 // Purpose: 멤버 탐색의 별칭·상속·가까운 선언 선택과 무관한 심볼 수에 독립적인 작업량 검증.
 // Pattern: Query Regression Test.
 // Usage: 실제 C++ 인덱스·상속 관계에 SQLite progress 예산을 적용.
-// Related: crates/kodstar-core/src/application/analysis/resolve/members.sql, crates/kodstar-core/src/infrastructure/index/schema.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/members.rs, crates/kodstar-core/src/infrastructure/index/schema.rs.
 
 use crate::infrastructure::index;
 use crate::{Cancellation, Engine, InitOptions, ProjectOptions};
@@ -33,7 +33,7 @@ fn inherited_members_use_sparse_aliases_and_stop_at_nearer_declarations()
             false,
             1024 * 1024,
         )?;
-        c.execute_batch(include_str!("../staging.sql"))?;
+        c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
         let receiver: i64 = c.query_row(
             "SELECT id FROM symbols WHERE name='Derived' LIMIT 1",
             [],
@@ -49,7 +49,7 @@ fn inherited_members_use_sparse_aliases_and_stop_at_nearer_declarations()
             }),
         )?;
         c.execute(
-            include_str!("../members.sql"),
+            crate::application::analysis::resolve::members::INHERITED,
             rusqlite::params!["run", false],
         )?;
         let found: String = c.query_row(

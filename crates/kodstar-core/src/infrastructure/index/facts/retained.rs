@@ -3,7 +3,7 @@
 // Usage: FactWriter가 삽입 구간 밖 사실을 처리하며 기존 행 ID만 사용.
 // Related: crates/kodstar-core/src/infrastructure/index/append_reuse/mod.rs, crates/kodstar-core/src/infrastructure/index/fact_statements.rs.
 
-use super::{FactWriter, FileFacts, Write};
+use super::{FactWriter, FileFacts};
 use crate::{
     domain::{
         diagnostics::{Error, Result},
@@ -46,34 +46,30 @@ impl FactWriter<'_> {
         }
         let (start, end) = original_bytes(span, &rows.range);
         match fact {
-            Fact::Scope(scope) => self.statements.execute(
-                Write::UpdateScope,
-                params![span.start_byte, span.end_byte, file, scope.local_id],
-            )?,
-            Fact::Definition(d) => self.statements.execute(
-                Write::UpdateDefinition,
-                params![
-                    span.start_byte,
-                    span.end_byte,
-                    span.line,
-                    span.column,
-                    span.end_line,
-                    span.end_column,
-                    file,
-                    d.local_id
-                ],
-            )?,
-            Fact::Binding(_) => self.statements.execute(
-                Write::MoveBinding,
-                params![
-                    span.start_byte,
-                    span.end_byte,
-                    file,
-                    rows.bindings,
-                    start,
-                    end
-                ],
-            )?,
+            Fact::Scope(scope) => self.statements.update_scope.execute(params![
+                span.start_byte,
+                span.end_byte,
+                file,
+                scope.local_id
+            ])?,
+            Fact::Definition(d) => self.statements.update_definition.execute(params![
+                span.start_byte,
+                span.end_byte,
+                span.line,
+                span.column,
+                span.end_line,
+                span.end_column,
+                file,
+                d.local_id
+            ])?,
+            Fact::Binding(_) => self.statements.move_binding.execute(params![
+                span.start_byte,
+                span.end_byte,
+                file,
+                rows.bindings,
+                start,
+                end
+            ])?,
             Fact::Use(_) => {
                 // Only pre-existing IDs may move: a newly inserted use can occupy an old byte range.
                 self.connection.execute(
@@ -81,21 +77,18 @@ impl FactWriter<'_> {
                     WHERE file_id=?1 AND id<=?2 AND start_byte=?3 AND end_byte=?4",
                     params![file, rows.facts, start, end],
                 )?;
-                self.statements.execute(
-                    Write::MoveUsage,
-                    params![
-                        span.start_byte,
-                        span.end_byte,
-                        span.line,
-                        span.column,
-                        span.end_line,
-                        span.end_column,
-                        file,
-                        rows.facts,
-                        start,
-                        end
-                    ],
-                )?;
+                self.statements.move_usage.execute(params![
+                    span.start_byte,
+                    span.end_byte,
+                    span.line,
+                    span.column,
+                    span.end_line,
+                    span.end_column,
+                    file,
+                    rows.facts,
+                    start,
+                    end
+                ])?;
             }
             Fact::Module { .. } => {}
         }

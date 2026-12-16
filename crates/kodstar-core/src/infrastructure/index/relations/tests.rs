@@ -147,7 +147,7 @@ fn repeated_partial_publication_reuses_space_and_preserves_unrelated_ids() -> Re
     super::super::packed::register(&c)?;
     c.execute_batch(SCHEMA)?;
     c.execute_batch("INSERT INTO resolution_relationships SELECT id,id,1,2,NULL,'resolved','fixture',NULL FROM facts;")?;
-    publish(&c)?;
+    publish(&c, false)?;
     let original: i64 = c.query_row("SELECT id FROM relationships WHERE fact_id=50", [], |r| {
         r.get(0)
     })?;
@@ -156,7 +156,7 @@ fn repeated_partial_publication_reuses_space_and_preserves_unrelated_ids() -> Re
             DELETE FROM relationship_rows WHERE fact_id IN (1,2);
             DELETE FROM resolution_relationships;
             INSERT INTO resolution_relationships SELECT id,id,1,2,NULL,'resolved','fixture',NULL FROM facts WHERE id IN (1,2);")?;
-        publish(&c)?;
+        publish(&c, false)?;
         assert_eq!(
             c.query_row("SELECT count(*) FROM relationships", [], |r| r
                 .get::<_, usize>(0))?,
@@ -213,7 +213,7 @@ fn equal_selected_results_do_not_rewrite_blocks_and_empty_results_remove_old_edg
         "INSERT INTO resolution_relationships VALUES(1,1,1,2,NULL,'resolved','fixture',NULL),
         (2,2,1,2,NULL,'resolved','fixture',NULL);",
     )?;
-    publish(&c)?;
+    publish(&c, false)?;
     c.execute_batch("CREATE TEMP TABLE writes(value INTEGER);
         CREATE TEMP TRIGGER observe_insert AFTER INSERT ON main.relation_blocks BEGIN INSERT INTO writes VALUES(1); END;
         CREATE TEMP TRIGGER observe_update AFTER UPDATE ON main.relation_blocks BEGIN INSERT INTO writes VALUES(1); END;
@@ -222,7 +222,7 @@ fn equal_selected_results_do_not_rewrite_blocks_and_empty_results_remove_old_edg
         INSERT INTO resolution_relationships VALUES(1,1,1,2,NULL,'resolved','fixture',NULL);
         BEGIN;")?;
     partial(&c)?;
-    publish(&c)?;
+    publish(&c, false)?;
     assert_eq!(
         c.query_row("SELECT count(*) FROM writes", [], |r| r.get::<_, i64>(0))?,
         0,
@@ -235,7 +235,7 @@ fn equal_selected_results_do_not_rewrite_blocks_and_empty_results_remove_old_edg
     );
     c.execute_batch("DELETE FROM resolution_relationships;")?;
     partial(&c)?;
-    publish(&c)?;
+    publish(&c, false)?;
     assert_eq!(
         c.query_row("SELECT count(*) FROM relationships", [], |r| r
             .get::<_, i64>(0))?,

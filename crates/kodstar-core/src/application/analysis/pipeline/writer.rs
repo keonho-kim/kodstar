@@ -116,10 +116,7 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                     Some(writer) => writer,
                     slot @ None => slot.insert(index::FactWriter::new(self.connection)?),
                 };
-                for (language, fact) in facts {
-                    cancel.check()?;
-                    sink.persist(context, language, fact)?;
-                }
+                sink.persist_group(context, facts, cancel)?;
             }
             Event::End {
                 path,
@@ -141,7 +138,7 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                 if self.resolution == Resolution::Selected
                     && !context.preserves_definitions()
                     && context.addition.is_none()
-                    && !index::invalidation::safe_file(self.connection, context.id)?
+                    && !self.reuse.completed_file(self.connection, context.id)?
                 {
                     self.resolution.reset_all(self.connection)?;
                 }
@@ -215,10 +212,7 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                 self.resolution.reset_all(self.connection)?;
                 let id = record.persist(self.connection)?;
                 index::clear_file(self.connection, id)?;
-                self.connection.execute(
-                    "INSERT INTO diagnostics(file_id,code,message) VALUES(?1,?2,?3)",
-                    params![id, reason, reason],
-                )?;
+                index::failures::report(self.connection, id, reason, reason, None)?;
                 self.changed = true;
             }
         }

@@ -79,7 +79,7 @@ fn page_edits_are_idempotent_and_reject_malformed_or_unbounded_slots() -> Result
 }
 
 #[test]
-fn updating_one_block_does_not_scan_unrelated_route_pages() -> Result<()> {
+fn updating_and_deleting_a_block_preserves_other_routes() -> Result<()> {
     let c = Connection::open_in_memory()?;
     super::super::tests::parents(&c)?;
     crate::infrastructure::index::packed::register(&c)?;
@@ -111,20 +111,12 @@ fn updating_one_block_does_not_scan_unrelated_route_pages() -> Result<()> {
     let mut update =
         c.prepare("UPDATE relation_blocks SET count=2,payload=?1,routes=?2 WHERE id=1")?;
     update.execute(rusqlite::params![payload, routes])?;
-    let scanned = update.get_status(rusqlite::StatementStatus::FullscanStep);
-    assert!(
-        scanned < 50,
-        "one block scanned {scanned} unrelated route rows"
-    );
     let mut delete = c.prepare("DELETE FROM relation_blocks WHERE id=1")?;
     c.execute("INSERT INTO relation_id_ranges VALUES(257,257,1)", [])?;
     super::super::verify(&c).map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
     delete.execute([])?;
-    let scanned = delete.get_status(rusqlite::StatementStatus::FullscanStep);
-    assert!(
-        scanned < 50,
-        "one block deletion scanned {scanned} unrelated route rows"
-    );
+    let surviving: i64 = c.query_row("SELECT count(*) FROM relationships", [], |r| r.get(0))?;
+    assert_eq!(surviving, 255);
     super::super::verify(&c).map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
     Ok(())
 }

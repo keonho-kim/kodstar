@@ -1,7 +1,7 @@
 // Purpose: 사실 writer 수명 안에서 작은 문자열 ID를 제한적으로 재사용.
 // Pattern: Bounded Cache.
 // Usage: FactWriter가 transaction의 추출 단계 동안만 소유하고 rollback 전에 해제.
-// Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/atoms/schema.sql.
+// Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/atoms/mod.rs.
 
 use rusqlite::{Connection, OptionalExtension, Result, Statement};
 use std::collections::VecDeque;
@@ -23,7 +23,7 @@ impl<'a> Writer<'a> {
         let bytes = recent.capacity() * std::mem::size_of::<(String, i64)>();
         Ok(Self {
             find: c.prepare("SELECT id FROM atoms WHERE value=?1")?,
-            insert: c.prepare("INSERT INTO atoms(value) VALUES(?1) RETURNING id")?,
+            insert: c.prepare("INSERT INTO atoms(value) VALUES(?1)")?,
             recent,
             bytes,
             limit,
@@ -38,7 +38,7 @@ impl<'a> Writer<'a> {
         let id = match found? {
             Some(id) => id,
             None => {
-                let result = self.insert.query_row([value], |r| r.get(0));
+                let result = self.insert.insert([value]);
                 self.insert.clear_bindings();
                 result?
             }

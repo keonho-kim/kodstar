@@ -22,7 +22,23 @@ pub(crate) const LAYOUTS: &[Layout] = &[
     Layout {
         name: "files",
         indexed: &["language", "package", "module"],
-        sql: include_str!("files.sql"),
+        sql: r#"CREATE TABLE files_rows (
+ id INTEGER PRIMARY KEY,path BLOB NOT NULL UNIQUE,
+ language INTEGER NOT NULL,module INTEGER NOT NULL,declared_module INTEGER NOT NULL DEFAULT '',
+ path_module INTEGER NOT NULL,path_package INTEGER NOT NULL,package INTEGER NOT NULL DEFAULT '',
+ content_hash BLOB NOT NULL CHECK(length(content_hash)=32),
+ facts_hash BLOB NOT NULL DEFAULT X'' CHECK(length(facts_hash) IN (0,32)),
+ environment_hash BLOB NOT NULL DEFAULT X'' CHECK(length(environment_hash) IN (0,32)),
+ size INTEGER NOT NULL CHECK(size>=0),status INTEGER NOT NULL
+);
+CREATE INDEX files_module ON files_rows(language,package,module);
+CREATE INDEX files_status_package ON files_rows(status,package);
+CREATE TRIGGER files_rows_status_insert BEFORE INSERT ON files_rows BEGIN
+ SELECT CASE WHEN (SELECT value FROM atoms WHERE id=NEW.status) NOT IN ('analyzed','skipped','unsupported','auxiliary') THEN RAISE(ABORT,'invalid file status') END;
+END;
+CREATE TRIGGER files_rows_status_update BEFORE UPDATE OF status ON files_rows BEGIN
+ SELECT CASE WHEN (SELECT value FROM atoms WHERE id=NEW.status) NOT IN ('analyzed','skipped','unsupported','auxiliary') THEN RAISE(ABORT,'invalid file status') END;
+END;"#,
         atoms: &[
             "language",
             "module",
@@ -40,7 +56,30 @@ pub(crate) const LAYOUTS: &[Layout] = &[
     Layout {
         name: "symbols",
         indexed: &["name_key", "qualified_name"],
-        sql: include_str!("symbols.sql"),
+        sql: r#"CREATE TABLE symbols_rows (
+ id INTEGER PRIMARY KEY,file_id INTEGER NOT NULL REFERENCES files_rows(id) ON DELETE CASCADE,
+ local_id INTEGER NOT NULL,scope_id INTEGER NOT NULL,
+ resolved_key BLOB CHECK(resolved_key IS NULL OR (length(resolved_key)=32 AND resolved_key<>syntax_key)),
+ syntax_key BLOB NOT NULL CHECK(length(syntax_key)=32),
+ identity BLOB GENERATED ALWAYS AS(COALESCE(resolved_key,syntax_key)) VIRTUAL,
+ name INTEGER NOT NULL,name_key INTEGER NOT NULL,
+ resolved_qualified_name INTEGER CHECK(resolved_qualified_name IS NULL OR resolved_qualified_name<>syntax_qualified_name),
+ syntax_qualified_name INTEGER NOT NULL,
+ qualified_id INTEGER GENERATED ALWAYS AS(COALESCE(resolved_qualified_name,syntax_qualified_name)) VIRTUAL,
+ resolved_kind INTEGER CHECK(resolved_kind IS NULL OR resolved_kind<>syntax_kind),syntax_kind INTEGER NOT NULL,
+ kind_value INTEGER GENERATED ALWAYS AS(COALESCE(resolved_kind,syntax_kind)) VIRTUAL,
+ language INTEGER NOT NULL,signature INTEGER NOT NULL,condition INTEGER,
+ owner_id INTEGER REFERENCES symbols_rows(id) ON DELETE SET NULL,
+ exported INTEGER NOT NULL CHECK(exported IN (0,1)),
+ start_byte INTEGER NOT NULL,end_byte INTEGER NOT NULL CHECK(end_byte>=start_byte),
+ line INTEGER NOT NULL CHECK(line>0),column_byte INTEGER NOT NULL CHECK(column_byte>0),
+ end_line INTEGER NOT NULL CHECK(end_line>0),end_column_byte INTEGER NOT NULL CHECK(end_column_byte>0),
+ UNIQUE(file_id,local_id),FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id)
+);
+CREATE INDEX symbols_name ON symbols_rows(name_key,file_id,scope_id);
+CREATE INDEX symbols_qualified ON symbols_rows(qualified_id,file_id);
+CREATE INDEX symbols_owner ON symbols_rows(owner_id);
+CREATE INDEX symbols_identity ON symbols_rows(identity);"#,
         atoms: &[
             "name",
             "name_key",
@@ -67,7 +106,22 @@ pub(crate) const LAYOUTS: &[Layout] = &[
     Layout {
         name: "bindings",
         indexed: &["name_key", "kind"],
-        sql: include_str!("bindings.sql"),
+        sql: r#"CREATE TABLE bindings_rows (
+ id INTEGER PRIMARY KEY,file_id INTEGER NOT NULL REFERENCES files_rows(id) ON DELETE CASCADE,
+ scope_id INTEGER NOT NULL,name INTEGER NOT NULL,name_key INTEGER NOT NULL,target_local INTEGER,
+ module_name INTEGER,imported_name INTEGER,type_name INTEGER,kind INTEGER NOT NULL,
+ namespace INTEGER NOT NULL DEFAULT 'any',start_byte INTEGER NOT NULL,end_byte INTEGER NOT NULL CHECK(end_byte>=start_byte),
+ FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id),
+ FOREIGN KEY(file_id,target_local) REFERENCES symbols_rows(file_id,local_id)
+);
+CREATE INDEX bindings_lookup ON bindings_rows(file_id,scope_id,name_key,start_byte);
+CREATE INDEX bindings_target ON bindings_rows(file_id,target_local,kind);
+CREATE TRIGGER bindings_rows_namespace_insert BEFORE INSERT ON bindings_rows BEGIN
+ SELECT CASE WHEN (SELECT value FROM atoms WHERE id=NEW.namespace) NOT IN ('any','type','value','macro','function','package') THEN RAISE(ABORT,'invalid binding namespace') END;
+END;
+CREATE TRIGGER bindings_rows_namespace_update BEFORE UPDATE OF namespace ON bindings_rows BEGIN
+ SELECT CASE WHEN (SELECT value FROM atoms WHERE id=NEW.namespace) NOT IN ('any','type','value','macro','function','package') THEN RAISE(ABORT,'invalid binding namespace') END;
+END;"#,
         atoms: &[
             "name",
             "name_key",
@@ -85,7 +139,18 @@ pub(crate) const LAYOUTS: &[Layout] = &[
     Layout {
         name: "facts",
         indexed: &["relation"],
-        sql: include_str!("facts.sql"),
+        sql: r#"CREATE TABLE facts_rows (
+ id INTEGER PRIMARY KEY,file_id INTEGER NOT NULL REFERENCES files_rows(id) ON DELETE CASCADE,
+ source_id INTEGER NOT NULL REFERENCES symbols_rows(id) ON DELETE CASCADE,scope_id INTEGER NOT NULL,
+ expression INTEGER NOT NULL,relation INTEGER NOT NULL,language INTEGER NOT NULL,condition INTEGER,
+ type_only INTEGER NOT NULL CHECK(type_only IN (0,1)),
+ start_byte INTEGER NOT NULL,end_byte INTEGER NOT NULL CHECK(end_byte>=start_byte),
+ line INTEGER NOT NULL CHECK(line>0),column_byte INTEGER NOT NULL CHECK(column_byte>0),
+ end_line INTEGER NOT NULL CHECK(end_line>0),end_column_byte INTEGER NOT NULL CHECK(end_column_byte>0),
+ FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id)
+);
+CREATE INDEX facts_source ON facts_rows(source_id,relation);
+CREATE INDEX facts_file ON facts_rows(file_id,relation);"#,
         atoms: &["expression", "relation", "language", "condition"],
         digests: &[],
         expressions: &[],

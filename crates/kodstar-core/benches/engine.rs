@@ -1,9 +1,9 @@
-// Purpose: 실제 저장된 엔진의 조회·무변경 동기화·분리된 이력 diff 성능 측정.
+// Purpose: 엔진의 Rust 관계 구축·선언 변경과 저장 조회·동기화·이력 diff 측정.
 // Pattern: Benchmark Driver.
 // Usage: cargo bench -p kodstar-core --bench engine -- --noplot.
 // Related: crates/kodstar-core/src/application/engine.rs, docs/development.md.
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use kodstar_core::*;
 use std::{fs, hint::black_box, time::Duration};
 
@@ -153,5 +153,72 @@ fn engine(c: &mut Criterion) {
     group.finish();
     fixture.close();
 }
-criterion_group!(benches, engine);
+fn rust_project() -> Fixture {
+    let directory = tempfile::TempDir::new().unwrap();
+    let root = directory.path().join("rust");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("api.rs"), "pub fn before() {}").unwrap();
+    fs::write(
+        root.join("caller.rs"),
+        "use crate::api::{before, after}; fn call() { before(); after(); }",
+    )
+    .unwrap();
+    for n in 0..32 {
+        fs::write(root.join(format!("service{n}.rs")), format!(
+            "struct Service{n}; impl Service{n} {{ fn execute() {{ helper(); }} }} fn helper() {{}}"
+        )).unwrap();
+    }
+    Fixture {
+        engine: Engine::new(directory.path().join("cache")).unwrap(),
+        options: ProjectOptions::new(root),
+        directory,
+        cancel: Cancellation::default(),
+    }
+}
+
+fn analyze(f: &Fixture) -> InitReport {
+    f.engine
+        .init(&f.options, InitOptions::default(), &f.cancel, &mut |_| {
+            Ok(())
+        })
+        .unwrap()
+}
+
+fn rust_resolution(c: &mut Criterion) {
+    let mut group = c.benchmark_group("rust_resolution");
+    group
+        .sample_size(10)
+        .warm_up_time(Duration::from_millis(400))
+        .measurement_time(Duration::from_secs(2));
+    // Each iteration uses a fresh history. Setup, mutation and cleanup are untimed.
+    group.bench_function("initial", |b| {
+        b.iter_batched_ref(
+            rust_project,
+            |f| {
+                let report = analyze(f);
+                assert_eq!(report.parsed_files, 34);
+                assert!(report.coverage.relationships >= 33);
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    group.bench_function("declaration", |b| {
+        b.iter_batched_ref(
+            || {
+                let f = rust_project();
+                let initial = analyze(&f);
+                fs::write(f.directory.path().join("rust/api.rs"), "pub fn after() {}").unwrap();
+                (f, initial.coverage.relationships)
+            },
+            |(f, relationships)| {
+                let report = analyze(f);
+                assert_eq!(report.parsed_files, 1);
+                assert_eq!(report.coverage.relationships, *relationships);
+            },
+            BatchSize::PerIteration,
+        )
+    });
+    group.finish();
+}
+criterion_group!(benches, engine, rust_resolution);
 criterion_main!(benches);

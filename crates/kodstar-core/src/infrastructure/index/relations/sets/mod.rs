@@ -1,7 +1,7 @@
 // Purpose: 큰 후보 정보의 내용 주소 공유와 블록 참조 수명 검증.
 // Pattern: Content Addressed Storage.
 // Usage: 관계 writer가 같은 transaction에서 후보 그룹을 등록.
-// Related: crates/kodstar-core/src/infrastructure/index/relations/sets/schema.sql, crates/kodstar-core/src/infrastructure/index/relations/groups.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/relations/mod.rs, crates/kodstar-core/src/infrastructure/index/relations/groups.rs.
 
 pub(super) mod targets;
 #[cfg(test)]

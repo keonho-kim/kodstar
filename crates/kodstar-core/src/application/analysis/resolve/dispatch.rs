@@ -40,22 +40,27 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     if !selected {
         overrides(connection, cancel)?;
     }
-    let mut statement = connection.cached_prepare(
+    // Drive partial dispatch from selected IDs so the virtual table can seek by fact.
+    let calls = if selected {
+        "affected_facts a CROSS JOIN facts f ON f.id=a.id CROSS JOIN relationships c ON c.fact_id=f.id"
+    } else {
+        "relationships c JOIN facts f ON f.id=c.fact_id"
+    };
+    let mut statement = connection.cached_prepare(&format!(
         "SELECT DISTINCT f.id,c.source_id,implementation.id
-         FROM relationships c JOIN facts f ON f.id=c.fact_id
+         FROM {calls}
          JOIN symbols declaration ON declaration.id=c.target_id
          JOIN symbols contract ON contract.id=declaration.owner_id
          JOIN relationships inheritance ON inheritance.target_id=contract.id
          JOIN facts base ON base.id=inheritance.fact_id
          JOIN symbols implementation ON implementation.owner_id=inheritance.source_id
          WHERE f.relation='calls' AND c.resolution='resolved'
-           AND (?1=0 OR f.id IN (SELECT id FROM affected_facts))
            AND contract.kind IN ('interface','trait')
            AND base.relation IN ('inherits','implements') AND inheritance.resolution='resolved'
            AND implementation.name_key=declaration.name_key
            AND implementation.kind IN ('method','function') ORDER BY f.id,implementation.id",
-    )?;
-    let records = statement.query_map([selected], |r| {
+    ))?;
+    let records = statement.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -75,7 +80,7 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     }
     // These candidates cannot satisfy this phase's resolved-call/base predicates.
     // Publish after the read cursor has finished instead of rewriting a block per edge.
-    super::publication::flush_relationships(connection)
+    super::publication::flush_relationships(connection, false)
 }
 
 fn overrides(connection: &Connection, cancel: &Cancellation) -> Result<()> {

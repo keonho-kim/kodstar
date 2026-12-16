@@ -43,8 +43,7 @@ pub(super) fn project(
         if !intent.diagnostic() {
             index::require_committed(&connection)?;
         }
-        let generation: i64 =
-            connection.query_row("SELECT generation FROM metadata", [], |r| r.get(0))?;
+        let generation = index::metadata::generation(&connection)?;
         if generation > 0 {
             index::require_history(&connection, &repository.identity()?, None)?;
         }
@@ -118,8 +117,7 @@ pub(super) fn revision(
     )?;
     if !create {
         index::require_committed(&connection)?;
-        let checkpoint: Option<String> =
-            connection.query_row("SELECT checkpoint FROM metadata", [], |r| r.get(0))?;
+        let checkpoint = index::metadata::checkpoint(&connection)?;
         if checkpoint.as_deref() != selected.history.as_ref().map(|s| s.checkpoint.as_str()) {
             return Err(crate::domain::diagnostics::Error::not_found(
                 "no cached analysis for this checkpoint; retry without --no-refresh",

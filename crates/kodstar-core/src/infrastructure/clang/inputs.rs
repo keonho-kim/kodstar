@@ -10,7 +10,7 @@ use crate::domain::{
 };
 use crate::infrastructure::{
     cache::paths::path_bytes,
-    history::{Snapshot, inputs},
+    history::{Snapshot, content::chunk_read::ReadWorkspace, inputs},
 };
 use kodstar_clang::{InputError, Inputs, Source};
 use rusqlite::OptionalExtension;
@@ -27,7 +27,7 @@ pub(super) struct ProjectInputs {
     max_file: usize,
     bytes: usize,
     budget: usize,
-    workspace: inputs::ReadWorkspace,
+    workspace: ReadWorkspace,
     catalog: catalog::Catalog,
 }
 
@@ -54,7 +54,7 @@ impl ProjectInputs {
             max_file,
             bytes: 0,
             budget,
-            workspace: inputs::ReadWorkspace::default(),
+            workspace: ReadWorkspace::default(),
             catalog: catalog::Catalog::new(budget / 16),
         })
     }

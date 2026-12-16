@@ -1,10 +1,13 @@
 // Purpose: 공개 세대의 파일·관계 통계와 입력 진단 범주 조회.
 // Pattern: Storage Adapter.
 // Usage: analysis는 commit 전에 refresh하고 읽기 snapshot은 read를 호출.
-// Related: crates/kodstar-core/src/infrastructure/index/schema.sql, crates/kodstar-core/src/application/analysis/mod.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/schema.rs, crates/kodstar-core/src/application/analysis/mod.rs.
 
-use crate::domain::diagnostics::{Coverage, Result};
-use rusqlite::{Connection, OptionalExtension, params};
+use super::schema::{coverage as stats, diagnostics, metadata, native_analysis};
+use crate::domain::diagnostics::{Coverage, Error, Result};
+use crate::infrastructure::orm;
+use diesel::{dsl::exists, prelude::*};
+use rusqlite::{Connection, OptionalExtension};
 pub(crate) mod delta;
 pub(crate) mod inputs;
 
@@ -22,8 +25,15 @@ pub(super) fn refresh(c: &Connection, generation: i64, update: Update) -> Result
     let previous: Option<(i64, i64)> = if matches!(update, Update::All) {
         None
     } else {
-        c.query_row("SELECT c.relationships,c.unresolved FROM coverage c JOIN metadata m ON m.generation=c.generation
-            WHERE c.singleton=1 AND m.singleton=1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+        orm::one(
+            c,
+            stats::table
+                .inner_join(metadata::table.on(metadata::generation.eq(stats::generation)))
+                .filter(stats::singleton.eq(1))
+                .filter(metadata::singleton.eq(1))
+                .select((stats::relationships, stats::unresolved)),
+        )
+        .optional()?
     };
     let retained = match (update, previous) {
         (Update::Files, prior) => prior,
@@ -46,58 +56,77 @@ pub(super) fn refresh(c: &Connection, generation: i64, update: Update) -> Result
             (SELECT COUNT(DISTINCT fact_id) FROM relationships WHERE resolution IN ('unresolved','ambiguous'))",
             [], |r| Ok((r.get(0)?, r.get(1)?)))?,
     };
-    c.execute(
-        "INSERT OR REPLACE INTO coverage VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![
-            generation,
-            input.scanned,
-            input.analyzed,
-            input.skipped,
-            input.unsupported,
-            input.bytes,
-            input.symbols,
-            relationships,
-            unresolved
-        ],
+    let count = |value: u64| {
+        i64::try_from(value).map_err(|_| Error::operation("coverage exceeds SQLite integer range"))
+    };
+    orm::execute(
+        c,
+        diesel::replace_into(stats::table).values((
+            stats::singleton.eq(1),
+            stats::generation.eq(generation),
+            stats::scanned_files.eq(count(input.scanned)?),
+            stats::analyzed_files.eq(count(input.analyzed)?),
+            stats::skipped_files.eq(count(input.skipped)?),
+            stats::unsupported_files.eq(count(input.unsupported)?),
+            stats::source_bytes.eq(count(input.bytes)?),
+            stats::symbols.eq(count(input.symbols)?),
+            stats::relationships.eq(relationships),
+            stats::unresolved.eq(unresolved),
+        )),
     )?;
     inputs::finish(c)
 }
 
+#[derive(Queryable)]
+struct Totals {
+    scanned: i64,
+    analyzed: i64,
+    skipped: i64,
+    unsupported: i64,
+    bytes: i64,
+    symbols: i64,
+    relationships: i64,
+    unresolved: i64,
+    diagnostics: bool,
+    native: bool,
+}
+
 pub(super) fn read(connection: &Connection) -> Result<Coverage> {
-    let (mut coverage, diagnostics, native) = connection.query_row(
-        "SELECT c.scanned_files,c.analyzed_files,c.skipped_files,c.unsupported_files,
-                c.source_bytes,c.symbols,c.relationships,c.unresolved,
-                EXISTS(SELECT 1 FROM diagnostics),EXISTS(SELECT 1 FROM native_analysis)
-         FROM coverage c JOIN metadata m ON m.generation=c.generation
-         WHERE c.singleton=1 AND m.singleton=1",
-        [],
-        |row| {
-            Ok((
-                Coverage {
-                    scanned_files: row.get(0)?,
-                    analyzed_files: row.get(1)?,
-                    skipped_files: row.get(2)?,
-                    unsupported_files: row.get(3)?,
-                    source_bytes: row.get(4)?,
-                    symbols: row.get(5)?,
-                    relationships: row.get(6)?,
-                    unresolved: row.get(7)?,
-                    reused_files: 0,
-                    failed_files: 0,
-                    partial_files: 0,
-                    fragment_files: 0,
-                    configuration_incomplete_files: 0,
-                    native_incomplete_files: 0,
-                    native_limited_files: 0,
-                },
-                row.get::<_, bool>(8)?,
-                row.get::<_, bool>(9)?,
-            ))
-        },
+    let totals: Totals = orm::one(
+        connection,
+        stats::table
+            .inner_join(metadata::table.on(metadata::generation.eq(stats::generation)))
+            .filter(stats::singleton.eq(1))
+            .filter(metadata::singleton.eq(1))
+            .select((
+                stats::scanned_files,
+                stats::analyzed_files,
+                stats::skipped_files,
+                stats::unsupported_files,
+                stats::source_bytes,
+                stats::symbols,
+                stats::relationships,
+                stats::unresolved,
+                exists(diagnostics::table.select(diagnostics::file_id)),
+                exists(native_analysis::table.select(native_analysis::file_id)),
+            )),
     )?;
+    let count =
+        |value: i64| u64::try_from(value).map_err(|_| Error::operation("negative coverage count"));
+    let mut coverage = Coverage {
+        scanned_files: count(totals.scanned)?,
+        analyzed_files: count(totals.analyzed)?,
+        skipped_files: count(totals.skipped)?,
+        unsupported_files: count(totals.unsupported)?,
+        source_bytes: count(totals.bytes)?,
+        symbols: count(totals.symbols)?,
+        relationships: count(totals.relationships)?,
+        unresolved: count(totals.unresolved)?,
+        ..Coverage::default()
+    };
     // The common clean snapshot needs no DISTINCT sets. A file can belong to
     // multiple categories, but multiple diagnoses within one category count once.
-    if diagnostics {
+    if totals.diagnostics {
         (coverage.failed_files, coverage.partial_files, coverage.fragment_files,
          coverage.configuration_incomplete_files) = connection.query_row(
             "SELECT COUNT(DISTINCT file_id) FILTER (WHERE code IN
@@ -109,7 +138,7 @@ pub(super) fn read(connection: &Connection) -> Result<Coverage> {
              FROM diagnostics",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
     }
-    if native {
+    if totals.native {
         (coverage.native_incomplete_files, coverage.native_limited_files) = connection.query_row(
             "SELECT COALESCE(SUM(status='incomplete'),0),COALESCE(SUM(status='limited'),0) FROM native_analysis",
             [], |r| Ok((r.get(0)?,r.get(1)?)))?;

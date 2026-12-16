@@ -1,34 +1,30 @@
 // Purpose: 해석 증거·관계를 디스크 작업 집합에 기록하고 같은 세대에 공개.
 // Pattern: Simple Module.
 // Usage: resolve가 fact별 결과를 쓰고 읽기 cursor 종료 후 flush.
-// Related: crates/kodstar-core/src/application/analysis/resolve/mod.rs, crates/kodstar-core/src/infrastructure/index/schema.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/mod.rs, crates/kodstar-core/src/infrastructure/index/schema.rs.
 
-use crate::application::analysis::resolve::prepared::Publication;
 use crate::application::analysis::resolve::{FileContext, Lookup, identities};
 use crate::domain::diagnostics::{Error, Result};
 use crate::infrastructure::index::cached::Sql as Connection;
+use crate::infrastructure::index::dependencies::journal::Journal;
 use rusqlite::params;
 
-pub(super) fn reset(c: &Connection) -> Result<()> {
-    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS resolution_dependencies(fact_id INTEGER,kind TEXT,lookup_key TEXT,found INTEGER,PRIMARY KEY(fact_id,kind,lookup_key)) WITHOUT ROWID;
-      CREATE TEMP TABLE IF NOT EXISTS resolution_relationships(id INTEGER PRIMARY KEY,fact_id INTEGER,source_id INTEGER,target_id INTEGER,external_key TEXT,resolution TEXT,rule TEXT,reason TEXT);
-      DELETE FROM resolution_dependencies; DELETE FROM resolution_relationships;")?;
-    Ok(())
-}
+pub(super) fn flush(c: &Connection, full: bool, journal: Journal<'_>) -> Result<()> {
+    {
+        let _span = tracing::info_span!("publish_dependencies").entered();
+        journal.publish()?;
+    }
 
-pub(super) fn flush(c: &Connection) -> Result<()> {
-    crate::infrastructure::index::dependencies::publish(c)?;
-
-    flush_relationships(c)?;
+    flush_relationships(c, full)?;
 
     crate::infrastructure::index::dictionary::retire(c)?;
     crate::infrastructure::index::dictionary::routing::collect(c)?;
 
-    c.execute_batch("DELETE FROM resolution_dependencies; DELETE FROM relation_prior;")?;
+    c.execute_batch("DELETE FROM relation_prior;")?;
     Ok(())
 }
 
-pub(super) fn flush_relationships(c: &Connection) -> Result<()> {
+pub(super) fn flush_relationships(c: &Connection, full: bool) -> Result<()> {
     let pending: bool = c.cached_row(
         "SELECT EXISTS(SELECT 1 FROM resolution_relationships) OR EXISTS(SELECT 1 FROM relation_prior)",
         [],
@@ -37,8 +33,9 @@ pub(super) fn flush_relationships(c: &Connection) -> Result<()> {
     if !pending {
         return Ok(());
     }
+    let _span = tracing::info_span!("publish_relationships").entered();
     identities::publication(c)?;
-    crate::infrastructure::index::relations::publish(c)?;
+    crate::infrastructure::index::relations::publish(c, full)?;
     c.cached_execute("DELETE FROM resolution_relationships", [])?;
     Ok(())
 }
@@ -51,6 +48,7 @@ impl Lookup<'_, '_> {
         source: i64,
         expression: &str,
         merged: bool,
+        output: &super::prepared::Publications<'_>,
     ) -> Result<()> {
         if self.external_scope_id != 0 {
             return Err(Error::operation(
@@ -74,9 +72,9 @@ impl Lookup<'_, '_> {
             self.native_macro_candidates(context)?;
         }
         self.recovered_source_candidates(context)?;
-        self.prepared.expression(
-            fact,
-            format!(
+        self.dependency(
+            "expression",
+            &format!(
                 "{}:{}:{scope}:{expression}",
                 context.language.as_str(),
                 context.module
@@ -84,8 +82,6 @@ impl Lookup<'_, '_> {
             count > 0,
         )?;
         let ambiguous = count + external_count > 1;
-        // Only base relations are consumed during this phase. Other consumers run after flush.
-        let base = matches!(self.relation, "inherits" | "implements" | "mixes_in");
         if count > 0 {
             let state = if ambiguous {
                 "ambiguous"
@@ -101,11 +97,9 @@ impl Lookup<'_, '_> {
             } else {
                 None
             };
-            self.prepared.publish(
-                base,
-                Publication::Internal,
-                params![fact, source, state, self.rule, reason],
-            )?;
+            output
+                .internal
+                .execute(params![fact, source, state, self.rule, reason])?;
         }
         if external_count > 0 {
             let state = if ambiguous {
@@ -124,23 +118,17 @@ impl Lookup<'_, '_> {
             } else {
                 self.reason.unwrap_or("external target is not indexed")
             };
-            self.prepared.publish(
-                base,
-                Publication::External,
-                params![fact, source, state, self.rule, reason],
-            )?;
+            output
+                .external
+                .execute(params![fact, source, state, self.rule, reason])?;
         } else if count == 0 {
-            self.prepared.publish(
-                base,
-                Publication::Unresolved,
-                params![
-                    fact,
-                    source,
-                    self.rule,
-                    self.reason
-                        .unwrap_or("no matching binding or explicit module definition")
-                ],
-            )?;
+            output.unresolved.execute(params![
+                fact,
+                source,
+                self.rule,
+                self.reason
+                    .unwrap_or("no matching binding or explicit module definition")
+            ])?;
         }
         Ok(())
     }

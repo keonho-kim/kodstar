@@ -41,8 +41,7 @@ pub(in crate::application::analysis) fn prepare(
     if full || verify {
         return Ok(selection);
     }
-    let prior: Option<String> =
-        previous.query_row("SELECT checkpoint FROM metadata", [], |r| r.get(0))?;
+    let prior = crate::infrastructure::index::metadata::checkpoint(previous)?;
     let Some(prior) = prior else {
         return Ok(selection);
     };

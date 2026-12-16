@@ -12,7 +12,7 @@ use rusqlite::{
 fn legacy_shared(version: u32) -> Result<Connection> {
     let connection = super::super::tests::legacy()?;
     super::super::run(&connection, &Cancellation::default())?;
-    connection.execute_batch(include_str!("../fixtures/restore_v5.sql"))?;
+    connection.execute_batch(super::super::fixture::RESTORE)?;
     let key = if version == 2 {
         "hash BLOB PRIMARY KEY"
     } else {

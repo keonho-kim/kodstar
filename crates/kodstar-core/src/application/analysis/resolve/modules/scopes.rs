@@ -16,21 +16,27 @@ pub(in crate::application::analysis::resolve) fn reset(connection: &Connection) 
 }
 
 impl Lookup<'_, '_> {
-    pub(in crate::application::analysis::resolve) fn save_candidates(&mut self) -> Result<usize> {
+    pub(in crate::application::analysis::resolve) fn save_candidates(
+        &mut self,
+    ) -> Result<Option<usize>> {
         let scope = self.allocate_scope()?;
-        self.connection.cached_execute(
+        let count = self.connection.cached_execute(
             "INSERT INTO resolution_saved SELECT ?1,id FROM resolution_candidates",
             [scope],
         )?;
+        if count == 0 {
+            return Ok(None);
+        }
         self.connection
             .cached_execute("DELETE FROM resolution_candidates", [])?;
-        Ok(scope)
+        Ok(Some(scope))
     }
 
     pub(in crate::application::analysis::resolve) fn restore_candidates(
         &self,
-        scope: usize,
+        scope: Option<usize>,
     ) -> Result<()> {
+        let Some(scope) = scope else { return Ok(()) };
         self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT id FROM resolution_saved WHERE lookup_scope=?1",[scope])?;
         self.connection.cached_execute(
             "DELETE FROM resolution_saved WHERE lookup_scope=?1",

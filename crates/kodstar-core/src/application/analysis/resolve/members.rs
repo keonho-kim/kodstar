@@ -60,13 +60,15 @@ impl Lookup<'_, '_> {
             return Ok(());
         }
         self.rule = "explicit_owner_or_receiver_type";
+        if self.indexed_members(member)? {
+            return self.rust_targets();
+        }
         self.connection
             .cached_execute("DELETE FROM resolution_members", [])?;
+
         // UNION deduplicates cycles on disk. A declaration on a nearer type stops that branch.
-        self.connection.cached_execute(
-            include_str!("members.sql"),
-            rusqlite::params![member, keyed],
-        )?;
+        self.connection
+            .cached_execute(INHERITED, rusqlite::params![member, keyed])?;
         self.connection.cached_execute(
             "INSERT OR IGNORE INTO resolution_members
             SELECT m.id FROM resolution_candidates c CROSS JOIN symbols t ON t.id=c.id
@@ -76,7 +78,12 @@ impl Lookup<'_, '_> {
             AND mf.package_id=tf.package_id AND t.kind<>'file' AND t.language<>'scala'",
             [member],
         )?;
-        self.connection.execute_batch("DELETE FROM resolution_candidates; INSERT INTO resolution_candidates SELECT id FROM resolution_members;")?;
+        self.connection
+            .cached_execute("DELETE FROM resolution_candidates", [])?;
+        self.connection.cached_execute(
+            "INSERT INTO resolution_candidates SELECT id FROM resolution_members",
+            [],
+        )?;
         if let Some(arity) = arity {
             self.connection.cached_execute("DELETE FROM resolution_candidates WHERE id IN (SELECT id FROM symbols WHERE language='elixir' AND exported=0)",[])?;
             self.connection.cached_execute(
@@ -112,3 +119,21 @@ impl Lookup<'_, '_> {
         Ok(())
     }
 }
+
+pub(super) const INHERITED: &str = r#"WITH RECURSIVE owners(root,id) AS (
+                SELECT COALESCE(a.canonical_id,s.id),COALESCE(a.canonical_id,s.id)
+                FROM resolution_candidates c CROSS JOIN symbols_rows s ON s.id=c.id
+                LEFT JOIN symbol_aliases a ON a.symbol_id=s.id
+                UNION
+                SELECT o.root,r.target_id FROM owners o CROSS JOIN relationships r ON r.source_id=o.id
+                CROSS JOIN facts f ON f.id=r.fact_id
+                WHERE r.resolution='resolved' AND f.relation IN ('inherits','implements','mixes_in')
+                  AND NOT EXISTS(SELECT 1 FROM symbols m WHERE m.owner_id IN (
+                      SELECT symbol_id FROM symbol_aliases WHERE canonical_id=o.id
+                      UNION ALL SELECT o.id WHERE NOT EXISTS(SELECT 1 FROM symbol_aliases WHERE symbol_id=o.id)
+                  ) AND CASE WHEN ?2 THEN m.name_key ELSE m.name END=?1)
+             ) INSERT OR IGNORE INTO resolution_members
+               SELECT m.id FROM owners o CROSS JOIN symbols m WHERE m.owner_id IN (
+                   SELECT symbol_id FROM symbol_aliases WHERE canonical_id=o.id
+                   UNION ALL SELECT o.id WHERE NOT EXISTS(SELECT 1 FROM symbol_aliases WHERE symbol_id=o.id)
+               ) AND CASE WHEN ?2 THEN m.name_key ELSE m.name END=?1;"#;

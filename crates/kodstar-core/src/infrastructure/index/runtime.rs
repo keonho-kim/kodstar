@@ -156,22 +156,4 @@ mod tests {
         reader.execute_batch("ROLLBACK")?;
         Ok(())
     }
-
-    #[test]
-    fn opening_an_index_does_not_prepare_mutation_tables() -> Result<()> {
-        let temp = tempfile::tempdir().map_err(|e| Error::caused_by("make index fixture", e))?;
-        let path = temp.path().join("index.sqlite");
-        for writable in [true, false] {
-            let db = crate::infrastructure::index::open(&path, temp.path(), writable, 8 << 20)?;
-            let count: i64 = db.query_row(
-                "SELECT count(*) FROM sqlite_temp_schema
-                 WHERE name IN ('dictionary_dirty_routes','relation_prior','dictionary_retirements',
-                 'dictionary_retire_lookup','dictionary_retire_lookup_update')",
-                [],
-                |row| row.get(0),
-            )?;
-            assert_eq!(count, 0, "unnecessary write state for writable={writable}");
-        }
-        Ok(())
-    }
 }

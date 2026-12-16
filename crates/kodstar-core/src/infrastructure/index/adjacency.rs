@@ -1,7 +1,7 @@
 // Purpose: 탐색 정렬에 필요한 정점 위치·이름·경로만 ID로 정확 조회.
 // Pattern: Storage Projection.
 // Usage: query/traversal이 snapshot의 임시 view를 준비하고 이웃·대기열 정렬에 사용.
-// Related: crates/kodstar-core/src/infrastructure/index/records/symbols.sql, crates/kodstar-core/src/application/query/traversal/disk.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/records/mod.rs, crates/kodstar-core/src/application/query/traversal/disk.rs.
 
 use rusqlite::{Connection, Result};
 

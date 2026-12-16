@@ -63,7 +63,7 @@ impl ParseSession {
         for _ in 0..8 {
             if !tree.root_node().has_error()
                 && !(language == Language::Cpp
-                    && super::has_macro_functions(&tree, &prepared, cancel)?)
+                    && super::native_headers::has_macro_functions(&tree, &prepared, cancel)?)
             {
                 break;
             }

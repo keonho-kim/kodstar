@@ -6,7 +6,7 @@
 use super::*;
 
 #[test]
-fn optimization_rejects_malformed_stored_content_hashes() -> Result<()> {
+fn malformed_stored_content_hashes_are_rejected() -> Result<()> {
     let c = Connection::open_in_memory()?;
     c.execute_batch(
         "CREATE TABLE files(id INTEGER PRIMARY KEY,path BLOB,facts_hash BLOB,

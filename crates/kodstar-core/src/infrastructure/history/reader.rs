@@ -69,7 +69,7 @@ impl Repository {
     }
 
     pub(crate) fn has_checkout(&self) -> Result<bool> {
-        has_checkout(&self.connection)
+        super::checkout::plan::active(&self.connection)
     }
 
     pub(crate) fn check_binding(&self, identity: &str) -> Result<()> {
@@ -85,21 +85,12 @@ impl Repository {
     }
 }
 
-fn has_checkout(connection: &Connection) -> Result<bool> {
-    Ok(
-        connection.query_row("SELECT EXISTS(SELECT 1 FROM checkout)", [], |row| {
-            row.get(0)
-        })?,
-    )
-}
-
 pub(super) fn check_binding(connection: &Connection, expected: &str) -> Result<()> {
-    let identity: String =
-        connection.query_row("SELECT identity FROM repository", [], |r| r.get(0))?;
+    let identity = super::catalog::identity(connection)?;
     if identity != expected {
         return Err(Error::operation("bound repository changed"));
     }
-    if has_checkout(connection)? {
+    if super::checkout::plan::active(connection)? {
         return Err(Error::operation(
             "recovery_required: finish checkout locally",
         ));

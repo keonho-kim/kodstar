@@ -3,10 +3,7 @@
 // Usage: pipeline과 configuration 추출이 transaction 안에서 writer를 소유.
 // Related: crates/kodstar-core/src/infrastructure/index/fact_statements.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
-use super::{
-    FileRecord,
-    fact_statements::{Statements, Write},
-};
+use super::{FileRecord, fact_statements::Statements};
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::facts::Fact;
 use crate::domain::languages::Language;
@@ -26,6 +23,11 @@ pub(crate) struct FileFacts {
     pub(crate) addition: Option<super::append_reuse::RetainedRows>,
 }
 impl FileFacts {
+    // Retained rows and call-site edits need the row ID immediately.
+    fn can_batch(&self) -> bool {
+        !self.preserve && !self.call_reuse && self.addition.is_none()
+    }
+
     pub(crate) fn preserves_definitions(&self) -> bool {
         self.preserve
     }
@@ -59,7 +61,8 @@ impl<'conn> FactWriter<'conn> {
     }
     fn local_symbol(&mut self, file: i64, local: u32) -> Result<i64> {
         self.statements
-            .integer(Write::LocalSymbol, params![file, local])
+            .local_symbol
+            .integer(params![file, local])
             .map_err(|error| {
                 let kind = error.kind;
                 let mut wrapped = Error::caused_by("read file-local symbol for syntax fact", error);
@@ -67,6 +70,22 @@ impl<'conn> FactWriter<'conn> {
                 wrapped
             })
     }
+    pub(crate) fn persist_group(
+        &mut self,
+        context: &mut FileFacts,
+        facts: Vec<(Language, Fact)>,
+        cancel: &crate::domain::cancellation::Cancellation,
+    ) -> Result<()> {
+        if context.can_batch() {
+            self.statements.start_batches(facts.len())?;
+        }
+        for (language, fact) in facts {
+            cancel.check()?;
+            self.persist(context, language, fact)?;
+        }
+        self.statements.flush()
+    }
+
     pub(crate) fn persist(
         &mut self,
         context: &mut FileFacts,
@@ -82,41 +101,32 @@ impl<'conn> FactWriter<'conn> {
         match fact {
             Fact::Scope(scope) => {
                 if context.preserve {
-                    return self.statements.execute(
-                        Write::UpdateScope,
-                        params![
-                            scope.span.start_byte,
-                            scope.span.end_byte,
-                            file,
-                            scope.local_id
-                        ],
-                    );
-                }
-                self.statements.execute(
-                    Write::Scope,
-                    params![
-                        file,
-                        scope.local_id,
-                        scope.parent,
+                    return self.statements.update_scope.execute(params![
                         scope.span.start_byte,
-                        scope.span.end_byte
-                    ],
-                )?;
+                        scope.span.end_byte,
+                        file,
+                        scope.local_id
+                    ]);
+                }
+                self.statements.scope.execute(params![
+                    file,
+                    scope.local_id,
+                    scope.parent,
+                    scope.span.start_byte,
+                    scope.span.end_byte
+                ])?;
             }
             Fact::Definition(definition) => self.definition(context, language, definition)?,
             Fact::Binding(binding) => {
                 if context.preserve && binding.kind != "clang_call" {
                     if matches!(binding.kind, "function" | "go_signature") {
-                        self.statements.execute(
-                            Write::UpdateCallableSpan,
-                            params![
-                                binding.span.start_byte,
-                                binding.span.end_byte,
-                                file,
-                                binding.target,
-                                binding.kind
-                            ],
-                        )?;
+                        self.statements.update_callable_span.execute(params![
+                            binding.span.start_byte,
+                            binding.span.end_byte,
+                            file,
+                            binding.target,
+                            binding.kind
+                        ])?;
                     }
                     return Ok(());
                 }
@@ -133,8 +143,7 @@ impl<'conn> FactWriter<'conn> {
                 let type_name = self.atoms.optional(binding.type_name.as_deref())?;
                 let kind = self.atoms.intern(binding.kind)?;
                 let namespace = self.atoms.intern(namespace)?;
-                self.statements.execute(
-                    Write::Binding,
+                self.statements.binding.push(
                     params![
                         file,
                         binding.scope,
@@ -149,6 +158,7 @@ impl<'conn> FactWriter<'conn> {
                         binding.span.end_byte,
                         namespace
                     ],
+                    context.can_batch(),
                 )?;
             }
             Fact::Use(usage) => {
@@ -186,10 +196,12 @@ impl<'conn> FactWriter<'conn> {
                         if matches!(language, Language::C | Language::Cpp)
                             && usage.relation == crate::domain::relations::RelationKind::Calls
                         {
-                            self.statements.integer(
-                                Write::NativeCallModule,
-                                params![file, usage.scope, span.start_byte, span.end_byte],
-                            )?
+                            self.statements.native_call_module.integer(params![
+                                file,
+                                usage.scope,
+                                span.start_byte,
+                                span.end_byte
+                            ])?
                         } else {
                             0
                         },
@@ -198,19 +210,14 @@ impl<'conn> FactWriter<'conn> {
                         Some(matcher) => matcher,
                         slot @ None => slot.insert(super::body_reuse::Matcher::new(
                             self.connection,
-                            (self
-                                .connection
-                                .limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)?
-                                as usize)
-                                .saturating_sub(self.statements.memory_bytes()),
+                            self.statements.remaining(),
                         )?),
                     };
                     if matcher.matches(&values)? {
                         return Ok(());
                     }
                 }
-                self.statements.execute(
-                    Write::Usage,
+                self.statements.usage.push(
                     params![
                         file,
                         source,
@@ -227,6 +234,7 @@ impl<'conn> FactWriter<'conn> {
                         span.end_column,
                         language_id
                     ],
+                    context.can_batch(),
                 )?;
                 if context.call_reuse || context.addition.is_some() {
                     self.connection.execute(
@@ -242,14 +250,12 @@ impl<'conn> FactWriter<'conn> {
                 if context.preserve {
                     return Ok(());
                 }
-                self.statements.execute(
-                    if declaration_only {
-                        Write::DeclaredModule
-                    } else {
-                        Write::Module
-                    },
-                    params![self.atoms.intern(&name)?, file],
-                )?;
+                let update = if declaration_only {
+                    &self.statements.declared_module
+                } else {
+                    &self.statements.module
+                };
+                update.execute(params![self.atoms.intern(&name)?, file])?;
                 if !declaration_only {
                     context.module = name;
                 }

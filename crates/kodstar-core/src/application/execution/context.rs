@@ -253,11 +253,8 @@ impl<'a> Context<'a> {
                 Err(error) if self.intent.diagnostic() => {
                     if let Some(state) = &mut project.selected.history {
                         state.analysis_error = Some(error.to_string());
-                        state.analysis_checkpoint = project.connection.query_row(
-                            "SELECT checkpoint FROM metadata",
-                            [],
-                            |r| r.get(0),
-                        )?;
+                        state.analysis_checkpoint =
+                            index::metadata::checkpoint(&project.connection)?;
                     }
                     project.cache.touch()?;
                     return Ok(());
@@ -276,11 +273,7 @@ impl<'a> Context<'a> {
             } else {
                 project.repository.state()?
             };
-            let (checkpoint, error) = project.connection.query_row(
-                "SELECT checkpoint,last_error FROM metadata WHERE singleton=1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
+            let (checkpoint, error) = index::metadata::outcome(&project.connection)?;
             state.analysis_checkpoint = checkpoint;
             state.analysis_error = error;
             project.selected.history = Some(state);
@@ -307,13 +300,9 @@ impl<'a> Context<'a> {
         cancel.check()?;
         index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
         let snapshot = project.connection.unchecked_transaction()?;
-        let (generation, indexed_at) = index::require_committed(&snapshot)?;
+        let (generation, indexed_at, relation_registry_version) =
+            index::require_committed(&snapshot)?;
         let coverage = index::coverage(&snapshot)?;
-        let relation_registry_version = snapshot.query_row(
-            "SELECT relation_registry_version FROM metadata WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )?;
         let metadata = QueryMetadata {
             history: project.selected.history.clone(),
             maintenance: project.maintenance.clone(),

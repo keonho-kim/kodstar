@@ -168,3 +168,57 @@ fn higher_priority_javascript_candidates_invalidate_existing_imports() -> TestRe
     }
     Ok(())
 }
+
+#[test]
+fn rust_function_changes_keep_unrelated_impls_and_recheck_missing_imports() -> TestResult {
+    let p = Project::new()?;
+    p.write("api.rs", "pub fn old() {}")?;
+    p.write(
+        "caller.rs",
+        "use crate::api::{old, future}; fn caller() { old(); future(); }",
+    )?;
+    p.write(
+        "stable.rs",
+        "struct Stable; impl Stable { fn run() { local(); } } fn local() {}",
+    )?;
+    let original = p.build(false)?;
+    let before = packed_mutations::mark_relationship_ids(&original, "stable.rs")?;
+    p.write(
+        "api.rs",
+        "pub fn future() { let value = 1; helper(value); } fn helper(x: i32) {}",
+    )?;
+    let partial = p.build(false)?;
+    assert_eq!(
+        packed_mutations::relationship_ids(&partial, "stable.rs")?,
+        before
+    );
+    assert_eq!(
+        normalized_index(&partial)?,
+        normalized_index(&p.build(true)?)?
+    );
+    Ok(())
+}
+
+#[test]
+fn rust_import_and_type_edits_match_clean_resolution_after_a_function_rename() -> TestResult {
+    let p = Project::new()?;
+    p.write("one.rs", "pub fn run() {}")?;
+    p.write("two.rs", "pub fn run() {}")?;
+    p.write("api.rs", "use crate::one::run; pub fn first() { run(); }")?;
+    p.write("facade.rs", "pub use crate::api::*;")?;
+    p.write(
+        "caller.rs",
+        "use crate::facade::*; struct Client; impl Client { fn call() { first(); second(); } }",
+    )?;
+    p.build(false)?;
+    for edit in [
+        "use crate::one::run; pub fn second() { run(); }",
+        "use crate::two::run; pub fn first() { run(); }",
+        "pub struct Service; impl Service { fn run() {} } pub fn first() { Service::run(); }",
+    ] {
+        p.write("api.rs", edit)?;
+        let updated = normalized_index(&p.build(false)?)?;
+        assert_eq!(updated, normalized_index(&p.build(true)?)?);
+    }
+    Ok(())
+}

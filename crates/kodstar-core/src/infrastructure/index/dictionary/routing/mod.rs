@@ -1,7 +1,7 @@
 // Purpose: 고정 ID 그룹별 압축 블록 대응의 정확 조회·차이 갱신.
 // Pattern: Paged Routing.
 // Usage: dictionary 공개·회수·virtual table이 같은 transaction에서 호출.
-// Related: crates/kodstar-core/src/infrastructure/index/dictionary/routing/codec.rs, crates/kodstar-core/src/infrastructure/index/dictionary/schema.sql.
+// Related: crates/kodstar-core/src/infrastructure/index/dictionary/routing/codec.rs, crates/kodstar-core/src/infrastructure/index/dictionary/mod.rs.
 
 mod codec;
 #[cfg(test)]
@@ -60,8 +60,8 @@ pub(super) fn update(c: &Connection, block: i64, old: &[i64], new: &[i64]) -> Re
         .chain(new)
         .map(|id| (id - 1) / WIDTH)
         .collect::<BTreeSet<_>>();
-    let mut read = c.prepare("SELECT payload FROM dictionary_routes WHERE id=?1")?;
-    let mut write=c.prepare("INSERT INTO dictionary_routes(id,payload,last_id) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,last_id=excluded.last_id WHERE dictionary_routes.payload<>excluded.payload")?;
+    let mut read = c.prepare_cached("SELECT payload FROM dictionary_routes WHERE id=?1")?;
+    let mut write=c.prepare_cached("INSERT INTO dictionary_routes(id,payload,last_id) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,last_id=excluded.last_id WHERE dictionary_routes.payload<>excluded.payload")?;
     for group in groups {
         let mut page = read
             .query_row([group], |r| codec::decode(r.get_ref(0)?.as_blob()?))
@@ -83,7 +83,8 @@ pub(super) fn update(c: &Connection, block: i64, old: &[i64], new: &[i64]) -> Re
             .transpose()?
             .unwrap_or(0);
         if write.execute(params![group, codec::encode(&page), last])? > 0 {
-            c.execute(
+            super::super::packed::statements::execute(
+                c,
                 "INSERT OR IGNORE INTO dictionary_dirty_routes VALUES(?1)",
                 [group],
             )?;

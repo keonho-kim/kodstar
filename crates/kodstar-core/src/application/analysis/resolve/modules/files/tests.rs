@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/application/analysis/resolve/modules/files.rs, crates/kodstar-core/src/infrastructure/index/mod.rs.
 
 use super::*;
-use crate::application::analysis::resolve::{prepared::Prepared, publication};
+use crate::application::analysis::resolve::prepared::Prepared;
 use crate::domain::resolve::namespaces::Namespace;
 use crate::infrastructure::index::{self, FileRecord, cached::Sql};
 
@@ -34,8 +34,7 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
         .persist(&sql)?;
     }
     c.execute_batch("COMMIT")?;
-    c.execute_batch(include_str!("../../staging.sql"))?;
-    publication::reset(&sql)?;
+    c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
     drop(sql);
     let mut calls = 0;
     c.progress_handler(
@@ -48,6 +47,7 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
     let sql = Sql::new(&c)?;
     let prepared = Prepared::new(&c)?;
     let context = FileContext {
+        package_id: 0,
         id: 1,
         language: Language::Rust,
         input_format: Some(Language::Rust),
@@ -56,26 +56,8 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
         path: "lib.rs".into(),
         declared_namespace: String::new(),
     };
-    let mut lookup = Lookup {
-        connection: &sql,
-        fact: None,
-        source: None,
-        relation: "references",
-        external_scope_id: 0,
-        scope_sequence: 0,
-        external_present: false,
-        reason: None,
-        rule: "lexical_binding",
-        source_override: None,
-        member_depth: 0,
-        candidate_only: false,
-        language: Language::Rust,
-        namespace: Namespace::Any,
-        receiver: false,
-        ruby_side_checked: false,
-        ruby_side: None,
-        prepared: &prepared,
-    };
+    let mut lookup = Lookup::new(&sql, &prepared, &context, None, None, "references", "");
+    lookup.namespace = Namespace::Any;
     lookup.module_files(&context, 0, "crate::module999", 0)?;
     drop(prepared);
     drop(sql);

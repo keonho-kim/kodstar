@@ -5,12 +5,11 @@
 
 use super::{Relation, codec, routing, sets};
 use rusqlite::{Connection, Result, Statement, params};
-use serde::{Serialize, Serializer, ser::SerializeSeq};
 
 pub(super) struct Writer<'a> {
     connection: &'a Connection,
-    pack: Statement<'a>,
-    remove_ids: Statement<'a>,
+    previous: Statement<'a>,
+    remove_id: Statement<'a>,
     remove_block: Statement<'a>,
     block: Statement<'a>,
     ids: Statement<'a>,
@@ -21,54 +20,54 @@ impl<'a> Writer<'a> {
     pub fn new(c: &'a Connection) -> Result<Self> {
         Ok(Self {
             connection: c,
-            pack: c.prepare("SELECT jsonb(?1)")?,
-            remove_ids: c.prepare(&format!("DELETE FROM relation_id_ranges WHERE block=?2 AND (first,last) NOT IN ({})", super::addresses::RANGES))?,
+            previous: c.prepare("SELECT first,last FROM relation_id_ranges WHERE block=?1")?,
+            remove_id: c.prepare("DELETE FROM relation_id_ranges WHERE first=?1 AND block=?2")?,
             remove_block: c.prepare("DELETE FROM relation_blocks WHERE id=?1")?,
             block: c.prepare("INSERT INTO relation_blocks(id,file_id,source_id,count,payload,routes) VALUES(nullif(?1,0),?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET count=excluded.count,payload=excluded.payload,routes=excluded.routes WHERE relation_blocks.count<>excluded.count OR relation_blocks.payload<>excluded.payload OR relation_blocks.routes<>excluded.routes")?,
-            ids: c.prepare(&format!("INSERT OR IGNORE INTO relation_id_ranges SELECT first,last,?2 FROM ({})", super::addresses::RANGES))?,
+            ids: c.prepare("INSERT OR IGNORE INTO relation_id_ranges(first,last,block) VALUES(?1,?2,?3)")?,
             sets: sets::Writer::new(c)?,
         })
     }
 
+    pub(super) fn encode(&mut self, rows: &[Relation]) -> Result<(Vec<u8>, Vec<u8>)> {
+        Ok((codec::encode(rows, &mut self.sets)?, routing::encode(rows)?))
+    }
+
     pub fn store(&mut self, block: i64, file: i64, source: i64, rows: &[Relation]) -> Result<i64> {
-        let routes = serde_json::to_string(&Ids(rows))
-            .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
-        let packed = self.pack.query_row([&routes], |r| r.get::<_, Vec<u8>>(0));
-        self.pack.clear_bindings();
-        let routes = packed?;
+        let ranges = super::addresses::ranges(rows.iter().map(|row| row.id))?;
         if block != 0 {
-            self.remove_ids.execute(params![routes, block])?;
+            // Close the read cursor before changing its index. Unchanged mappings stay live.
+            let mut stale = smallvec::SmallVec::<[i64; 4]>::new();
+            let mut previous = self.previous.query([block])?;
+            while let Some(row) = previous.next()? {
+                let pair = (row.get(0)?, row.get(1)?);
+                if ranges.binary_search(&pair).is_err() {
+                    if stale.len() >= 128 {
+                        return Err(super::invalid());
+                    }
+                    stale.push(pair.0);
+                }
+            }
+            drop(previous);
+            for first in stale {
+                self.remove_id.execute(params![first, block])?;
+            }
         }
         if rows.is_empty() {
             self.remove_block.execute([block])?;
             return Ok(block);
         }
-        self.block.execute(params![
-            block,
-            file,
-            source,
-            rows.len(),
-            codec::encode(rows, &mut self.sets)?,
-            routing::encode(rows)?
-        ])?;
+        let (payload, routes) = self.encode(rows)?;
+        self.block
+            .execute(params![block, file, source, rows.len(), payload, routes])?;
         let block = if block == 0 {
             self.connection.last_insert_rowid()
         } else {
             block
         };
-        // Retain equal mappings and routes; only changed entries reach SQLite's writer.
-        self.ids.execute(params![routes, block])?;
-        Ok(block)
-    }
-}
-
-struct Ids<'a>(&'a [Relation]);
-impl Serialize for Ids<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for row in self.0 {
-            sequence.serialize_element(&[row.id])?;
+        for (first, last) in ranges {
+            self.ids.execute(params![first, last, block])?;
         }
-        sequence.end()
+        Ok(block)
     }
 }

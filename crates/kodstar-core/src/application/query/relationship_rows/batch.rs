@@ -6,7 +6,7 @@
 use super::{Reader, StoredRelationship};
 use crate::{
     domain::{cancellation::Cancellation, diagnostics::Result},
-    infrastructure::index::BATCH_IDS,
+    infrastructure::index::{ID_BATCH_SIZE, batch_ids},
 };
 use rusqlite::params_from_iter;
 use std::sync::Arc;
@@ -24,8 +24,9 @@ impl Reader<'_> {
             return Ok(());
         }
         if self.batch_statement.is_none() {
+            let input = batch_ids();
             self.batch_statement = Some(self.connection.prepare(&format!(
-                "{BATCH_IDS} SELECT f.relation,
+                "{input} SELECT f.relation,
                 fi.display_path,fi.path,f.start_byte,f.end_byte,f.line,f.column_byte,f.end_line,
                 f.end_column_byte,f.condition,f.type_only,f.expression,f.id
                 FROM facts f JOIN files fi ON fi.id=f.file_id
@@ -55,7 +56,7 @@ impl Reader<'_> {
         symbols.sort_unstable();
         symbols.dedup();
         self.symbols.prefetch(&symbols, cancel)?;
-        let parameters = std::array::from_fn::<_, 64, _>(|at| facts.get(at).copied());
+        let parameters = std::array::from_fn::<_, ID_BATCH_SIZE, _>(|at| facts.get(at).copied());
         let mut rows = self
             .batch_statement
             .as_mut()

@@ -1,7 +1,7 @@
 // Purpose: 바이트 한도가 고정된 소스 청크의 저장·복원과 중복 제거.
 // Pattern: Storage Adapter.
 // Usage: capture·checkout·analysis 입력이 blob을 스트리밍.
-// Related: crates/kodstar-core/src/infrastructure/history/schema.sql.
+// Related: crates/kodstar-core/src/infrastructure/history/schema.rs.
 
 use crate::domain::{
     cancellation::Cancellation,

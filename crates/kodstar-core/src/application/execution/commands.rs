@@ -106,7 +106,7 @@ impl Engine {
     }
 }
 
-pub(crate) struct Init<'a> {
+pub(in crate::application) struct Init<'a> {
     pub options: &'a InitOptions,
     pub progress: &'a mut dyn FnMut(&Progress) -> Result<()>,
 }
@@ -127,7 +127,7 @@ impl CommandHandler for Init<'_> {
     }
 }
 
-pub(crate) struct Cache<'a> {
+pub(in crate::application) struct Cache<'a> {
     pub request: CacheRequest,
     pub refresh: Refresh,
     pub sink: &'a mut dyn QuerySink,
@@ -166,7 +166,7 @@ impl CommandHandler for Cache<'_> {
     }
 }
 
-pub(crate) struct Watch<'a> {
+pub(in crate::application) struct Watch<'a> {
     pub sink: &'a mut dyn QuerySink,
 }
 impl CommandHandler for Watch<'_> {

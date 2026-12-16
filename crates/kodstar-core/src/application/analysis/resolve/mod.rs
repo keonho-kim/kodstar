@@ -12,7 +12,6 @@ mod cxx;
 mod dispatch;
 mod ejs;
 mod external_scopes;
-mod fact_batch;
 mod facts;
 mod field_types;
 mod go;
@@ -52,7 +51,6 @@ use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use crate::infrastructure::cache::paths::path_from_bytes;
 use crate::infrastructure::index::cached::Sql as Connection;
-use rusqlite::params;
 use std::path::PathBuf;
 
 struct FileContext {
@@ -61,6 +59,7 @@ struct FileContext {
     input_format: Option<Language>,
     module: String,
     package: String,
+    package_id: i64,
     path: PathBuf,
     declared_namespace: String,
 }
@@ -94,47 +93,56 @@ pub(crate) fn run(
         )?;
         crate::infrastructure::index::dependencies::clear_all(connection)?;
     } else {
+        let _span = tracing::info_span!("select_affected").entered();
         crate::infrastructure::index::invalidation::prepare_partial(connection)?;
     }
-    connection.execute_batch(include_str!("staging.sql"))?;
+    connection.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
     crate::application::analysis::resolve::modules::scopes::reset(connection)?;
     ejs::diagnostics(connection)?;
-    connection.execute_batch(include_str!("path_caches.sql"))?;
-    publication::reset(connection)?;
+    connection.execute_batch(crate::application::analysis::resolve::preparation::PATH_CACHES)?;
     crate::application::analysis::resolve::python::mro::reset(connection)?;
     crate::application::analysis::resolve::php::members::reset(connection)?;
-    let prepared = prepared::Prepared::new(connection.connection())?;
+    let mut prepared = prepared::Prepared::new(connection.connection())?;
     native_macros::diagnostics(connection, prepared.native_macros)?;
-    preparation::run(connection, cancel, &prepared, all)?;
+    {
+        let _span = tracing::info_span!("prepare_lookup").entered();
+        preparation::run(connection, cancel, &prepared, all)?;
+    }
     clang::prepare(connection)?;
     http::prepare(connection, cancel, &prepared)?;
     native_macros::requirements::validate(connection, cancel)?;
     prepared
         .partial_sources
         .set(source_quality::prepare(connection)?);
-    connection.execute_batch(include_str!("lisp/packages.sql"))?;
+    connection.execute_batch(lisp::PACKAGES)?;
     let merged: bool =
         connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbol_aliases)", [], |r| {
             r.get(0)
         })?;
 
     progress(&crate::domain::results::Progress::phase("resolve"))?;
-    facts::run(connection, cancel, &prepared, merged, !all, progress)?;
-    prepared.flush_dependencies()?;
-    prepared.report();
-
-    publication::flush(connection)?;
+    facts::run(connection, cancel, &mut prepared, merged, all, progress)?;
+    // Drop candidate tables and fixed statements before writing index pages.
+    publication::flush(connection, all, prepared.finish(connection))?;
 
     progress(&crate::domain::results::Progress::phase("dispatch"))?;
-    if all {
-        crate::application::analysis::resolve::go::interfaces::run(connection, cancel)?;
-
-        dispatch::run(connection, cancel, false)?;
-
-        crate::application::analysis::resolve::go::interfaces::dispatch(connection, cancel, false)?;
-    } else {
-        dispatch::run(connection, cancel, true)?;
-        crate::application::analysis::resolve::go::interfaces::refresh_calls(connection, cancel)?;
+    // Method sets can only start at a Go symbol, including embedded inputs.
+    let go: bool = connection.cached_row(
+        "SELECT EXISTS(SELECT 1 FROM symbols_rows
+         WHERE language=(SELECT id FROM atoms WHERE value='go'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if go && all {
+        go::interfaces::run(connection, cancel)?;
+    }
+    dispatch::run(connection, cancel, !all)?;
+    if go {
+        if all {
+            go::interfaces::dispatch(connection, cancel, false)?;
+        } else {
+            go::interfaces::refresh_calls(connection, cancel)?;
+        }
     }
     // A live route page is nonempty by schema and the routing writer's invariant.
     // Existence needs no decoding of all block IDs in that page.
@@ -148,8 +156,8 @@ fn context(
     file: i64,
     language: Option<Language>,
 ) -> Result<Option<FileContext>> {
-    let record: (String, String, String, Vec<u8>, String) = connection.cached_row(
-        "SELECT language,module,package,path,declared_module FROM files WHERE id=?1",
+    let record: (String, String, String, Vec<u8>, String, i64) = connection.cached_row(
+        "SELECT language,module,package,path,declared_module,package_id FROM files WHERE id=?1",
         [file],
         |row| {
             Ok((
@@ -158,6 +166,7 @@ fn context(
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
+                row.get(5)?,
             ))
         },
     )?;
@@ -171,6 +180,7 @@ fn context(
         input_format,
         module: record.1,
         package: record.2,
+        package_id: record.5,
         path: path_from_bytes(&record.3)?,
         declared_namespace: record.4,
     }))
@@ -178,6 +188,8 @@ fn context(
 
 struct Lookup<'conn, 'operation> {
     connection: &'operation Connection<'conn>,
+    // A lookup can visit other files. Evidence always belongs to its input file.
+    origin_file: i64,
     fact: Option<i64>,
     source: Option<i64>,
     relation: &'operation str,
@@ -193,15 +205,17 @@ struct Lookup<'conn, 'operation> {
     namespace: crate::domain::resolve::namespaces::Namespace,
     receiver: bool,
     ruby_side_checked: bool,
-    ruby_side: Option<ruby::Side>,
+    ruby_side: Option<ruby::side::Side>,
     prepared: &'operation prepared::Prepared<'conn>,
 }
 
 impl Lookup<'_, '_> {
     fn dependency(&self, kind: &str, key: &str, found: bool) -> Result<()> {
         let Some(fact) = self.fact else { return Ok(()) };
-        self.prepared.dependency(params![fact, kind, key, found])?;
-        Ok(())
+        self.prepared
+            .journal
+            .borrow_mut()
+            .record(self.origin_file, fact, kind, key, found)
     }
 }
 
@@ -220,6 +234,7 @@ impl<'conn, 'operation> Lookup<'conn, 'operation> {
             connection,
             prepared,
             source,
+            origin_file: context.id,
             fact,
             relation,
             external_scope_id: 0,

@@ -125,10 +125,24 @@ def main(binary):
         subprocess.run([installed, "init", "--yes", "--verbose", "false"], env=env,
                        cwd=other, check=True, stdout=subprocess.PIPE, timeout=30)
         # Exercise a real format upgrade without changing the registered identity.
-        fixture = Path(__file__).resolve().parents[2] / (
-            "crates/kodstar-core/src/infrastructure/history/maintenance/fixtures/restore_v5.sql")
         with closing(sqlite3.connect(other / ".kodstar/repository.sqlite")) as db:
-            db.executescript(fixture.read_text())
+            db.executescript("""
+                PRAGMA foreign_keys=OFF;
+                CREATE TEMP TABLE saved_entries AS SELECT * FROM entries;
+                DROP TRIGGER entries_insert;
+                DROP VIEW entries;
+                DROP TABLE entry_rows;
+                DROP TABLE paths;
+                CREATE TABLE entries(checkpoint INTEGER NOT NULL REFERENCES checkpoints(id),path BLOB NOT NULL,blob INTEGER REFERENCES blobs(id),mode INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(checkpoint,path)) WITHOUT ROWID;
+                INSERT INTO entries SELECT * FROM saved_entries;
+                DROP TABLE saved_entries;
+                CREATE INDEX entries_path ON entries(path,checkpoint);
+                CREATE TABLE saved_blobs(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,size INTEGER NOT NULL DEFAULT 0);
+                INSERT INTO saved_blobs SELECT id,lower(hex(hash)),size FROM blobs;
+                DROP TABLE blobs;
+                ALTER TABLE saved_blobs RENAME TO blobs;
+                PRAGMA foreign_keys=ON;
+            """)
             db.execute("PRAGMA user_version=5")
         with session(installed, other, env, "write") as call:
             call("history", action="upgrade", fail=True)

@@ -1,7 +1,7 @@
 // Purpose: 저장된 Unix 경로 바이트의 표시 문자열을 중복 저장 없이 계산.
 // Pattern: SQLite Scalar Adapter.
 // Usage: index 연결이 schema를 읽기 전에 등록.
-// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/infrastructure/index/schema.sql.
+// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/infrastructure/index/schema.rs.
 
 use rusqlite::{Connection, Result, functions::FunctionFlags};
 

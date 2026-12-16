@@ -37,7 +37,7 @@ fn check(
     let metadata = fs::symlink_metadata(&absolute)
         .map_err(|e| Error::io("inspect checkout directory", &absolute, e))?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Ok(repository.connection.query_row("SELECT EXISTS(SELECT 1 FROM checkout_files WHERE path=?1 AND before_blob IS NOT NULL AND after_blob IS NULL)",[path_bytes(path)],|r|r.get(0))?);
+        return super::plan::will_remove(&repository.connection, &path_bytes(path));
     }
     for entry in fs::read_dir(&absolute)
         .map_err(|e| Error::io("inspect checkout directory contents", &absolute, e))?

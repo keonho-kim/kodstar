@@ -67,7 +67,7 @@ impl Lookup<'_, '_> {
         };
         let name_filter = candidate_name_guard(context.language);
         self.connection.cached_execute(
-            &include_str!("candidates.sql").replace("/* indexed name guard */", name_filter),
+            &CANDIDATES.replace("/* indexed name guard */", name_filter),
             params![
                 head,
                 depth,
@@ -93,13 +93,18 @@ impl Lookup<'_, '_> {
             }
             return Ok(());
         }
-        if !self.prepared.module_exports {
+        let rust_key = (self.language == crate::domain::languages::Language::Rust)
+            .then(|| context.language.lookup_key(head));
+        if !self.prepared.module_exports
+            || match rust_key.as_deref() {
+                Some(key) => !self.rust_export_possible(depth, head, key)?,
+                None => false,
+            }
+        {
             self.rule = "explicit_module_export";
             return self.component_default(head, depth);
         }
         // Explicit names win over star exports. Star exports never forward `default`.
-        let rust_key = (self.language == crate::domain::languages::Language::Rust)
-            .then(|| context.language.lookup_key(head));
         if let Some(record) = self.single_export(head, rust_key.as_deref(), depth)? {
             self.resolve_export(context, &record, head, tail, depth)?;
             self.component_default(head, depth)?;
@@ -293,3 +298,15 @@ impl Lookup<'_, '_> {
         Ok(())
     }
 }
+
+const CANDIDATES: &str = r#"INSERT OR IGNORE INTO resolution_candidates
+SELECT s.id FROM symbols s JOIN resolution_modules m ON m.id=s.file_id
+JOIN symbols o ON o.id=s.owner_id
+WHERE /* indexed name guard */ m.depth=?2 AND (s.name=?1 OR s.language IN ('rust','kotlin') AND s.name_key=?4) AND o.kind_id IN (SELECT id FROM atoms WHERE value IN ('file','module'))
+AND (s.language NOT IN ('javascript','typescript','erlang','elixir','go') OR s.exported=1)
+AND (s.language<>'rust' OR s.kind<>'macro')
+AND (s.language<>'erlang' OR EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.namespace IN ('any',?6)))
+AND (s.language<>'zig' OR s.exported=1 OR s.file_id=?5)
+AND (s.language<>'swift' OR s.exported=1 OR EXISTS(SELECT 1 FROM files caller JOIN files target ON target.id=s.file_id WHERE caller.id=?5 AND caller.module=target.module AND caller.package=target.package))
+AND (?3 IS NULL OR EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.kind='elixir_function' AND CAST(b.imported_name AS INTEGER)<=?3 AND CAST(b.module_name AS INTEGER)>=?3))
+AND ((o.kind='file' AND NOT EXISTS(SELECT 1 FROM resolution_module_owners n WHERE n.depth=m.depth AND n.file_id=s.file_id)) OR o.id IN (SELECT owner_id FROM resolution_module_owners WHERE depth=m.depth AND file_id=s.file_id))"#;

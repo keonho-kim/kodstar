@@ -3,13 +3,13 @@
 // Usage: checkout이 쓰기 전과 중단 복구 시 상태를 확인.
 // Related: crates/kodstar-core/src/infrastructure/history/checkout/files.rs.
 
+use super::plan;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
 use crate::infrastructure::cache::paths::{path_bytes, path_from_bytes};
 use crate::infrastructure::history::{Repository, content::blobs, paths};
-use rusqlite::OptionalExtension;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -26,15 +26,13 @@ pub(crate) fn preflight(repository: &Repository, cancel: &Cancellation) -> Resul
             return Err(Error::operation("checkout staging contains unknown data"));
         }
     }
-    let mut statement=repository.connection.prepare("SELECT path,before_blob,before_mode,before_kind,after_blob,after_mode,after_kind FROM checkout_files ORDER BY path")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
+    plan::visit(&repository.connection, plan::Order::Preflight, |row| {
         cancel.check()?;
-        let path = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
+        let path = path_from_bytes(&row.path)?;
         paths::relative(&path)?;
         #[cfg(unix)]
         same_filesystem(repository, &path)?;
-        let before: Option<i64> = row.get(1)?;
+        let before = row.before_blob;
         let directory_removal = before.is_none()
             && fs::symlink_metadata(repository.root.join(&path))
                 .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
@@ -57,7 +55,7 @@ pub(crate) fn preflight(repository: &Repository, cancel: &Cancellation) -> Resul
             if let Ok(metadata) = fs::symlink_metadata(repository.root.join(parent))
                 && (!metadata.is_dir() || metadata.file_type().is_symlink())
             {
-                let removed:bool=repository.connection.query_row("SELECT EXISTS(SELECT 1 FROM checkout_files WHERE path=?1 AND before_blob IS NOT NULL AND after_blob IS NULL)",[path_bytes(parent)],|r|r.get(0))?;
+                let removed = plan::will_remove(&repository.connection, &path_bytes(parent))?;
                 if !removed {
                     return Err(Error::operation(
                         "checkout parent conflicts with an existing file or symlink",
@@ -72,8 +70,8 @@ pub(crate) fn preflight(repository: &Repository, cancel: &Cancellation) -> Resul
                 repository,
                 &path,
                 before,
-                row.get(2)?,
-                row.get::<_, Option<String>>(3)?.as_deref(),
+                plan::mode(row.before_mode)?,
+                row.before_kind.as_deref(),
                 cancel,
             )?
         {
@@ -82,8 +80,8 @@ pub(crate) fn preflight(repository: &Repository, cancel: &Cancellation) -> Resul
                 path.display()
             )));
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(unix)]
@@ -130,26 +128,30 @@ pub(super) fn verify_completed(
     only_completed: bool,
     cancel: &Cancellation,
 ) -> Result<()> {
-    let mut statement=repository.connection.prepare("SELECT path,after_blob,after_mode,after_kind FROM checkout_files WHERE ?1=0 OR done=1 ORDER BY path")?;
-    let mut rows = statement.query([only_completed])?;
-    while let Some(row) = rows.next()? {
-        cancel.check()?;
-        let path = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
-        if !matches(
-            repository,
-            &path,
-            row.get(1)?,
-            row.get(2)?,
-            row.get::<_, Option<String>>(3)?.as_deref(),
-            cancel,
-        )? {
-            return Err(Error::operation(format!(
-                "completed checkout file changed; recovery stopped: {}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
+    plan::visit(
+        &repository.connection,
+        plan::Order::Verify {
+            completed_only: only_completed,
+        },
+        |row| {
+            cancel.check()?;
+            let path = path_from_bytes(&row.path)?;
+            if !matches(
+                repository,
+                &path,
+                row.after_blob,
+                plan::mode(row.after_mode)?,
+                row.after_kind.as_deref(),
+                cancel,
+            )? {
+                return Err(Error::operation(format!(
+                    "completed checkout file changed; recovery stopped: {}",
+                    path.display()
+                )));
+            }
+            Ok(())
+        },
+    )
 }
 
 pub(super) fn matches(
@@ -177,10 +179,7 @@ pub(super) fn matches(
     let Some(blob) = blob else {
         return Ok(metadata.is_dir() && !metadata.file_type().is_symlink());
     };
-    let expected: Option<Vec<u8>> = repository
-        .connection
-        .query_row("SELECT hash FROM blobs WHERE id=?1", [blob], |r| r.get(0))
-        .optional()?;
+    let expected = plan::hash(&repository.connection, blob)?;
     let Some(expected) = expected else {
         return Err(Error::operation("checkout references missing content"));
     };

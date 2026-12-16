@@ -16,6 +16,9 @@ impl Lookup<'_, '_> {
         name: &str,
         depth: usize,
     ) -> Result<bool> {
+        if self.prepared.lexical.borrow().no_wildcard(context.id) {
+            return Ok(false);
+        }
         for _ in 0..1025 {
             if context.language == Language::Go {
                 let mut defaults=self.connection.cached_prepare("SELECT module_name FROM bindings WHERE file_id=?1 AND scope_id=?2 AND kind='go_import' ORDER BY id")?;

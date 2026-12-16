@@ -71,7 +71,7 @@ impl Entry {
         &self,
         max_bytes: usize,
         cancel: &Cancellation,
-        workspace: &mut super::ReadWorkspace,
+        workspace: &mut super::super::content::chunk_read::ReadWorkspace,
     ) -> Result<Vec<u8>> {
         super::super::content::blobs::read_in(
             &self.connection,

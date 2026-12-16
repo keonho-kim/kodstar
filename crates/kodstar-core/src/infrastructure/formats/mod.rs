@@ -12,8 +12,10 @@ pub(crate) mod htmx;
 pub(crate) mod markup;
 mod xml;
 
+pub(crate) use auxiliary::configuration::{
+    extract as extract_configuration, recognized as is_configuration,
+};
 pub(crate) use auxiliary::{extract as extract_auxiliary, language as auxiliary_language};
-pub(crate) use auxiliary::{extract_configuration, is_configuration};
 pub(crate) use components::extract as extract_component;
 
 use std::path::Path;

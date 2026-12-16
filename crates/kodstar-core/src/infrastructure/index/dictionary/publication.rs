@@ -1,6 +1,6 @@
-// Purpose: 정렬된 key staging을 한 블록씩 합치며 안정 ID를 매핑.
+// Purpose: 정렬된 조회 키를 한 블록씩 합치고 안정 ID를 할당.
 // Pattern: Streaming Merge.
-// Usage: dependencies가 생성된 dictionary_pending을 소비하고 제거.
+// Usage: dependencies가 생성된 ID를 직접 사용하거나 dictionary_pending을 소비.
 // Related: crates/kodstar-core/src/infrastructure/index/dictionary/mod.rs, crates/kodstar-core/src/infrastructure/index/dependencies/mod.rs.
 
 use super::super::packed::codec::invalid;
@@ -87,43 +87,79 @@ pub(crate) fn publish(c: &Connection) -> Result<()> {
     )?;
     let mut input = select.query([])?;
     let mut mapped = c.prepare("INSERT INTO dictionary_pending VALUES(?1,?2,?3)")?;
-    let mut next = super::routing::next(c)?;
-    let mut current: Option<Pending> = None;
+    let mut keys = SortedKeys::new(c)?;
     while let Some(row) = input.next()? {
-        let kind: String = row.get(0)?;
-        let key: String = row.get(1)?;
-        if key.len() > 65536 {
-            if let Some(old) = current.take() {
-                old.flush(c)?;
-            }
-            let id = super::large::intern(c, &kind, &key, &mut next)?;
-            mapped.execute(params![kind, key, id])?;
-            continue;
-        }
-        if !current
-            .as_ref()
-            .is_some_and(|pending| pending.fits(&kind, &key))
-        {
-            if let Some(old) = current.take() {
-                old.flush(c)?;
-            }
-            current = Some(Pending::load(c, kind.clone(), &key)?);
-        }
-        let pending = current.as_mut().ok_or_else(invalid)?;
-        let id = match pending.keys.binary_search_by(|(_, v)| v.cmp(&key)) {
-            Ok(at) => pending.keys[at].0,
-            Err(at) => {
-                next = next.checked_add(1).ok_or_else(invalid)?;
-                pending.keys.insert(at, (next, key.clone()));
-                pending.dirty = true;
-                next
-            }
-        };
+        let kind = row.get_ref(0)?.as_str()?;
+        let key = row.get_ref(1)?.as_str()?;
+        let id = keys.intern(kind, key)?;
         mapped.execute(params![kind, key, id])?;
-        pending.split(c)?;
     }
-    if let Some(pending) = current {
-        pending.flush(c)?;
+    keys.finish()
+}
+
+/// Input must be sorted by (kind, lookup_key). Finish before publishing postings.
+pub(in crate::infrastructure::index) struct SortedKeys<'a> {
+    c: &'a Connection,
+    next: i64,
+    fresh: bool,
+    current: Option<Pending>,
+}
+
+impl<'a> SortedKeys<'a> {
+    pub fn new(c: &'a Connection) -> Result<Self> {
+        let fresh = c.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM dictionary_blocks)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Self {
+            c,
+            next: super::routing::next(c)?,
+            fresh,
+            current: None,
+        })
     }
-    Ok(())
+
+    fn flush(&mut self) -> Result<()> {
+        if let Some(old) = self.current.take() {
+            old.flush(self.c)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.flush()
+    }
+
+    pub fn intern(&mut self, kind: &str, key: &str) -> Result<i64> {
+        if key.len() > 65536 {
+            self.flush()?;
+            return super::large::intern(self.c, kind, key, &mut self.next);
+        }
+        if !self.current.as_ref().is_some_and(|p| p.fits(kind, key)) {
+            self.flush()?;
+            self.current = Some(if self.fresh {
+                Pending {
+                    block: 0,
+                    kind: kind.to_owned(),
+                    keys: Vec::with_capacity(32),
+                    next: None,
+                    dirty: false,
+                }
+            } else {
+                Pending::load(self.c, kind.to_owned(), key)?
+            });
+        }
+        let pending = self.current.as_mut().ok_or_else(invalid)?;
+        match pending.keys.binary_search_by(|(_, v)| v.as_str().cmp(key)) {
+            Ok(at) => Ok(pending.keys[at].0),
+            Err(at) => {
+                self.next = self.next.checked_add(1).ok_or_else(invalid)?;
+                pending.keys.insert(at, (self.next, key.to_owned()));
+                pending.dirty = true;
+                pending.split(self.c)?;
+                Ok(self.next)
+            }
+        }
+    }
 }

@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/tests/engine.rs.
 
 pub mod encoding;
+pub mod legacy;
 pub mod packed;
 pub mod packed_mutations;
 pub mod postings;

@@ -30,12 +30,15 @@ pub(super) fn store(c: &Connection, page: i64, group: i64, file: i64, rows: &[Ro
     }
     let bytes = codec::encode(group, rows)?;
     if page == 0 {
-        let page: i64 = statements::row(
+        let inserted = statements::execute(
             c,
-            "INSERT INTO lookup_pages(group_id,file_id,count,payload) VALUES(?1,?2,?3,?4) RETURNING id",
+            "INSERT INTO lookup_pages(group_id,file_id,count,payload) VALUES(?1,?2,?3,?4)",
             params![group, file, rows.len(), bytes],
-            |r| r.get(0),
         )?;
+        if inserted != 1 {
+            return Err(invalid());
+        }
+        let page = c.last_insert_rowid();
         codec::rowid(page, codec::SLOTS - 1)?;
         Ok(page)
     } else {

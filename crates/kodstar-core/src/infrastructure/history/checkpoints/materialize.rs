@@ -1,7 +1,7 @@
 // Purpose: 가까운 체크포인트의 양방향 변경 적용과 먼 시점의 전체 재구성.
 // Pattern: Bounded Replay.
 // Usage: snapshot·diff·checkout이 동일한 파일 구성 계약을 사용.
-// Related: crates/kodstar-core/src/infrastructure/history/checkpoints.rs, crates/kodstar-core/src/infrastructure/history/metadata.sql.
+// Related: crates/kodstar-core/src/infrastructure/history/checkpoints.rs, crates/kodstar-core/src/infrastructure/history/schema.rs.
 
 use crate::domain::diagnostics::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, params};

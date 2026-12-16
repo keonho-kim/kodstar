@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use super::analysis::InitOptions;
-use super::execution::{self, reads};
+use super::execution::{self, commands, reads};
 use super::workspace::ProjectOptions;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
@@ -99,7 +99,7 @@ impl Engine {
         execution::run(
             &self.cache,
             project,
-            execution::Init {
+            commands::Init {
                 options: &options,
                 progress,
             },
@@ -162,7 +162,7 @@ impl Engine {
         execution::run(
             &self.cache,
             project,
-            execution::Cache {
+            commands::Cache {
                 request,
                 refresh,
                 sink,
@@ -177,7 +177,7 @@ impl Engine {
         cancel: &Cancellation,
         sink: &mut dyn QuerySink,
     ) -> Result<QuerySummary> {
-        execution::run(&self.cache, project, execution::Watch { sink }, cancel)
+        execution::run(&self.cache, project, commands::Watch { sink }, cancel)
     }
 
     pub fn capabilities() -> impl Iterator<Item = LanguageCapability> {

@@ -1,7 +1,7 @@
 // Purpose: Go method set의 구조적 구현·호출 후보를 불확실성과 함께 저장.
 // Pattern: Simple Module.
 // Usage: 기본 관계 해석 이후 같은 세대 transaction에서 실행.
-// Related: crates/kodstar-core/src/application/analysis/resolve/go/method_sets.sql, crates/kodstar-core/src/application/analysis/resolve/mod.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/mod.rs.
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;
@@ -14,7 +14,7 @@ pub(in crate::application::analysis::resolve) fn run(
     connection: &Connection,
     cancel: &Cancellation,
 ) -> Result<()> {
-    connection.execute_batch(include_str!("method_sets.sql"))?;
+    connection.execute_batch(METHOD_SETS)?;
     let mut statement = connection.cached_prepare(
         "SELECT concrete.id,contract.id FROM symbols concrete JOIN symbols contract
          WHERE concrete.language_id=(SELECT id FROM atoms WHERE value='go') AND concrete.kind_id IN (SELECT id FROM atoms WHERE value IN ('struct','type'))
@@ -42,7 +42,7 @@ pub(in crate::application::analysis::resolve) fn run(
              SELECT (SELECT COALESCE(MAX(id),0)+1 FROM facts_rows),file_id,id,scope_id,'@go-interface:'||(SELECT logical_key FROM symbols WHERE id=?2),'implements',language,condition,0,start_byte,end_byte,line,column_byte,end_line,end_column_byte FROM symbols WHERE id=?1 RETURNING id",params![source,target],|r|r.get(0))?;
         connection.cached_execute("INSERT INTO resolution_relationships(fact_id,source_id,target_id,resolution,rule,reason) VALUES(?1,?2,?3,'candidate','go_method_set',?4)",params![fact,source,target,REASON])?;
     }
-    super::super::publication::flush_relationships(connection)
+    super::super::publication::flush_relationships(connection, false)
 }
 
 pub(in crate::application::analysis::resolve) fn dispatch(
@@ -81,7 +81,7 @@ pub(in crate::application::analysis::resolve) fn dispatch(
             connection.cached_execute("INSERT OR IGNORE INTO affected_facts VALUES(?1)", [fact])?;
         }
     }
-    super::super::publication::flush_relationships(connection)
+    super::super::publication::flush_relationships(connection, false)
 }
 
 pub(in crate::application::analysis::resolve) fn refresh_calls(
@@ -111,6 +111,37 @@ pub(in crate::application::analysis::resolve) fn refresh_calls(
     if !methods {
         return Ok(());
     }
-    connection.execute_batch(include_str!("method_sets.sql"))?;
+    connection.execute_batch(METHOD_SETS)?;
     dispatch(connection, cancel, true)
 }
+
+const METHOD_SETS: &str = r#"CREATE TEMP TABLE IF NOT EXISTS go_ancestors(root INTEGER,id INTEGER,depth INTEGER,PRIMARY KEY(root,id,depth));
+CREATE TEMP TABLE IF NOT EXISTS go_methods(root INTEGER,name INTEGER,id INTEGER,arity INTEGER,depth INTEGER,PRIMARY KEY(root,id));
+CREATE TEMP TABLE IF NOT EXISTS go_conflicts(root INTEGER,name INTEGER,PRIMARY KEY(root,name));
+DELETE FROM go_ancestors;
+DELETE FROM go_methods;
+DELETE FROM go_conflicts;
+
+WITH RECURSIVE ancestors(root,id,depth) AS (
+ SELECT id,id,0 FROM symbols WHERE language_id=(SELECT id FROM atoms WHERE value='go') AND kind_id IN (SELECT id FROM atoms WHERE value IN ('struct','interface','type'))
+ UNION
+ SELECT a.root,r.target_id,a.depth+1 FROM ancestors a
+ JOIN relationships r ON r.source_id=a.id
+ JOIN facts f ON f.id=r.fact_id
+ WHERE r.resolution='resolved' AND f.relation_id=(SELECT id FROM atoms WHERE value='mixes_in') AND a.depth<32
+) INSERT INTO go_ancestors SELECT * FROM ancestors;
+
+INSERT INTO go_methods
+ SELECT a.root,m.name_id,m.id,b.module_name_id,MIN(a.depth) FROM go_ancestors a
+ JOIN symbols m ON m.owner_id=a.id AND m.kind_id IN (SELECT id FROM atoms WHERE value IN ('method','function'))
+ JOIN bindings b ON b.file_id=m.file_id AND b.target_local=m.local_id AND b.kind_id=(SELECT id FROM atoms WHERE value='go_signature')
+ GROUP BY a.root,m.id;
+
+INSERT INTO go_conflicts
+ SELECT root,name FROM go_methods GROUP BY root,name
+ HAVING COUNT(*)>1;
+DELETE FROM go_methods AS m WHERE EXISTS(
+ SELECT 1 FROM go_methods nearer WHERE nearer.root=m.root AND nearer.name=m.name AND nearer.depth<m.depth
+);
+DELETE FROM go_conflicts WHERE (SELECT COUNT(*) FROM go_methods m WHERE m.root=go_conflicts.root AND m.name=go_conflicts.name)<2;
+DELETE FROM go_methods AS m WHERE EXISTS(SELECT 1 FROM go_conflicts c WHERE c.root=m.root AND c.name=m.name);"#;

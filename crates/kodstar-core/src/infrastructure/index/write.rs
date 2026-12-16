@@ -1,7 +1,7 @@
 // Purpose: 파일 metadata의 SQL 저장·정리.
 // Pattern: Storage Adapter.
 // Usage: 분석 pipeline이 쓰기 transaction 안에서 호출.
-// Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/infrastructure/index/schema.sql.
+// Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/infrastructure/index/schema.rs.
 
 use rusqlite::{Connection, params};
 

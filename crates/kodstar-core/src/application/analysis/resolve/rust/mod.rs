@@ -3,6 +3,9 @@
 // Usage: lexical·binding·module·member lookup이 같은 공간을 적용.
 // Related: crates/kodstar-core/src/domain/resolve/namespaces.rs, crates/kodstar-core/src/application/analysis/resolve/lexical.rs.
 
+pub(super) mod index;
+pub(super) mod lexical;
+
 use crate::application::analysis::resolve::Lookup;
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
@@ -106,7 +109,9 @@ impl Lookup<'_, '_> {
         if self.language != Language::Rust || self.namespace != Namespace::Macros {
             return Ok(false);
         }
-        let saved = self.save_candidates()?;
+        let Some(saved) = self.save_candidates()? else {
+            return Ok(true);
+        };
         let mut statement = self.connection.cached_prepare("SELECT s.file_id,s.local_id,s.kind,s.qualified_name,f.module FROM resolution_saved r JOIN symbols s ON s.id=r.id JOIN files f ON f.id=s.file_id WHERE r.lookup_scope=?1 AND s.kind IN ('file','module') ORDER BY s.id")?;
         let records = statement.query_map([saved], |r| {
             Ok((

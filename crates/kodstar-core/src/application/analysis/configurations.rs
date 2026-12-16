@@ -88,7 +88,13 @@ pub(super) fn run(
         let status: String =
             connection.query_row("SELECT status FROM files WHERE id=?1", [id], |r| r.get(0))?;
         if status == "skipped" || (!known && status != "unsupported") {
-            connection.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'configuration_incomplete','configuration input is unavailable or classified as a different input kind')", [id])?;
+            crate::infrastructure::index::failures::report(
+                connection,
+                id,
+                "configuration_incomplete",
+                "configuration input is unavailable or classified as a different input kind",
+                None,
+            )?;
             continue;
         }
         if !known {
@@ -131,7 +137,15 @@ pub(super) fn run(
                     params![target, depth + 1],
                 )?;
             } else if raw.starts_with('.') || raw.starts_with('/') {
-                connection.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'configuration_incomplete',?2)", params![id, format!("referenced configuration is outside the indexed inputs or missing: {raw}")])?;
+                index::failures::report(
+                    connection,
+                    id,
+                    "configuration_incomplete",
+                    &format!(
+                        "referenced configuration is outside the indexed inputs or missing: {raw}"
+                    ),
+                    None,
+                )?;
                 progress(&Progress::task(
                     "configuration_incomplete",
                     path.to_string_lossy().into_owned(),
@@ -164,7 +178,13 @@ pub(super) fn run(
         let (package, module) = module_identity(&selected.root, &path, None, Path::new(""));
         index::clear_file(connection, id)?;
         connection.execute("UPDATE files SET status='unsupported',language='unsupported',package=?2,module=?3,path_module=?3 WHERE id=?1",params![id,package,module])?;
-        connection.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'unsupported_input','unsupported_input')",[id])?;
+        crate::infrastructure::index::failures::report(
+            connection,
+            id,
+            "unsupported_input",
+            "unsupported_input",
+            None,
+        )?;
         changed = true;
     }
     Ok((changed, parsed))

@@ -1,7 +1,7 @@
 # Purpose: Compare macOS CLI binaries using isolated histories, caches and identical indexed results.
 # Pattern: Benchmark Driver.
 # Usage: python3 scripts/benchmarks/analysis.py --help; run after release builds without competing builds.
-# Related: crates/kodstar-core/src/infrastructure/index/schema.sql, docs/development.md.
+# Related: crates/kodstar-core/src/infrastructure/index/schema.rs, docs/development.md.
 
 import argparse
 from contextlib import closing
@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from storage import measure_storage, source_results
-from postings import register
+from postings import LOOKUPS, register
 
 
 def digest(database, query):
@@ -87,11 +87,10 @@ def indexed_results(home):
             JOIN symbols s ON s.id=i.symbol_id JOIN symbols c ON c.id=i.canonical_id
             ORDER BY 1,2
         """)
-        lookup_sql = Path(__file__).with_name("lookups.sql").read_text()
         return {"inputs_sha256": inputs, "symbols_sha256": symbols,
                 "relationships_sha256": relations, "scopes_sha256": scopes,
                 "bindings_sha256": bindings, "identities_sha256": identities,
-                "lookups_sha256": digest(database, lookup_sql),
+                "lookups_sha256": digest(database, LOOKUPS),
                 "native_analysis_sha256": digest(database, "SELECT hex(f.path),n.status,n.detail FROM native_analysis n JOIN files f ON f.id=n.file_id ORDER BY 1,2,3"),
                 "native_environment_sha256": digest(database, "SELECT hex(f.path),hex(n.environment) FROM native_analysis n JOIN files f ON f.id=n.file_id ORDER BY 1,2"),
                 "native_inputs_sha256": digest(database, "SELECT hex(f.path),n.path,n.kind,hex(n.hash) FROM native_inputs n JOIN files f ON f.id=n.file_id ORDER BY 1,2,3,4")}

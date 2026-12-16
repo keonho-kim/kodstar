@@ -5,18 +5,15 @@
 
 mod checks;
 mod files;
+pub(super) mod plan;
 mod tree;
 
-use super::{Repository, checkpoints};
+use super::{Repository, catalog, checkpoints};
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
-use crate::infrastructure::cache::{
-    now_seconds,
-    paths::{path_bytes, path_from_bytes},
-};
-use rusqlite::{OptionalExtension, params};
+use crate::infrastructure::cache::paths::{path_bytes, path_from_bytes};
 use std::path::Path;
 
 pub(crate) fn start(
@@ -31,12 +28,9 @@ pub(crate) fn start(
     }
     checkpoints::materialize(&repository.connection, target)?;
     let connection = &repository.connection;
-    connection.execute_batch("BEGIN IMMEDIATE; DELETE FROM checkout_files;")?;
+    connection.execute_batch("BEGIN IMMEDIATE;")?;
     let result: Result<()> = (|| {
-        connection.execute(
-            "INSERT INTO checkout VALUES(1,?1,?2,?3)",
-            params![target, branch, path.map(path_bytes)],
-        )?;
+        plan::begin(connection, target, branch, path.map(path_bytes))?;
         let mut statement=connection.prepare("SELECT w.path,w.blob,w.mode,w.kind,s.blob,s.mode,s.kind FROM working w LEFT JOIN snapshot_files s ON s.path=w.path UNION ALL SELECT s.path,NULL,NULL,NULL,s.blob,s.mode,s.kind FROM snapshot_files s WHERE NOT EXISTS(SELECT 1 FROM working w WHERE w.path=s.path)")?;
         let mut rows = statement.query([])?;
         let mut found = path.is_none();
@@ -58,17 +52,17 @@ pub(crate) fn start(
             if before == after && before_mode == after_mode && before_kind == after_kind {
                 continue;
             }
-            connection.execute(
-                "INSERT INTO checkout_files VALUES(?1,?2,?3,?4,?5,?6,?7,0)",
-                params![
-                    raw,
-                    before,
-                    before_mode,
+            plan::add(
+                connection,
+                plan::Change {
+                    path: raw,
+                    before_blob: before,
+                    before_mode: before_mode.map(i64::from),
                     before_kind,
-                    after,
-                    after_mode,
-                    after_kind
-                ],
+                    after_blob: after,
+                    after_mode: after_mode.map(i64::from),
+                    after_kind,
+                },
             )?;
         }
         if !found {
@@ -86,18 +80,13 @@ pub(crate) fn start(
             return Err(error);
         }
     }
-    let count = connection.query_row("SELECT count(*) FROM checkout_files", [], |r| r.get(0))?;
+    let count = plan::count(connection)?;
     recover(repository, cancel)?;
     Ok(count)
 }
 
 pub(crate) fn recover(repository: &Repository, cancel: &Cancellation) -> Result<()> {
-    let pending: Option<(i64, Option<String>)> = repository
-        .connection
-        .query_row("SELECT target,branch FROM checkout", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
+    let pending = plan::pending(&repository.connection)?;
     let Some((target, branch)) = pending else {
         return Ok(());
     };
@@ -107,32 +96,26 @@ pub(crate) fn recover(repository: &Repository, cancel: &Cancellation) -> Result<
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let result: Result<()> = (|| {
         if let Some(branch) = branch {
-            let actual: Option<i64> = connection.query_row(
-                "SELECT checkpoint FROM branches WHERE name=?1",
-                [&branch],
-                |r| r.get(0),
-            )?;
+            let actual = catalog::branch(connection, &branch)?;
             if actual != Some(target) {
                 return Err(Error::operation("branch changed during checkout recovery"));
             }
             checkpoints::materialize(connection, target)?;
             connection.execute_batch("DELETE FROM working; INSERT INTO working SELECT f.path,f.blob,f.mode,f.kind,b.size,'','' FROM snapshot_files f JOIN blobs b ON b.id=f.blob;")?;
-            connection.execute("UPDATE repository SET current_branch=?1", [branch])?;
+            catalog::switch(connection, &branch)?;
         } else {
-            let count: u64 =
-                connection.query_row("SELECT count(*) FROM checkout_files", [], |r| r.get(0))?;
+            let count: u64 = plan::count(connection)?;
             if count > 0 {
-                connection.execute(
-                    "INSERT INTO checkpoints(parent,created_at,changed_files,tracked_files) VALUES(?1,?2,?3,(SELECT count(*) FROM working)+(SELECT count(*) FROM checkout_files WHERE before_blob IS NULL AND after_blob IS NOT NULL)-(SELECT count(*) FROM checkout_files WHERE before_blob IS NOT NULL AND after_blob IS NULL))",
-                    params![checkpoints::head(connection)?, now_seconds()?, count],
-                )?;
-                let id = connection.last_insert_rowid();
+                let tracked=connection.query_row("SELECT (SELECT count(*) FROM working)
+                      +(SELECT count(*) FROM checkout_files WHERE before_blob IS NULL AND after_blob IS NOT NULL)
+                      -(SELECT count(*) FROM checkout_files WHERE before_blob IS NOT NULL AND after_blob IS NULL)",[],|r|r.get(0))?;
+                let id = catalog::save(connection, checkpoints::head(connection)?, count, tracked)?;
                 connection.execute("INSERT INTO entries SELECT ?1,path,after_blob,coalesce(after_mode,before_mode),coalesce(after_kind,before_kind) FROM checkout_files",[id])?;
-                connection.execute("UPDATE branches SET checkpoint=?1 WHERE name=(SELECT current_branch FROM repository)",[id])?;
+                catalog::advance(connection, id)?;
                 connection.execute_batch("DELETE FROM working WHERE path IN (SELECT path FROM checkout_files); INSERT INTO working SELECT f.path,f.after_blob,f.after_mode,f.after_kind,b.size,'','' FROM checkout_files f JOIN blobs b ON b.id=f.after_blob;")?;
             }
         }
-        connection.execute_batch("DELETE FROM checkout_files; DELETE FROM checkout;")?;
+        plan::finish(connection)?;
         Ok(())
     })();
     match result {

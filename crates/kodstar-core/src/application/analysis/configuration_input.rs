@@ -114,6 +114,12 @@ fn reject(
         None => return Err(error),
     };
     index::failures::replace(connection, record, issue, &error.to_string(), None)?;
-    connection.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'configuration_incomplete','configuration input is unavailable or classified as a different input kind')", [id])?;
+    crate::infrastructure::index::failures::report(
+        connection,
+        id,
+        "configuration_incomplete",
+        "configuration input is unavailable or classified as a different input kind",
+        None,
+    )?;
     Ok(())
 }

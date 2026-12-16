@@ -1,7 +1,7 @@
 // Purpose: 형식 5 분기·삭제·원문과 형식 6 이전 상태의 전환·손상 검출 검증.
 // Pattern: Storage Regression Test.
 // Usage: 실제 이력 저장소를 구형 schema로 구성하고 명시적 전환을 실행.
-// Related: crates/kodstar-core/src/infrastructure/history/maintenance/metadata/mod.rs, crates/kodstar-core/src/infrastructure/history/metadata.sql.
+// Related: crates/kodstar-core/src/infrastructure/history/maintenance/metadata/mod.rs, crates/kodstar-core/src/infrastructure/history/schema.rs.
 
 use crate::support::*;
 use kodstar_core::*;
@@ -35,9 +35,7 @@ fn v5_branched_history_preserves_entries_and_every_restored_version() -> TestRes
     p.build(false)?;
     let c = Connection::open(p.root.join(".kodstar/repository.sqlite"))?;
     let expected = entries(&c)?;
-    c.execute_batch(include_str!(
-        "../../src/infrastructure/history/maintenance/fixtures/restore_v5.sql"
-    ))?;
+    c.execute_batch(crate::support::legacy::RESTORE)?;
     c.execute_batch("PRAGMA user_version=5;")?;
     assert!(p.build(false).is_err());
     p.history(HistoryRequest::Upgrade)?;

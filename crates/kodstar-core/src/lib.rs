@@ -18,7 +18,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use application::analysis::InitOptions;
 pub use application::cache::CacheRequest;
 pub use application::engine::Engine;
-pub use application::execution::Command;
+pub use application::execution::commands::Command;
 pub use application::installation::{InitializationTarget, LocalDataLease, LocalDataRemoval};
 pub use application::workspace::{ProjectOptions, Settings, SettingsOverrides};
 pub use domain::cancellation::Cancellation;

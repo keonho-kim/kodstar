@@ -12,6 +12,7 @@ pub(crate) mod history;
 pub(crate) mod index;
 pub(crate) mod installation;
 pub(crate) mod languages;
+mod orm;
 pub(crate) mod parse;
 pub(crate) mod scan;
 pub(crate) mod watch;

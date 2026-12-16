@@ -4,7 +4,6 @@
 // Related: crates/kodstar-core/src/infrastructure/history/inputs/entry.rs.
 
 mod entry;
-pub(crate) use super::content::chunk_read::ReadWorkspace;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},

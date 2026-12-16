@@ -13,7 +13,7 @@ fn database() -> Result<Connection> {
     c.execute_batch(
         "CREATE TABLE files_rows(id INTEGER PRIMARY KEY); INSERT INTO files_rows VALUES(1);",
     )?;
-    c.execute_batch(include_str!("../../dependencies/schema.sql"))?;
+    c.execute_batch(crate::infrastructure::index::dependencies::SCHEMA)?;
     Ok(c)
 }
 

@@ -1,7 +1,7 @@
 // Purpose: C++ 모듈 이름 후보 조회가 무관한 선언을 순회하지 않는지 검증.
 // Pattern: Query Regression Test.
 // Usage: 실제 저장 schema·후보 SQL에 SQLite progress 예산을 적용.
-// Related: crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs, crates/kodstar-core/src/application/analysis/resolve/modules/candidates.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs.
 
 use super::candidate_name_guard;
 use crate::infrastructure::index;
@@ -32,10 +32,10 @@ fn cpp_module_candidates_use_the_name_index_for_hits_and_misses()
         false,
         1024 * 1024,
     )?;
-    c.execute_batch(include_str!("../../staging.sql"))?;
+    c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
     let file: i64 = c.query_row("SELECT id FROM files LIMIT 1", [], |row| row.get(0))?;
     c.execute("INSERT INTO resolution_modules VALUES(7,?1)", [file])?;
-    let query = include_str!("../candidates.sql").replace(
+    let query = crate::application::analysis::resolve::modules::exports::CANDIDATES.replace(
         "/* indexed name guard */",
         candidate_name_guard(Language::Cpp),
     );

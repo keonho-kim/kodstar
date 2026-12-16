@@ -40,17 +40,19 @@ pub(super) fn branches(
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
 ) -> Result<u64> {
-    let mut statement=connection.prepare("SELECT b.name,b.checkpoint,b.name=r.current_branch FROM branches b CROSS JOIN repository r ORDER BY b.name")?;
-    let mut rows = statement.query([])?;
     let mut count = 0;
-    while let Some(row) = rows.next()? {
-        cancel.check()?;
-        sink.row(&QueryRow::History(HistoryRow::Branch {
-            name: row.get(0)?,
-            checkpoint: display(row.get(1)?),
-            current: row.get(2)?,
-        }))?;
-        count += 1;
-    }
+    crate::infrastructure::history::catalog::visit_branches(
+        connection,
+        |name, checkpoint, current| {
+            cancel.check()?;
+            sink.row(&QueryRow::History(HistoryRow::Branch {
+                name,
+                checkpoint: display(checkpoint),
+                current,
+            }))?;
+            count += 1;
+            Ok(())
+        },
+    )?;
     Ok(count)
 }

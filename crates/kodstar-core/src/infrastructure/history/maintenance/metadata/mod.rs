@@ -1,7 +1,7 @@
 // Purpose: 기존 경로·해시·계보를 보존하며 이력 메타데이터를 정규화.
 // Pattern: Transactional Migration.
 // Usage: history upgrade의 단일 transaction과 doctor가 호출.
-// Related: crates/kodstar-core/src/infrastructure/history/metadata.sql, crates/kodstar-core/src/infrastructure/history/maintenance/metadata/ancestry.rs.
+// Related: crates/kodstar-core/src/infrastructure/history/schema.rs, crates/kodstar-core/src/infrastructure/history/maintenance/metadata/ancestry.rs.
 
 mod ancestry;
 #[cfg(test)]
@@ -19,7 +19,7 @@ pub(super) use verification::run as verify;
 pub(super) fn convert(c: &Connection, cancel: &Cancellation) -> Result<()> {
     digests(c, cancel)?;
     c.execute_batch("ALTER TABLE entries RENAME TO metadata_old_entries;")?;
-    c.execute_batch(include_str!("../../metadata.sql"))?;
+    c.execute_batch(crate::infrastructure::history::schema::ENTRIES)?;
     let mut ancestry = Ancestry::new(c, cancel)?;
     let mut select=c.prepare("SELECT e.checkpoint,e.path,e.blob,e.mode,e.kind,c.parent FROM metadata_old_entries e JOIN checkpoints c ON c.id=e.checkpoint ORDER BY e.checkpoint,e.path")?;
     let mut rows = select.query([])?;

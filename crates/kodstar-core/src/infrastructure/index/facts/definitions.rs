@@ -3,7 +3,7 @@
 // Usage: FactWriter가 한 definition 사실을 위임.
 // Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/fact_statements.rs.
 
-use super::{FactWriter, FileFacts, Write};
+use super::{FactWriter, FileFacts};
 use crate::domain::{diagnostics::Result, facts::Definition, languages::Language};
 use rusqlite::params;
 
@@ -17,19 +17,16 @@ impl FactWriter<'_> {
         let file = context.id;
         if context.preserve {
             let span = definition.span;
-            return self.statements.execute(
-                Write::UpdateDefinition,
-                params![
-                    span.start_byte,
-                    span.end_byte,
-                    span.line,
-                    span.column,
-                    span.end_line,
-                    span.end_column,
-                    file,
-                    definition.local_id
-                ],
-            );
+            return self.statements.update_definition.execute(params![
+                span.start_byte,
+                span.end_byte,
+                span.line,
+                span.column,
+                span.end_line,
+                span.end_column,
+                file,
+                definition.local_id
+            ]);
         }
         let owner = definition
             .owner
@@ -42,10 +39,10 @@ impl FactWriter<'_> {
         let signature = self.atoms.intern(&definition.signature)?;
         let condition = self.atoms.optional(definition.condition.as_deref())?;
         let language_id = self.atoms.intern(language.as_str())?;
-        let ordinal = self.statements.integer(
-            Write::Ordinal,
-            params![file, qualified, kind, signature, condition],
-        )?;
+        let ordinal = self
+            .statements
+            .ordinal
+            .integer(params![file, qualified, kind, signature, condition])?;
         let mut hasher = blake3::Hasher::new();
         for part in [
             language.as_str().as_bytes(),
@@ -63,30 +60,27 @@ impl FactWriter<'_> {
         }
         let identity = hasher.finalize();
         let span = definition.span;
-        self.statements.execute(
-            Write::Definition,
-            params![
-                file,
-                definition.local_id,
-                definition.scope,
-                identity.as_bytes().as_slice(),
-                name,
-                name_key,
-                qualified,
-                kind,
-                signature,
-                condition,
-                owner,
-                definition.exported,
-                span.start_byte,
-                span.end_byte,
-                span.line,
-                span.column,
-                span.end_line,
-                span.end_column,
-                language_id
-            ],
-        )?;
+        self.statements.definition.execute(params![
+            file,
+            definition.local_id,
+            definition.scope,
+            identity.as_bytes().as_slice(),
+            name,
+            name_key,
+            qualified,
+            kind,
+            signature,
+            condition,
+            owner,
+            definition.exported,
+            span.start_byte,
+            span.end_byte,
+            span.line,
+            span.column,
+            span.end_line,
+            span.end_column,
+            language_id
+        ])?;
 
         if context.addition.is_some() {
             self.connection.execute(

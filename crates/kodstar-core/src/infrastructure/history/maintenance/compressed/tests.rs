@@ -8,7 +8,7 @@ use crate::infrastructure::history::content::{blobs, chunk_read, chunks};
 
 fn fixture() -> Result<(Connection, Vec<u8>, Vec<u8>)> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("../fixtures/schema_v5.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::maintenance::LEGACY_SCHEMA)?;
     connection.execute_batch(chunks::SCHEMA)?;
     connection.execute_batch(
         "PRAGMA foreign_keys=ON; PRAGMA user_version=4;

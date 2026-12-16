@@ -11,7 +11,7 @@ const COLUMNS: &str =
 const SOURCE: &str = "resolution_relationships r JOIN facts f ON f.id=r.fact_id
     JOIN relation_texts t ON t.value=r.rule LEFT JOIN relation_texts reason ON reason.value=r.reason";
 
-pub(crate) fn publish(c: &Connection) -> Result<()> {
+pub(crate) fn publish(c: &Connection, full: bool) -> Result<()> {
     c.execute_batch("INSERT OR IGNORE INTO relation_texts(value) SELECT rule FROM resolution_relationships UNION SELECT reason FROM resolution_relationships WHERE reason IS NOT NULL;")?;
     let mut prior = Prior::new(c)?;
     let differential = prior.active();
@@ -25,7 +25,7 @@ pub(crate) fn publish(c: &Connection) -> Result<()> {
         "SELECT {COLUMNS},r.id FROM {SOURCE} ORDER BY f.file_id,r.source_id,r.id"
     ))?;
     let mut input = select.query([])?;
-    let mut blocks = (!differential).then(|| Blocks::new(c)).transpose()?;
+    let mut blocks = (!differential).then(|| Blocks::new(c, full)).transpose()?;
     while let Some(row) = input.next()? {
         let (file, mut value) = read(row)?;
         let stage = value.id;
@@ -54,7 +54,7 @@ pub(crate) fn publish(c: &Connection) -> Result<()> {
             JOIN relation_assignments a ON a.stage=r.id ORDER BY f.file_id,r.source_id,a.id"
         ))?;
         let mut input = select.query([])?;
-        let mut blocks = Blocks::new(c)?;
+        let mut blocks = Blocks::new(c, false)?;
         while let Some(row) = input.next()? {
             let (file, value) = read(row)?;
             blocks.push(file, value.source, value)?;

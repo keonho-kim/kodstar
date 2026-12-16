@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/execution/commands.rs, crates/kodstar-core/src/application/execution/reads.rs.
 
 mod cached;
-mod commands;
+pub(crate) mod commands;
 pub(crate) mod context;
 pub(super) mod history;
 mod prepare;
@@ -16,8 +16,6 @@ mod watch;
 use super::workspace::ProjectOptions;
 use crate::domain::{cancellation::Cancellation, diagnostics::Result, results::Progress};
 use crate::infrastructure::cache::CacheStore;
-pub use commands::Command;
-pub(super) use commands::{Cache, Init, Watch};
 use context::{Context, Plan};
 
 pub(super) trait CommandHandler {

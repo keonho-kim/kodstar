@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/history/checkout/checks.rs.
 
 use super::checks::{matches, verify_completed};
+use super::plan;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -15,16 +16,14 @@ use std::fs::{self, File, OpenOptions};
 pub(crate) fn apply(repository: &Repository, cancel: &Cancellation) -> Result<()> {
     verify_completed(repository, true, cancel)?;
     let connection = &repository.connection;
-    let mut statement=connection.prepare("SELECT path,before_blob,before_mode,before_kind,after_blob,after_mode,after_kind FROM checkout_files WHERE done=0 ORDER BY after_blob IS NOT NULL,length(path) DESC,path")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
+    plan::visit(connection, plan::Order::Apply, |row| {
         cancel.check()?;
-        let raw: Vec<u8> = row.get(0)?;
+        let raw = row.path;
         let path = path_from_bytes(&raw)?;
-        let before: Option<i64> = row.get(1)?;
-        let after: Option<i64> = row.get(4)?;
-        let after_mode: Option<u32> = row.get(5)?;
-        let after_kind: Option<String> = row.get(6)?;
+        let before = row.before_blob;
+        let after = row.after_blob;
+        let after_mode = plan::mode(row.after_mode)?;
+        let after_kind = row.after_kind;
         let directory_removal = before.is_none()
             && after.is_some()
             && fs::symlink_metadata(repository.root.join(&path))
@@ -43,8 +42,8 @@ pub(crate) fn apply(repository: &Repository, cancel: &Cancellation) -> Result<()
                     repository,
                     &path,
                     before,
-                    row.get(2)?,
-                    row.get::<_, Option<String>>(3)?.as_deref(),
+                    plan::mode(row.before_mode)?,
+                    row.before_kind.as_deref(),
                     cancel,
                 )?
             {
@@ -121,7 +120,7 @@ pub(crate) fn apply(repository: &Repository, cancel: &Cancellation) -> Result<()
         File::open(&parent)
             .and_then(|f| f.sync_all())
             .map_err(|e| Error::io("persist checkout directory", &parent, e))?;
-        connection.execute("UPDATE checkout_files SET done=1 WHERE path=?1", [raw])?;
-    }
+        plan::done(connection, &raw)
+    })?;
     verify_completed(repository, false, cancel)
 }

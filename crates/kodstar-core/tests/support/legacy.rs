@@ -1,9 +1,9 @@
--- Purpose: 현재 fixture를 형식 1~5의 실제 경로·해시 schema로 되돌림.
--- Pattern: Legacy Test Fixture.
--- Usage: 전환 회귀 검사가 구형 청크 배치를 구성하기 전에 적용.
--- Related: crates/kodstar-core/src/infrastructure/history/maintenance/fixtures/schema_v5.sql.
+// Purpose: 업그레이드 검증을 위해 일회용 DB를 이전 경로와 해시 형식으로 되돌린다.
+// Pattern: Storage Schema.
+// Usage: 이력 통합 테스트와 구형 저장소 단위 검사가 같은 변환을 실행한다.
+// Related: crates/kodstar-core/src/infrastructure/history/maintenance/legacy/tests.rs, crates/kodstar-core/tests/cases/history_upgrade.rs.
 
-PRAGMA foreign_keys=OFF;
+pub const RESTORE: &str = r#"PRAGMA foreign_keys=OFF;
 CREATE TEMP TABLE saved_entries AS SELECT * FROM entries;
 DROP TRIGGER entries_insert;
 DROP VIEW entries;
@@ -17,4 +17,4 @@ CREATE TABLE saved_blobs(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,size INTEGER NO
 INSERT INTO saved_blobs SELECT id,lower(hex(hash)),size FROM blobs;
 DROP TABLE blobs;
 ALTER TABLE saved_blobs RENAME TO blobs;
-PRAGMA foreign_keys=ON;
+PRAGMA foreign_keys=ON;"#;

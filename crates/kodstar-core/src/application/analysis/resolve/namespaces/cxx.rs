@@ -1,7 +1,7 @@
 // Purpose: C++ namespace의 정규 qualified 이름 ID로 선언·소유 파일을 선택.
 // Pattern: Indexed Query Adapter.
 // Usage: namespace resolver가 C++의 정규 이름·package·lookup depth를 전달.
-// Related: crates/kodstar-core/src/application/analysis/resolve/namespaces.rs, crates/kodstar-core/src/infrastructure/index/records/symbols.sql.
+// Related: crates/kodstar-core/src/application/analysis/resolve/namespaces.rs, crates/kodstar-core/src/infrastructure/index/records/mod.rs.
 
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::index::cached::Sql;

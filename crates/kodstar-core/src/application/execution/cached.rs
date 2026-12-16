@@ -112,12 +112,12 @@ fn pin(
     )?;
     // The connection belongs to this request. Dropping it rolls back every rejected attempt.
     connection.execute_batch("BEGIN")?;
-    let (generation, checkpoint, error, config): (i64, Option<String>, Option<String>, String) =
-        connection.query_row(
-            "SELECT generation,checkpoint,last_error,config_hash FROM metadata WHERE singleton=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )?;
+    let index::metadata::Cached {
+        generation,
+        checkpoint,
+        error,
+        config,
+    } = index::metadata::cached(&connection)?;
     if generation == 0 && query.is_some() {
         return Ok(None);
     }

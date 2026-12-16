@@ -1,7 +1,7 @@
 // Purpose: 계층 정점의 정렬 키를 배치 조회하고 같은 파일의 경로를 공유.
 // Pattern: Bounded Transformation.
 // Usage: memory 탐색이 깊이 전환 때 호출하고 키를 즉시 해제.
-// Related: crates/kodstar-core/src/application/query/traversal/memory.rs, crates/kodstar-core/src/application/query/traversal/order.sql.
+// Related: crates/kodstar-core/src/application/query/traversal/memory.rs.
 
 use super::graph::Node;
 use crate::{
@@ -12,6 +12,19 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
+
+const WIDTH: usize = 32;
+static ORDERED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let rows = (0..WIDTH)
+        .map(|n| format!("({n},?)"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "WITH batch(ordinal,id) AS (VALUES {rows})
+        SELECT batch.ordinal,s.file_id,s.path,s.line,s.column_byte,s.qualified_name
+        FROM batch CROSS JOIN query_nodes s ON s.id=batch.id ORDER BY batch.ordinal"
+    )
+});
 
 struct Key {
     node: Node,
@@ -50,7 +63,7 @@ pub(super) fn sort(
     let mut used = queue
         .len()
         .saturating_mul(std::mem::size_of::<Key>())
-        .saturating_add(std::mem::size_of::<[Option<i64>; 32]>());
+        .saturating_add(std::mem::size_of::<[Option<i64>; WIDTH]>());
     if used > bytes {
         return Ok(false);
     }
@@ -60,12 +73,12 @@ pub(super) fn sort(
     }
     used += (keys.capacity() - queue.len()) * std::mem::size_of::<Key>();
     let mut paths = BTreeMap::<i64, Arc<[u8]>>::new();
-    let mut read = sql.cached_prepare(include_str!("order.sql"))?;
-    for offset in (0..queue.len()).step_by(32) {
+    let mut read = sql.cached_prepare(&ORDERED)?;
+    for offset in (0..queue.len()).step_by(WIDTH) {
         cancel.check()?;
-        let ids = std::array::from_fn::<_, 32, _>(|i| queue.get(offset + i).map(|n| n.id));
+        let ids = std::array::from_fn::<_, WIDTH, _>(|i| queue.get(offset + i).map(|n| n.id));
         let mut rows = read.query(rusqlite::params_from_iter(ids))?;
-        let expected = (queue.len() - offset).min(32);
+        let expected = (queue.len() - offset).min(WIDTH);
         let mut count = 0;
         while let Some(r) = rows.next()? {
             cancel.check()?;

@@ -3,7 +3,7 @@
 // Usage: 관계 주소·블록·역조회·공유 정보 reader가 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/packed/mod.rs, crates/kodstar-core/src/infrastructure/index/relations/mod.rs.
 
-use rusqlite::{Connection, Params, Result, Row, StatementStatus};
+use rusqlite::{Connection, Params, Result, Row, Statement, StatementStatus};
 
 pub(in crate::infrastructure::index) fn row<T>(
     connection: &Connection,
@@ -11,15 +11,9 @@ pub(in crate::infrastructure::index) fn row<T>(
     parameters: impl Params,
     read: impl FnOnce(&Row<'_>) -> Result<T>,
 ) -> Result<T> {
-    let mut statement = connection.prepare_cached(sql)?;
-    let result = statement.query_row(parameters, read);
-    let limit = (connection.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 64)
-        .min(16 * 1024);
-    if statement.get_status(StatementStatus::MemUsed) as usize > limit {
-        statement.discard();
-    }
-    // CachedStatement releases bindings before returning the statement to the connection.
-    result
+    cached(connection, sql, |statement| {
+        statement.query_row(parameters, read)
+    })
 }
 
 pub(in crate::infrastructure::index) fn execute(
@@ -27,8 +21,16 @@ pub(in crate::infrastructure::index) fn execute(
     sql: &str,
     parameters: impl Params,
 ) -> Result<usize> {
+    cached(connection, sql, |statement| statement.execute(parameters))
+}
+
+fn cached<T>(
+    connection: &Connection,
+    sql: &str,
+    operation: impl FnOnce(&mut Statement<'_>) -> Result<T>,
+) -> Result<T> {
     let mut statement = connection.prepare_cached(sql)?;
-    let result = statement.execute(parameters);
+    let result = operation(&mut statement);
     let limit = (connection.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 64)
         .min(16 * 1024);
     if statement.get_status(StatementStatus::MemUsed) as usize > limit {

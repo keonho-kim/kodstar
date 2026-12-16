@@ -1,7 +1,7 @@
 // Purpose: 관계의 논리 식별·다중도·근거를 임시 SQLite에 모으고 차이를 투영.
 // Pattern: Bounded Storage Adapter.
 // Usage: graph 비교가 각 체크포인트의 읽기 transaction을 전달.
-// Related: crates/kodstar-core/src/application/history/graph.rs, crates/kodstar-core/src/application/history/graph/changes.sql.
+// Related: crates/kodstar-core/src/application/history/graph.rs.
 
 use rusqlite::{
     Connection, Row, params_from_iter,
@@ -108,10 +108,7 @@ impl Spool {
             .map_err(|error| Error::caused_by("encode graph comparison", error))?;
         let transaction = self.connection.transaction()?;
         transaction.execute_batch("DELETE FROM graph_changes; DELETE FROM graph_evidence;")?;
-        transaction.execute_batch(&format!(
-            "INSERT INTO graph_changes(kind,before,after)\n{}",
-            include_str!("changes.sql")
-        ))?;
+        transaction.execute_batch(CHANGES)?;
         transaction.execute_batch(
             "INSERT INTO graph_evidence SELECT rowid,source,path,relation,expression,rule,state,count,
                 target_path,target,external,start,finish,line,col,end_line,end_col,condition,type_only
@@ -236,3 +233,36 @@ fn read_evidence(row: &Row<'_>) -> Result<GraphEvidence> {
         },
     })
 }
+
+const CHANGES: &str = r#"INSERT INTO graph_changes(kind,before,after)
+WITH same_target AS (
+    SELECT use_key,endpoint,MIN(CASE WHEN side=0 THEN rowid END) AS before,
+                           MIN(CASE WHEN side=1 THEN rowid END) AS after
+    FROM edges GROUP BY use_key,endpoint HAVING SUM(side=0)=1 AND SUM(side=1)=1
+), single_target AS (
+    SELECT use_key,MIN(CASE WHEN side=0 THEN rowid END) AS before,
+                  MIN(CASE WHEN side=1 THEN rowid END) AS after
+    FROM edges GROUP BY use_key HAVING SUM(side=0)=1 AND SUM(side=1)=1
+), pairs(before,after) AS (
+    SELECT a.rowid,b.rowid FROM edges a JOIN edges b
+      ON b.side=1 AND b.use_key=a.use_key AND b.endpoint=a.endpoint AND b.state=a.state
+    WHERE a.side=0
+    UNION
+    SELECT before,after FROM same_target
+    UNION
+    SELECT before,after FROM single_target
+), changes(kind,before,after) AS (
+    SELECT CASE WHEN a.state<>b.state THEN 'resolution_changed'
+                WHEN a.endpoint<>b.endpoint THEN 'retargeted' ELSE 'count_changed' END,
+           a.rowid,b.rowid
+    FROM pairs p JOIN edges a ON a.rowid=p.before JOIN edges b ON b.rowid=p.after
+    WHERE a.state<>b.state OR a.endpoint<>b.endpoint OR a.count<>b.count
+    UNION ALL
+    SELECT 'removed',rowid,NULL FROM edges
+    WHERE side=0 AND rowid NOT IN (SELECT before FROM pairs)
+    UNION ALL
+    SELECT 'added',NULL,rowid FROM edges
+    WHERE side=1 AND rowid NOT IN (SELECT after FROM pairs)
+)
+SELECT c.kind,c.before,c.after FROM changes c JOIN edges e ON e.rowid=COALESCE(c.after,c.before)
+ORDER BY e.path,e.start,e.source,e.relation,e.expression,c.kind,e.endpoint,e.state;"#;

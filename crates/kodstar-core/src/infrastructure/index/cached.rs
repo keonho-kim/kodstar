@@ -26,7 +26,7 @@ pub(crate) struct Sql<'conn> {
 
 pub(crate) struct ReusedStatement<'pool, 'conn> {
     pool: &'pool Sql<'conn>,
-    // Only Drop takes the entry; Deref always observes an owned active statement.
+    // finish consumes the entry for one-shot queries. Drop returns open cursors.
     entry: Option<Entry<'conn>>,
 }
 
@@ -46,37 +46,79 @@ impl<'conn> Sql<'conn> {
         self.connection
     }
 
-    pub(crate) fn cached_prepare(&self, sql: &str) -> rusqlite::Result<ReusedStatement<'_, 'conn>> {
-        let mut idle = self.idle.borrow_mut();
-        if let Some(index) = idle.iter().position(|entry| entry.sql == sql) {
-            let entry = idle.remove(index);
-            self.idle_bytes
-                .set(self.idle_bytes.get().saturating_sub(entry.bytes));
-            return Ok(ReusedStatement {
-                pool: self,
-                entry: Some(entry),
-            });
+    // The sample excludes evicted plans and active cursors.
+    pub(crate) fn visit_idle(&self, mut visit: impl FnMut(&Statement<'_>)) {
+        for entry in self.idle.borrow().iter() {
+            visit(&entry.statement);
         }
-        let statement = self.connection.prepare(sql)?;
-        let bytes = statement.get_status(StatementStatus::MemUsed) as usize + sql.len();
-        while self.bytes.get().saturating_add(bytes) > self.limit && !idle.is_empty() {
-            let old = idle.remove(0);
-            self.bytes.set(self.bytes.get().saturating_sub(old.bytes));
-            self.idle_bytes
-                .set(self.idle_bytes.get().saturating_sub(old.bytes));
-        }
-        if self.bytes.get().saturating_add(bytes) > self.limit {
-            return Err(too_large());
+    }
+
+    fn evict_oldest(&self, idle: &mut Vec<Entry<'conn>>) {
+        let old = idle.remove(0);
+        self.bytes.set(self.bytes.get() - old.bytes);
+        self.idle_bytes.set(self.idle_bytes.get() - old.bytes);
+    }
+
+    fn try_reserve(&self, idle: &mut Vec<Entry<'conn>>, bytes: usize) -> bool {
+        while self.bytes.get().saturating_add(bytes) > self.limit {
+            if idle.is_empty() {
+                return false;
+            }
+            self.evict_oldest(idle);
         }
         self.bytes.set(self.bytes.get() + bytes);
-        Ok(ReusedStatement {
-            pool: self,
-            entry: Some(Entry {
+        true
+    }
+
+    pub(crate) fn cached_prepare(&self, sql: &str) -> rusqlite::Result<ReusedStatement<'_, 'conn>> {
+        let mut idle = self.idle.borrow_mut();
+        let entry = if let Some(index) = idle.iter().rposition(|entry| entry.sql == sql) {
+            let entry = idle.remove(index);
+            self.idle_bytes.set(self.idle_bytes.get() - entry.bytes);
+            entry
+        } else {
+            let statement = self.connection.prepare(sql)?;
+            let bytes = statement.get_status(StatementStatus::MemUsed) as usize + sql.len();
+            if !self.try_reserve(&mut idle, bytes) {
+                return Err(too_large());
+            }
+            Entry {
                 sql: sql.into(),
                 statement,
                 bytes,
-            }),
+            }
+        };
+        Ok(ReusedStatement {
+            pool: self,
+            entry: Some(entry),
         })
+    }
+
+    fn release(&self, mut entry: Entry<'conn>, completed: bool) -> bool {
+        entry.statement.clear_bindings();
+        self.bytes.set(self.bytes.get() - entry.bytes);
+        entry.bytes =
+            entry.statement.get_status(StatementStatus::MemUsed) as usize + entry.sql.capacity();
+        // A dropped cursor cannot return an error. Discard it rather than
+        // evicting other plans if it has grown beyond the available budget.
+        if !completed && self.bytes.get().saturating_add(entry.bytes) > self.limit {
+            return true;
+        }
+        let mut idle = self.idle.borrow_mut();
+        if !self.try_reserve(&mut idle, entry.bytes) {
+            return false;
+        }
+        let idle_limit = (self.limit / 4).min(1024 * 1024);
+        if entry.bytes > idle_limit {
+            self.bytes.set(self.bytes.get() - entry.bytes);
+            return true;
+        }
+        while idle.len() >= 64 || self.idle_bytes.get() + entry.bytes > idle_limit {
+            self.evict_oldest(&mut idle);
+        }
+        self.idle_bytes.set(self.idle_bytes.get() + entry.bytes);
+        idle.push(entry);
+        true
     }
 
     pub(crate) fn cached_execute<P: Params>(
@@ -128,68 +170,24 @@ impl DerefMut for ReusedStatement<'_, '_> {
 }
 
 impl ReusedStatement<'_, '_> {
-    fn finish<T>(&mut self, result: rusqlite::Result<T>) -> rusqlite::Result<T> {
-        self.clear_bindings();
-        let memory = self.get_status(StatementStatus::MemUsed) as usize;
-        let entry = self.entry.as_mut().expect("active statement is owned");
-        let bytes = memory + entry.sql.capacity();
-        self.pool.bytes.set(
-            self.pool
-                .bytes
-                .get()
-                .saturating_sub(entry.bytes)
-                .saturating_add(bytes),
-        );
-        entry.bytes = bytes;
-        if self.pool.bytes.get() > self.pool.limit {
-            let mut idle = self.pool.idle.borrow_mut();
-            while self.pool.bytes.get() > self.pool.limit && !idle.is_empty() {
-                let old = idle.remove(0);
-                self.pool
-                    .bytes
-                    .set(self.pool.bytes.get().saturating_sub(old.bytes));
-                self.pool
-                    .idle_bytes
-                    .set(self.pool.idle_bytes.get().saturating_sub(old.bytes));
-            }
+    fn finish<T>(mut self, result: rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let entry = self.entry.take().expect("active statement is owned");
+        let released = self.pool.release(entry, true);
+        let value = result?;
+        if released {
+            Ok(value)
+        } else {
+            Err(too_large())
         }
-        if self.pool.bytes.get() > self.pool.limit {
-            return result.and_then(|_| Err(too_large()));
-        }
-        result
     }
 }
 
 impl Drop for ReusedStatement<'_, '_> {
     fn drop(&mut self) {
-        let Some(mut entry) = self.entry.take() else {
-            return;
-        };
-        entry.statement.clear_bindings();
-        let bytes =
-            entry.statement.get_status(StatementStatus::MemUsed) as usize + entry.sql.capacity();
-        let total = self.pool.bytes.get().saturating_sub(entry.bytes);
-        let mut idle = self.pool.idle.borrow_mut();
-        let idle_limit = (self.pool.limit / 4).min(1024 * 1024);
-        if total.saturating_add(bytes) > self.pool.limit || bytes > idle_limit {
-            self.pool.bytes.set(total);
-            return;
+        if let Some(entry) = self.entry.take() {
+            // A cursor that exceeds the budget is discarded by release.
+            self.pool.release(entry, false);
         }
-        entry.bytes = bytes;
-        self.pool.bytes.set(total + bytes);
-        while !idle.is_empty()
-            && (idle.len() >= 64 || self.pool.idle_bytes.get().saturating_add(bytes) > idle_limit)
-        {
-            let old = idle.remove(0);
-            self.pool
-                .bytes
-                .set(self.pool.bytes.get().saturating_sub(old.bytes));
-            self.pool
-                .idle_bytes
-                .set(self.pool.idle_bytes.get().saturating_sub(old.bytes));
-        }
-        self.pool.idle_bytes.set(self.pool.idle_bytes.get() + bytes);
-        idle.push(entry);
     }
 }
 

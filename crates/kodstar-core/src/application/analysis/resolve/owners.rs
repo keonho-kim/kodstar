@@ -22,17 +22,33 @@ pub(super) fn run<'conn>(
         ""
     };
     // Owners are derived state: remove stale cross-file owners before resolving changed imports.
-    connection.cached_execute(&format!("UPDATE symbols SET owner_id=(SELECT id FROM symbols f WHERE f.file_id=symbols.file_id AND f.local_id=0) WHERE EXISTS(SELECT 1 FROM bindings b WHERE b.kind='owner_hint' AND b.file_id=symbols.file_id AND b.target_local=symbols.local_id){subset}"), [])?;
+    // Only change the physical owner FK. The text projection would re-intern
+    // every unchanged name, signature and condition for each method.
+    connection.cached_execute(
+        &format!(
+            "UPDATE symbols_rows AS symbols SET owner_id=(
+            SELECT id FROM symbols_rows f WHERE f.file_id=symbols.file_id AND f.local_id=0)
+            WHERE EXISTS(SELECT 1 FROM bindings_rows b
+              WHERE b.file_id=symbols.file_id AND b.target_local=symbols.local_id
+              AND b.kind=(SELECT id FROM atoms WHERE value='owner_hint')){subset}"
+        ),
+        [],
+    )?;
     connection.cached_execute(&format!("UPDATE symbols SET resolved_kind=NULLIF('function',syntax_kind) WHERE language='cpp' AND EXISTS(SELECT 1 FROM bindings b WHERE b.kind='owner_hint' AND b.file_id=symbols.file_id AND b.target_local=symbols.local_id){subset}"),[])?;
     let hints_subset = if added {
         " AND m.id IN (SELECT id FROM append_symbols)"
     } else {
         ""
     };
+    // Identity rebuilding is outside this loop. With no aliases, every ID is canonical.
+    let merged: bool =
+        connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbol_aliases)", [], |r| {
+            r.get(0)
+        })?;
     let mut hints = connection.cached_prepare(&format!(
         "SELECT b.file_id,b.scope_id,b.imported_name,m.id,b.start_byte
          FROM bindings b JOIN symbols m ON m.file_id=b.file_id AND m.local_id=b.target_local
-         WHERE b.kind='owner_hint'{hints_subset} ORDER BY b.id"
+         WHERE b.kind_id=(SELECT id FROM atoms WHERE value='owner_hint'){hints_subset} ORDER BY b.id"
     ))?;
     let mut hints = hints.query([])?;
     while let Some(hint) = hints.next()? {
@@ -47,44 +63,34 @@ pub(super) fn run<'conn>(
             continue;
         };
         connection.cached_execute("DELETE FROM resolution_candidates", [])?;
-        let mut lookup = Lookup {
+        let mut lookup = Lookup::new(
             connection,
-            fact: None,
-            source: None,
-            relation: "uses_type",
-            external_scope_id: 0,
-            scope_sequence: 0,
-            external_present: false,
-            reason: None,
-            rule: "explicit_impl_owner",
-            source_override: None,
-            member_depth: 0,
-            candidate_only: false,
-            language: context.language,
-            namespace: crate::domain::resolve::namespaces::Namespace::usage(
-                context.language,
-                "uses_type",
-                &name,
-            ),
-            receiver: false,
-            ruby_side_checked: false,
-            ruby_side: None,
             prepared,
-        };
+            &context,
+            None,
+            None,
+            "uses_type",
+            &name,
+        );
+        lookup.rule = "explicit_impl_owner";
         let external = lookup.external_scope()?;
         lookup.expression(&context, scope, position, &name, 0)?;
         lookup.finish_external_scope(external, false)?;
         connection.cached_execute("DELETE FROM resolution_candidates WHERE NOT EXISTS (SELECT 1 FROM symbols WHERE id=resolution_candidates.id AND (kind IN ('class','struct','enum','type','trait','interface') OR (?1 AND kind='module')))", [matches!(context.language,Language::Cpp|Language::Ruby)])?;
-        crate::application::analysis::resolve::identities::candidates(connection)?;
+        if merged {
+            super::identities::candidates(connection)?;
+        }
         let owner: Option<i64> = connection.cached_row(
             "SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) END FROM resolution_candidates",
             [],
             |row| row.get(0),
         )?;
-        connection.cached_execute(
-            "UPDATE symbols SET owner_id=COALESCE(?1,owner_id) WHERE id=?2",
-            params![owner, method],
-        )?;
+        if let Some(id) = owner {
+            connection.cached_execute(
+                "UPDATE symbols_rows SET owner_id=?1 WHERE id=?2 AND owner_id IS NOT ?1",
+                params![id, method],
+            )?;
+        }
         if context.language == crate::domain::languages::Language::Cpp {
             connection.cached_execute("UPDATE symbols SET resolved_kind=NULLIF(CASE WHEN (SELECT kind FROM symbols WHERE id=?1) IN ('class','struct','enum','type') THEN 'method' ELSE 'function' END,syntax_kind) WHERE id=?2",params![owner,method])?;
             if let Some(owner) = owner {

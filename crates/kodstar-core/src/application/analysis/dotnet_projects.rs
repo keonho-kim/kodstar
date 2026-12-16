@@ -46,7 +46,13 @@ pub(super) fn run(c: &Connection, root: &Path, cancel: &Cancellation) -> Result<
             params![file, allowed],
         )?;
         if count > 1 {
-            c.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'dotnet_membership_ambiguous','source belongs to multiple indexed projects; per-project source instances are not modeled and partial types remain separate')", [file])?;
+            crate::infrastructure::index::failures::report(
+                c,
+                file,
+                "dotnet_membership_ambiguous",
+                "source belongs to multiple indexed projects; per-project source instances are not modeled and partial types remain separate",
+                None,
+            )?;
         }
     }
     Ok(())
@@ -68,7 +74,13 @@ fn stage(c: &Connection, cancel: &Cancellation) -> Result<()> {
         plan.uncertain |=
             !matches!(status.as_str(), "analyzed" | "auxiliary") || customized(c, directory)?;
         if plan.uncertain {
-            c.execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'dotnet_membership_uncertain','Compile membership contains conditional, dynamic, imported, custom SDK or over-budget rules; build files were not executed and partial types remain separate')", [id])?;
+            crate::infrastructure::index::failures::report(
+                c,
+                id,
+                "dotnet_membership_uncertain",
+                "Compile membership contains conditional, dynamic, imported, custom SDK or over-budget rules; build files were not executed and partial types remain separate",
+                None,
+            )?;
         }
         let mut files = c.prepare("SELECT id,path,language FROM files WHERE language IN ('csharp','razor') OR (language='auxiliary' AND display_path LIKE '%.xaml') ORDER BY path")?;
         let mut rows = files.query([])?;

@@ -3,7 +3,7 @@
 // Usage: pipeline writer가 Begin 이벤트에 대해 같은 transaction에서 호출.
 // Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/infrastructure/index/facts.rs.
 
-use super::super::incremental::{self, Resolution, ReusePolicy};
+use super::super::incremental::{Resolution, ReusePolicy};
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::{
     cache::paths::path_bytes,
@@ -37,7 +37,7 @@ pub(super) fn file(
         && !preserve
         && *resolution != Resolution::All
         && reuse.declarations(c, &record.language)?
-        && incremental::scoped_declarations(c, record)?;
+        && reuse.scoped_declarations(c, record)?;
     if !preserve && !scoped {
         resolution.reset_all(c)?;
     }

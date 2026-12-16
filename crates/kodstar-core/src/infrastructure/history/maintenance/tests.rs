@@ -11,7 +11,7 @@ use rusqlite::{
 
 pub(super) fn legacy() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
-    connection.execute_batch(include_str!("fixtures/schema_v5.sql"))?;
+    connection.execute_batch(crate::infrastructure::history::maintenance::LEGACY_SCHEMA)?;
     connection.execute_batch("CREATE TABLE chunks(blob INTEGER REFERENCES blobs(id),part INTEGER,content BLOB,PRIMARY KEY(blob,part)) WITHOUT ROWID; PRAGMA user_version=1; PRAGMA foreign_keys=ON;
         INSERT INTO checkpoints VALUES(1,NULL,123,1,1); UPDATE branches SET checkpoint=1;
         INSERT INTO names VALUES('saved',1); INSERT INTO checkout VALUES(1,1,NULL,NULL);

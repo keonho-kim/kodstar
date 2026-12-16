@@ -1,7 +1,7 @@
 // Purpose: SQLite connection·저장 버전과 공개 결과 행 읽기.
 // Pattern: Storage Adapter.
 // Usage: 분석·조회 실행이 connection을 열고 빌림.
-// Related: crates/kodstar-core/src/infrastructure/index/schema.sql, crates/kodstar-core/src/infrastructure/index/write.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/schema.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
 //! SQLite resource ownership. Writers publish facts and relationships in one transaction.
 
@@ -17,9 +17,11 @@ mod display_path;
 mod fact_statements;
 mod facts;
 pub(crate) mod failures;
+pub(crate) mod fixed;
 pub(crate) mod inert_inputs;
 pub(crate) mod invalidation;
 mod lisp_metadata;
+pub(crate) mod metadata;
 pub(crate) mod native;
 mod packed;
 mod previous;
@@ -28,6 +30,7 @@ mod reader;
 mod records;
 pub(crate) mod relations;
 mod runtime;
+mod schema;
 pub(crate) mod statistics;
 mod write;
 
@@ -36,14 +39,13 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags, Row};
 
 use crate::domain::diagnostics::{Coverage, Error, Result};
-use crate::domain::relations::RELATION_REGISTRY_VERSION;
 use crate::domain::source::SourceSpan;
 use crate::domain::symbols::Symbol;
 use crate::infrastructure::cache::paths::{encoding, path_bytes, path_from_bytes};
 
 pub(crate) use facts::{FactWriter, FileFacts};
 pub(crate) use previous::PreviousFiles;
-pub(crate) use reader::{BATCH_IDS, SymbolReader, symbol};
+pub(crate) use reader::{ID_BATCH_SIZE, SymbolReader, batch_ids, symbol};
 pub(crate) use runtime::{BusyScope, bind_wait, limit_reads};
 pub(crate) use statistics::Update as CoverageUpdate;
 pub(crate) use write::{FileRecord, clear_file};
@@ -55,10 +57,7 @@ pub(crate) fn require_history(
     repository: &str,
     checkpoint: Option<&str>,
 ) -> Result<()> {
-    let (stored, source): (Option<String>, Option<String>) =
-        connection.query_row("SELECT repository,checkpoint FROM metadata", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?;
+    let (stored, source) = metadata::source(connection)?;
     if stored.as_deref() != Some(repository)
         || checkpoint.is_some_and(|id| source.as_deref() != Some(id))
     {
@@ -142,15 +141,8 @@ pub(crate) fn open(
             ));
         }
         let transaction = connection.transaction()?;
-        transaction.execute_batch(atoms::SCHEMA)?;
-        transaction.execute_batch(dictionary::SCHEMA)?;
-        transaction.execute_batch(include_str!("schema.sql"))?;
-        records::create(&transaction)?;
-        transaction.execute_batch(ranked_terms::SCHEMA)?;
-        transaction.execute_batch(include_str!("dependencies/schema.sql"))?;
-        transaction.execute_batch(relations::SCHEMA)?;
-        transaction.execute("INSERT INTO metadata(singleton,root,engine_version,extraction_version,relation_registry_version) VALUES(1,?1,?2,?3,?4)",
-            rusqlite::params![path_bytes(root), crate::VERSION, EXTRACTION_VERSION, RELATION_REGISTRY_VERSION])?;
+        schema::create(&transaction)?;
+        metadata::initialize(&transaction, &path_bytes(root))?;
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", STORAGE_VERSION)?;
         transaction.commit()?;
@@ -159,10 +151,7 @@ pub(crate) fn open(
             "incompatible index storage version {version}; explicitly clean this cache and run kodstar init"
         )));
     }
-    let stored: Vec<u8> =
-        connection.query_row("SELECT root FROM metadata WHERE singleton=1", [], |row| {
-            row.get(0)
-        })?;
+    let stored = metadata::root(&connection)?;
     if stored != path_bytes(root) {
         return Err(Error::operation(
             "index root does not match the selected project",
@@ -192,12 +181,8 @@ pub(crate) fn prepare_write(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn require_committed(connection: &Connection) -> Result<(i64, u64)> {
-    let metadata: (i64, u64) = connection.query_row(
-        "SELECT generation,indexed_at FROM metadata WHERE singleton=1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+pub(crate) fn require_committed(connection: &Connection) -> Result<(i64, u64, u32)> {
+    let metadata = metadata::revision(connection)?;
     if metadata.0 == 0 {
         return Err(Error::not_found(
             "no completed index found; run kodstar init first",

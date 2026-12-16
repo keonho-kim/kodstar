@@ -20,7 +20,7 @@ pub(super) fn run(c: &Connection, cancel: &Cancellation, added: bool) -> Result<
         return Ok(());
     }
     if added {
-        let root: Vec<u8> = c.cached_row("SELECT root FROM metadata", [], |r| r.get(0))?;
+        let root: Vec<u8> = crate::infrastructure::index::metadata::root(c)?;
         let root = crate::infrastructure::cache::paths::path_from_bytes(&root)?;
         crate::application::analysis::dotnet_projects::run(c, &root, cancel)?;
     }

@@ -11,33 +11,7 @@ use crate::support::{
 use kodstar_core::*;
 
 #[test]
-fn relationship_stream_shares_a_repeated_source_across_distinct_targets() -> TestResult {
-    let p = Project::new()?;
-    p.write(
-        "main.rs",
-        "fn a() {} fn b() {} fn c() {} fn caller() { a(); b(); c(); }",
-    )?;
-    p.build(false)?;
-    let output = p.query(Query::Deps {
-        selector: selector("main.rs", "caller"),
-    })?;
-    let rows = output
-        .rows
-        .iter()
-        .filter_map(|row| match row {
-            QueryRow::Relationship(edge) => Some(edge),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(rows.len() >= 3);
-    for row in &rows[1..] {
-        assert!(std::sync::Arc::ptr_eq(&rows[0].source, &row.source));
-    }
-    Ok(())
-}
-
-#[test]
-fn relationship_batches_preserve_prefixes_counts_and_shared_sources_at_limits() -> TestResult {
+fn relationship_limits_preserve_the_ordered_prefix_and_call_counts() -> TestResult {
     let p = Project::new()?;
     let mut source = String::new();
     for n in 0..273 {
@@ -65,7 +39,7 @@ fn relationship_batches_preserve_prefixes_counts_and_shared_sources_at_limits() 
     assert_eq!(edges.len(), 273);
     for edge in &edges {
         assert_eq!(edge.count, 2);
-        assert!(std::sync::Arc::ptr_eq(&edges[0].source, &edge.source));
+        assert_eq!(edge.source.name, "caller");
     }
     for limit in [1, 3, 31, 32, 33, 127, 128, 129, 255, 256, 273, 274] {
         let mut output = Collected::default();

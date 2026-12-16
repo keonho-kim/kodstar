@@ -8,8 +8,7 @@ use crate::domain::{
     diagnostics::{Error, Result},
     history::HistoryRequest,
 };
-use crate::infrastructure::history::{Repository, checkout};
-use rusqlite::{OptionalExtension, params};
+use crate::infrastructure::history::{Repository, catalog, checkout};
 
 pub(super) fn run(
     repository: &Repository,
@@ -19,39 +18,13 @@ pub(super) fn run(
 ) -> Result<()> {
     let connection = &repository.connection;
     match request {
-        HistoryRequest::CreateBranch { name } => {
-            let exists: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM branches WHERE name=?1)",
-                [name],
-                |r| r.get(0),
-            )?;
-            if exists {
-                return Err(Error::argument("branch already exists"));
-            }
-            connection.execute("INSERT INTO branches VALUES(?1,?2)", params![name, head])?;
-        }
+        HistoryRequest::CreateBranch { name } => catalog::create(connection, name, head)?,
         HistoryRequest::SwitchBranch { name } => {
-            let target: Option<i64> = connection
-                .query_row(
-                    "SELECT checkpoint FROM branches WHERE name=?1",
-                    [name],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            let target = target.ok_or_else(|| Error::not_found("branch not found"))?;
+            let target = catalog::branch(connection, name)?
+                .ok_or_else(|| Error::not_found("branch not found"))?;
             checkout::start(repository, target, Some(name), None, cancel)?;
         }
-        HistoryRequest::DeleteBranch { name } => {
-            let current: String =
-                connection.query_row("SELECT current_branch FROM repository", [], |r| r.get(0))?;
-            if current == *name {
-                return Err(Error::argument("cannot delete the current branch"));
-            }
-            if connection.execute("DELETE FROM branches WHERE name=?1", [name])? == 0 {
-                return Err(Error::not_found("branch not found"));
-            }
-        }
+        HistoryRequest::DeleteBranch { name } => catalog::delete(connection, name)?,
         _ => return Err(Error::argument("expected a branch mutation")),
     }
     Ok(())

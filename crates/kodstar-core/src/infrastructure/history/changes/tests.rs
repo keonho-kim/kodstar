@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 fn fixture() -> Result<Connection> {
     let c = Connection::open_in_memory()?;
-    c.execute_batch(include_str!("../schema.sql"))?;
-    c.execute_batch(include_str!("../metadata.sql"))?;
+    c.execute_batch(crate::infrastructure::history::schema::REPOSITORY)?;
+    c.execute_batch(crate::infrastructure::history::schema::ENTRIES)?;
     c.execute_batch(
         "INSERT INTO blobs VALUES(1,zeroblob(32),0),(2,randomblob(32),0),(3,randomblob(32),0);
         INSERT INTO checkpoints VALUES(1,NULL,0,1000,1000),(2,1,0,1,1000),

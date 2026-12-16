@@ -48,8 +48,8 @@ fn bounded_publication_preserves_both_lookup_outcomes_and_deletion() -> Result<(
         WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<300)
         INSERT INTO facts SELECT id,CASE WHEN id<290 THEN 1 ELSE 2 END FROM ids;
         INSERT INTO resolution_dependencies SELECT id,'name','target',id%2 FROM facts;")?;
-    connection.execute_batch(include_str!("schema.sql"))?;
-    publish(&connection)?;
+    connection.execute_batch(crate::infrastructure::index::dependencies::SCHEMA)?;
+    publication::publish(&connection, None)?;
     assert_eq!(
         connection.query_row("SELECT count(*) FROM lookup_blocks", [], |r| r
             .get::<_, i64>(0))?,
@@ -61,7 +61,7 @@ fn bounded_publication_preserves_both_lookup_outcomes_and_deletion() -> Result<(
         CREATE TEMP TRIGGER observe_insert AFTER INSERT ON main.lookup_pages BEGIN INSERT INTO writes VALUES(1); END;
         CREATE TEMP TRIGGER observe_update AFTER UPDATE ON main.lookup_pages BEGIN INSERT INTO writes VALUES(1); END;
         CREATE TEMP TRIGGER observe_delete AFTER DELETE ON main.lookup_pages BEGIN INSERT INTO writes VALUES(1); END;")?;
-    publish(&connection)?;
+    publication::publish(&connection, None)?;
     assert_eq!(
         connection.query_row("SELECT count(*) FROM writes", [], |r| r.get::<_, i64>(0))?,
         0,
@@ -89,8 +89,8 @@ fn selected_fact_replacement_preserves_other_consumers_of_each_key() -> Result<(
             FROM lookup_blocks b,kodstar_posting_rows(b.payload,b.count) j;
         INSERT INTO files_rows VALUES(1); INSERT INTO facts VALUES(1,1),(2,1),(3,1);
         INSERT INTO resolution_dependencies VALUES(1,'name','target',1),(2,'name','target',0),(1,'name','other',0),(3,'name','other',1);")?;
-    c.execute_batch(include_str!("schema.sql"))?;
-    publish(&c)?;
+    c.execute_batch(crate::infrastructure::index::dependencies::SCHEMA)?;
+    publication::publish(&c, None)?;
     c.execute_batch(
         "INSERT INTO dependent_files VALUES(1); INSERT INTO affected_facts VALUES(1);
         DELETE FROM resolution_dependencies;",
@@ -104,7 +104,7 @@ fn selected_fact_replacement_preserves_other_consumers_of_each_key() -> Result<(
     c.execute_batch(
         "INSERT INTO resolution_dependencies VALUES(1,'name','target',0),(1,'name','other',1);",
     )?;
-    publish(&c)?;
+    publication::publish(&c, None)?;
     verify(&c)?;
     let rows = c.prepare("SELECT k.lookup_key,(SELECT json_group_array(json_array(first,second)) FROM kodstar_posting_rows(b.payload,b.count)) FROM lookup_blocks b JOIN lookup_keys k ON k.id=b.key_id ORDER BY k.lookup_key")?
         .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
@@ -116,5 +116,72 @@ fn selected_fact_replacement_preserves_other_consumers_of_each_key() -> Result<(
             ("target".into(), "[[1,0],[2,0]]".into())
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn fresh_publication_preserves_hits_and_misses_for_wide_and_compact_ids() -> Result<()> {
+    for (first, buffered) in [(1_i64, true), (1, false), (i64::from(u32::MAX) + 1, false)] {
+        let mut c = Connection::open_in_memory()?;
+        register(&c)?;
+        super::super::packed::register(&c)?;
+        c.execute_batch(super::super::dictionary::SCHEMA)?;
+        c.execute_batch("CREATE TABLE files_rows(id INTEGER PRIMARY KEY);
+            CREATE TABLE facts(id INTEGER PRIMARY KEY,file_id INTEGER);
+            CREATE TEMP TABLE resolution_dependencies(fact_id INTEGER,kind TEXT,lookup_key TEXT,found INTEGER);")?;
+        c.execute_batch(crate::infrastructure::index::dependencies::SCHEMA)?;
+        let tx = c.transaction()?;
+        tx.execute("INSERT INTO files_rows VALUES(?1)", [first])?;
+        tx.execute("INSERT INTO facts VALUES(?1,?1),(?1+1,?1)", [first])?;
+        if buffered {
+            tx.execute_batch(
+                "CREATE TABLE atoms(id INTEGER PRIMARY KEY,value TEXT);
+                INSERT INTO atoms VALUES(1,'rust');
+                CREATE VIEW facts_rows AS SELECT id,file_id,1 AS language FROM facts;",
+            )?;
+            let mut batch = initial::Initial::new(&tx, 1 << 20, &crate::Cancellation::default())?
+                .expect("fresh Rust transaction");
+            for (fact, kind, found) in [
+                (first, "scope", true),
+                (first, "name", false),
+                (first + 1, "name", false),
+                (first, "name", true),
+                (first, "scope", false),
+            ] {
+                assert!(batch.push(first, fact, kind, "f", found));
+            }
+            publication::publish(&tx, Some(batch))?;
+        } else {
+            tx.execute(
+                "INSERT INTO resolution_dependencies VALUES
+                (?1+1,'name','f',0),(?1,'name','f',1),(?1,'scope','f',0)",
+                [first],
+            )?;
+            publication::publish(&tx, None)?;
+        }
+        tx.commit()?;
+        let actual = c
+            .prepare(
+                "SELECT k.kind,p.first,p.second FROM lookup_blocks b
+            JOIN lookup_keys k ON k.id=b.key_id,kodstar_posting_rows(b.payload,b.count) p
+            ORDER BY k.kind,p.first",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            actual,
+            vec![
+                ("name".into(), first, true),
+                ("name".into(), first + 1, false),
+                ("scope".into(), first, false)
+            ]
+        );
+    }
     Ok(())
 }

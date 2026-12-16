@@ -64,8 +64,7 @@ impl CommandHandler for Query<'_> {
             .transpose()?;
         let snapshot = &project.connection;
         if matches!(self.query, Request::Explain { .. }) && project.selected.snapshot.is_none() {
-            let checkpoint: Option<String> =
-                snapshot.query_row("SELECT checkpoint FROM metadata", [], |row| row.get(0))?;
+            let checkpoint = index::metadata::checkpoint(snapshot)?;
             let id = crate::infrastructure::history::checkpoints::resolve(
                 &project.repository.connection,
                 checkpoint
@@ -123,9 +122,15 @@ impl CommandHandler for Status<'_> {
             .then(|| project.connection.unchecked_transaction())
             .transpose()?;
         let snapshot = &project.connection;
-        let (generation,indexed_at,last_update,last_error,relation_registry_version): (i64,u64,String,Option<String>,u32) = snapshot.query_row(
-            "SELECT generation,indexed_at,last_update,last_error,relation_registry_version FROM metadata WHERE singleton=1", [],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)))?;
+        let status = index::metadata::status(snapshot)?;
+        let indexed_at = status.indexed_at()?;
+        let relation_registry_version = status.registry()?;
+        let index::metadata::Status {
+            generation,
+            last_update,
+            last_error,
+            ..
+        } = status;
         let coverage = index::coverage(snapshot)?;
         let integrity = if self.doctor {
             project.repository.verify(cancel)?;

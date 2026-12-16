@@ -9,7 +9,7 @@ mod files;
 pub(super) mod paths;
 pub(super) mod scopes;
 
-use crate::application::analysis::resolve::{FileContext, Lookup};
+use crate::application::analysis::resolve::{FileContext, Lookup, rust::index::ModuleSearch};
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 
@@ -78,15 +78,22 @@ impl Lookup<'_, '_> {
         {
             self.cxx_include_condition(context, scope, module)?;
         }
-        let location = self.module_files(context, scope, module, depth)?;
-        if self.rust_exported_macro(context, scope, module, imported)? {
-            return Ok(());
-        }
-        let found: bool = self.connection.cached_row(
-            "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
-            [depth],
-            |row| row.get(0),
-        )?;
+        let (location, found) = match self.indexed_module(context, scope, module, imported)? {
+            ModuleSearch::Resolved => return Ok(()),
+            ModuleSearch::MissingProvider => (Location::Unmapped, false),
+            ModuleSearch::UseSql => {
+                let location = self.module_files(context, scope, module, depth)?;
+                if self.rust_exported_macro(context, scope, module, imported)? {
+                    return Ok(());
+                }
+                let found: bool = self.connection.cached_row(
+                    "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
+                    [depth],
+                    |r| r.get(0),
+                )?;
+                (location, found)
+            }
+        };
         if !matches!(
             context.language,
             Language::Go
