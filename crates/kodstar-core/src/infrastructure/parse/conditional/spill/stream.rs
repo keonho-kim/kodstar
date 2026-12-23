@@ -1,26 +1,23 @@
-// Purpose: 조건부 fact key를 작은 청크로 해시·저장·대조해 큰 JSON 버퍼를 방지.
+// Purpose: 조건부 fact key를 작은 청크로 해시·저장·대조해 큰 연속 버퍼를 방지.
 // Pattern: Streaming Codec.
 // Usage: spill adapter가 동일 프로세스의 정규 key를 정확히 비교.
 // Related: crates/kodstar-core/src/infrastructure/parse/conditional/spill.rs.
 
+use super::key::Key;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, ErrorKind, Result};
 use rusqlite::{Connection, params};
-use serde::Serialize;
 use std::io::{self, Write};
 
 const CHUNK: usize = 16384;
 
-fn encoded<T: Serialize>(key: &T, output: &mut impl Write, cancel: &Cancellation) -> Result<()> {
-    let outcome = serde_json::to_writer(output, key);
+fn encoded<T: Key>(key: &T, output: &mut impl Write, cancel: &Cancellation) -> Result<()> {
+    let outcome = key.write_key(output);
     cancel.check()?;
     outcome.map_err(|error| Error::caused_by("encode conditional fact key", error))
 }
 
-pub(super) fn digest<T: Serialize>(
-    key: &T,
-    cancel: &Cancellation,
-) -> Result<(blake3::Hash, usize)> {
+pub(super) fn digest<T: Key>(key: &T, cancel: &Cancellation) -> Result<(blake3::Hash, usize)> {
     struct Digest<'a> {
         hash: blake3::Hasher,
         bytes: usize,
@@ -49,7 +46,7 @@ pub(super) fn digest<T: Serialize>(
     Ok((output.hash.finalize(), output.bytes))
 }
 
-pub(super) fn store<T: Serialize>(
+pub(super) fn store<T: Key>(
     connection: &Connection,
     id: i64,
     key: &T,
@@ -117,7 +114,7 @@ pub(super) fn store<T: Serialize>(
     })
 }
 
-pub(super) fn matches<T: Serialize>(
+pub(super) fn matches<T: Key>(
     connection: &Connection,
     id: i64,
     key: &T,

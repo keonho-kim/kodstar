@@ -130,26 +130,42 @@ impl StdError for Error {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+// The graph cache persists these field numbers. Never renumber or reuse a tag.
+#[derive(serde::Serialize, serde::Deserialize, Clone, prost::Message)]
 pub struct Coverage {
+    #[prost(uint64, required, tag = "1")]
     pub scanned_files: u64,
+    #[prost(uint64, required, tag = "2")]
     pub analyzed_files: u64,
+    #[prost(uint64, required, tag = "3")]
     pub reused_files: u64,
+    #[prost(uint64, required, tag = "4")]
     pub skipped_files: u64,
     /// Files rejected during extraction; included in skipped_files.
+    #[prost(uint64, required, tag = "5")]
     pub failed_files: u64,
     /// Files with recovered syntax; reliable declarations remain searchable.
+    #[prost(uint64, required, tag = "6")]
     pub partial_files: u64,
     /// Valid preprocessing fragments without a standalone expression context.
+    #[prost(uint64, required, tag = "7")]
     pub fragment_files: u64,
     /// Configuration files with unavailable inherited or referenced settings.
+    #[prost(uint64, required, tag = "8")]
     pub configuration_incomplete_files: u64,
+    #[prost(uint64, required, tag = "9")]
     pub native_incomplete_files: u64,
+    #[prost(uint64, required, tag = "10")]
     pub native_limited_files: u64,
+    #[prost(uint64, required, tag = "11")]
     pub unsupported_files: u64,
+    #[prost(uint64, required, tag = "12")]
     pub source_bytes: u64,
+    #[prost(uint64, required, tag = "13")]
     pub symbols: u64,
+    #[prost(uint64, required, tag = "14")]
     pub relationships: u64,
+    #[prost(uint64, required, tag = "15")]
     pub unresolved: u64,
 }
 

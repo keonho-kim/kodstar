@@ -15,7 +15,7 @@ use super::relations::RelationKind;
 use super::source::SourceSpan;
 use super::symbols::SymbolKind;
 
-#[derive(serde::Serialize, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Definition {
     pub local_id: u32,
     pub owner: Option<u32>,
@@ -38,14 +38,14 @@ impl Definition {
     }
 }
 
-#[derive(serde::Serialize, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Scope {
     pub local_id: u32,
     pub parent: Option<u32>,
     pub span: SourceSpan,
 }
 
-#[derive(serde::Serialize, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct Binding {
     pub scope: u32,
     pub name: String,
@@ -57,7 +57,7 @@ pub(crate) struct Binding {
     pub span: SourceSpan,
 }
 
-#[derive(serde::Serialize, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct SyntaxUse {
     pub source: u32,
     pub scope: u32,
@@ -68,7 +68,7 @@ pub(crate) struct SyntaxUse {
     pub type_only: bool,
 }
 
-#[derive(serde::Serialize, Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum Fact {
     Definition(Definition),
     Scope(Scope),

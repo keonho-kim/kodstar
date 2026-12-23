@@ -19,6 +19,10 @@ CLI, JSONL, MCP는 입력과 권한을 확인한 뒤 같은 [명령](../crates/k
 
 [이력](../crates/kodstar-core/src/infrastructure/history/schema.rs)과 [인덱스](../crates/kodstar-core/src/infrastructure/index/schema.rs)의 일반 조회·갱신에는 Diesel을 사용한다. [어댑터](../crates/kodstar-core/src/infrastructure/orm.rs)는 기존 rusqlite 연결에서 쿼리를 실행해 트랜잭션과 취소 처리를 공유한다. 트리거, 가상 테이블, 재귀 탐색 등 SQLite 전용 SQL은 담당 Rust 모듈에서 관리한다.
 
+코어는 [그래프 비교 캐시](../crates/kodstar-core/src/application/history/graph/cache.rs)의 요약과 [조건부 분석의 임시 키](../crates/kodstar-core/src/infrastructure/parse/conditional/spill/key.rs)에 Protobuf를 쓴다. CLI·JSONL·MCP의 응답 형식과 원문 이력은 독립적이다.
+
+`graph-diff.sqlite`의 기존 JSON 요약은 읽을 수 있다. 새로운 비교 결과를 저장할 때 요약과 근거, 캐시 버전 2를 한 트랜잭션으로 확정한다. 이전 바이너리에서 이 캐시를 읽지 못하면 해당 프로젝트의 세션을 종료하고 `kodstar cache clean` 후 `kodstar init`으로 분석 캐시를 다시 만든다. 체크포인트는 유지된다.
+
 ## 조회 흐름
 
 1. [실행기](../crates/kodstar-core/src/application/execution)가 루트와 설정을 확인하고 현재 파일, 저장된 분석, 지정 체크포인트 중 읽을 대상을 정한다.

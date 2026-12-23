@@ -86,13 +86,13 @@ impl<'a> Merger<'a> {
         if self.bytes > self.limit {
             let spill = Spill::new(self.limit)?;
             for (key, value) in std::mem::take(&mut self.definitions) {
-                spill.insert(0, &key, value, self.cancel)?;
+                spill.insert(&key, value, self.cancel)?;
             }
             for (key, value) in std::mem::take(&mut self.scopes) {
-                spill.insert(1, &key, value, self.cancel)?;
+                spill.insert(&key, value, self.cancel)?;
             }
             for key in std::mem::take(&mut self.facts) {
-                spill.insert(2, &key, 0, self.cancel)?;
+                spill.insert(&key, 0, self.cancel)?;
             }
             self.spill = Some(spill);
         }
@@ -107,7 +107,7 @@ impl<'a> Merger<'a> {
         scope.local_id = 0;
         scope.parent = scope.parent.map(|id| self.id(id)).transpose()?;
         let existing = if let Some(spill) = &self.spill {
-            spill.find(1, &scope, self.cancel)?
+            spill.find(&scope, self.cancel)?
         } else {
             self.scopes.get(&scope).copied()
         };
@@ -117,7 +117,7 @@ impl<'a> Merger<'a> {
             self.reserve(std::mem::size_of::<Scope>())?;
             let id = self.allocate()?;
             if let Some(spill) = &self.spill {
-                spill.insert(1, &scope, id, self.cancel)?;
+                spill.insert(&scope, id, self.cancel)?;
             } else {
                 self.scopes.insert(scope.clone(), id);
             }
@@ -152,7 +152,7 @@ impl<'a> Merger<'a> {
                 }
                 let key = (definition, scope);
                 let existing = if let Some(spill) = &self.spill {
-                    spill.find(0, &key, self.cancel)?
+                    spill.find(&key, self.cancel)?
                 } else {
                     self.definitions.get(&key).copied()
                 };
@@ -166,7 +166,7 @@ impl<'a> Merger<'a> {
                     )?;
                     let id = self.allocate()?;
                     if let Some(spill) = &self.spill {
-                        spill.insert(0, &key, id, self.cancel)?;
+                        spill.insert(&key, id, self.cancel)?;
                     } else {
                         self.definitions.insert(key.clone(), id);
                     }
@@ -195,14 +195,14 @@ impl<'a> Merger<'a> {
             Fact::Module { .. } => {}
         }
         let existing = if let Some(spill) = &self.spill {
-            spill.find(2, &fact, self.cancel)?.is_some()
+            spill.find(&fact, self.cancel)?.is_some()
         } else {
             self.facts.contains(&fact)
         };
         if !existing {
             self.reserve(fact.owned_bytes())?;
             if let Some(spill) = &self.spill {
-                spill.insert(2, &fact, 0, self.cancel)?;
+                spill.insert(&fact, 0, self.cancel)?;
             } else {
                 self.facts.insert(fact.clone());
             }

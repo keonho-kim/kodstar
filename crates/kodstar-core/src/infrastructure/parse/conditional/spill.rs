@@ -3,14 +3,15 @@
 // Usage: in-memory reducer의 예산이 차면 전환하며 connection 종료 시 SQLite가 파일을 제거.
 // Related: crates/kodstar-core/src/infrastructure/parse/conditional/facts.rs, crates/kodstar-core/src/infrastructure/parse/conditional/spill/stream.rs.
 
+mod key;
 mod stream;
 #[cfg(test)]
 mod tests;
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, ErrorKind, Result};
+use key::Key;
 use rusqlite::{Connection, params};
-use serde::Serialize;
 
 pub(super) struct Spill {
     connection: Connection,
@@ -33,17 +34,12 @@ impl Spill {
         Ok(Self { connection })
     }
 
-    pub(super) fn find<T: Serialize>(
-        &self,
-        kind: u8,
-        key: &T,
-        cancel: &Cancellation,
-    ) -> Result<Option<u32>> {
+    pub(super) fn find<T: Key>(&self, key: &T, cancel: &Cancellation) -> Result<Option<u32>> {
         let (digest, bytes) = stream::digest(key, cancel)?;
         let mut statement = self
             .connection
             .prepare_cached("SELECT id,value FROM keys WHERE kind=?1 AND digest=?2 AND bytes=?3")?;
-        let mut rows = statement.query(params![kind, digest.as_bytes().as_slice(), bytes])?;
+        let mut rows = statement.query(params![T::KIND, digest.as_bytes().as_slice(), bytes])?;
         while let Some(row) = rows.next()? {
             cancel.check()?;
             let id = row.get(0)?;
@@ -54,17 +50,11 @@ impl Spill {
         Ok(None)
     }
 
-    pub(super) fn insert<T: Serialize>(
-        &self,
-        kind: u8,
-        key: &T,
-        value: u32,
-        cancel: &Cancellation,
-    ) -> Result<()> {
+    pub(super) fn insert<T: Key>(&self, key: &T, value: u32, cancel: &Cancellation) -> Result<()> {
         let (digest, bytes) = stream::digest(key, cancel)?;
         self.connection
             .prepare_cached("INSERT INTO keys(kind,digest,bytes,value) VALUES(?1,?2,?3,?4)")?
-            .execute(params![kind, digest.as_bytes().as_slice(), bytes, value])
+            .execute(params![T::KIND, digest.as_bytes().as_slice(), bytes, value])
             .map_err(storage_error)?;
         stream::store(
             &self.connection,

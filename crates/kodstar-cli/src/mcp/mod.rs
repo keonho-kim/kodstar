@@ -134,7 +134,7 @@ impl Server {
             self.access,
         ) {
             Ok(command) => command,
-            Err(e) => return result::failure(e),
+            Err(message) => return result::error("invalid_arguments", &message, false),
         };
         let cached = match &call.action {
             Action::Run(Command::Query(req)) => req.options.refresh == Refresh::None,
@@ -213,6 +213,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kodstar", env!("CARGO_PKG_VERSION")))
+            .with_instructions(schema::instructions(self.access))
     }
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Owned(vec![

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_at": "2026-12-13",
+  "reviewed_at": "2026-12-21",
   "policy": {
     "selection": "Widely used, maintained libraries; safe Rust APIs and established native implementations through Rust bindings.",
     "license_review": "Declared SPDX expressions and packaged license/notice texts inspected; versions and crate checksums pinned in Cargo.lock. Inventory includes optional target packages. Zstd uses the BSD-3-Clause option. Newly added development-only packages are collected in development-notices.txt and excluded from bundled runtime notices."
@@ -165,6 +165,11 @@
       "repository": "https://github.com/diesel-rs/diesel",
       "observed_at": "2026-12-13",
       "source_revision": "2010fbd64a768bab9fb01882c35f59e5abc1d855"
+    },
+    {
+      "repository": "https://github.com/tokio-rs/prost",
+      "observed_at": "2026-12-21",
+      "source_revision": "894f4a7f9c41f1afb8455fb6e521c067815f608d"
     }
   ],
   "cargo": [
@@ -273,6 +278,33 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6",
+          "origin": "published crate"
+        }
+      ]
+    },
+    {
+      "name": "anyhow",
+      "version": "1.0.105",
+      "license": "MIT OR Apache-2.0",
+      "repository": "https://github.com/dtolnay/anyhow",
+      "scope": "transitive",
+      "checksum": "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "vcs": {
+        "git": {
+          "sha1": "c89c9b82b155f701a20eb4a9d3609ad09df5a62f"
+        },
+        "path_in_vcs": ""
+      },
+      "license_files": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "origin": "published crate"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "origin": "published crate"
         }
       ]
@@ -1655,7 +1687,6 @@
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rayon-rs/either",
       "scope": "transitive",
-      "distribution": "development",
       "checksum": "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "vcs": {
@@ -2951,7 +2982,6 @@
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/rust-itertools/itertools",
       "scope": "transitive",
-      "distribution": "development",
       "checksum": "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "vcs": {
@@ -4011,6 +4041,50 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "d8e0806926ce9f0a5030c382ecc0ffdf6de6fbea5c69a458435fd443fa7a5b92",
+          "origin": "published crate"
+        }
+      ]
+    },
+    {
+      "name": "prost",
+      "version": "0.14.6",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/tokio-rs/prost",
+      "scope": "direct",
+      "checksum": "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "vcs": {
+        "git": {
+          "sha1": "894f4a7f9c41f1afb8455fb6e521c067815f608d"
+        },
+        "path_in_vcs": "prost"
+      },
+      "license_files": [
+        {
+          "path": "LICENSE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "origin": "published crate"
+        }
+      ]
+    },
+    {
+      "name": "prost-derive",
+      "version": "0.14.6",
+      "license": "Apache-2.0",
+      "repository": "https://github.com/tokio-rs/prost",
+      "scope": "transitive",
+      "checksum": "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "vcs": {
+        "git": {
+          "sha1": "894f4a7f9c41f1afb8455fb6e521c067815f608d"
+        },
+        "path_in_vcs": "prost-derive"
+      },
+      "license_files": [
+        {
+          "path": "LICENSE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
           "origin": "published crate"
         }
       ]

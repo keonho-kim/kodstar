@@ -61,13 +61,22 @@ def stdio(child, root):
 
     send(request("initialize", {"protocolVersion": "2025-11-25", "clientInfo": CLIENT,
                                 "capabilities": {}}))
-    assert json.loads(line(child.stdout))["result"]["protocolVersion"] == "2025-11-25"
+    initialized = json.loads(line(child.stdout))["result"]
+    assert initialized["protocolVersion"] == "2025-11-25"
+    assert initialized["instructions"] and str(root) not in initialized["instructions"]
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
     send(request("tools/list", {}, 2))
     send(request("tools/call", INSPECT, 3))
     replies = [json.loads(line(child.stdout)) for _ in range(2)]
     results = {r["id"]: r["result"] for r in replies}
-    assert len(results[2]["tools"]) == 7
+    schemas = {t["name"]: t["inputSchema"] for t in results[2]["tools"]}
+    assert len(schemas) == 7
+    assert schemas["status"]["properties"]["refresh"]["default"] == "none"
+    inspect = schemas["inspect"]["properties"]
+    assert inspect["refresh"]["default"] == "metadata"
+    assert "calls" in inspect["relations"]["items"]["enum"]
+    assert "undirected" not in inspect["direction"]["enum"]
+    assert "since" in schemas["impact"]["properties"]
     rows = results[3]["structuredContent"]["results"]
     assert {row["name"] for row in rows} == {"one", "two"}
     # A fresh request must wait. A stored read and cancellation must still get through.
@@ -155,8 +164,13 @@ def http(child, root, reference, admin=False):
     post("tools/list", {}, verb="GET", status=405)
     post("tools/list", {}, verb="DELETE", status=405)
     post("tools/call", {"name": "search", "arguments": {"name": "a"*65536}}, status=413)
-    assert post("server/discover", {})
-    assert len(post("tools/list", {})["tools"]) == 6
+    current_guide = post("server/discover", {})["instructions"]
+    history_guide = post("server/discover", {}, "history")["instructions"]
+    assert "since" not in current_guide and "since" in history_guide
+    current = {t["name"]: t["inputSchema"] for t in post("tools/list", {})["tools"]}
+    assert len(current) == 6
+    assert "file" in current["impact"]["required"]
+    assert "since" not in current["impact"]["properties"]
     assert len(post("tools/list", {}, "history")["tools"]) == 7
     for args in [{"file": "../secret.rs"}, {"file": "outside.rs"}, {"root": ".."},
                  {"file": "/etc/passwd"}, {"file": ".kodstar/repository.sqlite"},
@@ -166,7 +180,28 @@ def http(child, root, reference, admin=False):
     for scope, action in [("current", "list"), ("history", "diff")]:
         params = {"name": "history", "arguments": {"action": action}}
         assert post("tools/call", params, scope)["isError"]
-    assert post("tools/call", INSPECT)["structuredContent"]["results"] == reference
+    # An agent can correct a rejected request without receiving raw input in the error.
+    for arguments, field in [
+        ({"kind": "refs", "file": "main.rs"}, "name"),
+        ({"kind": "refs", "file": "main.rs", "name": "one", "at": [1, 0]}, "at"),
+        ({"kind": "refs", "file": "main.rs", "name": "one", "direction": "out"}, "direction"),
+        ({"kind": "refs", "file": "main.rs", "name": "one", "relations": ["private-value"]}, "relations"),
+        ({"kind": "symbols", "file": "../private-value"}, "file"),
+        ({"kind": "symbols", "file": "main.rs", "private-value": True}, "file"),
+    ]:
+        reply = post("tools/call", {"name": "inspect", "arguments": arguments})
+        error = reply["structuredContent"]
+        assert reply["isError"] and error["code"] == "invalid_arguments" and not error["retryable"]
+        assert field in error["message"] and "private-value" not in json.dumps(reply)
+    corrected = {"name": "inspect", "arguments": {
+        "kind": "refs", "file": "main.rs", "name": "one", "relations": ["calls"], "sites": True}}
+    result = post("tools/call", corrected)["structuredContent"]
+    assert result["summary"]["complete"] and result["results"][0]["source"]["name"] == "two"
+    assert result["metadata"]["freshness"] == "metadata_checked"
+    saved = post("tools/call", INSPECT)["structuredContent"]
+    assert saved["metadata"]["freshness"] == "not_checked" and saved["results"] == reference
+    status = post("tools/call", {"name": "status", "arguments": {}})["structuredContent"]
+    assert status["metadata"]["freshness"] == "not_checked"
     params = {**INSPECT, "arguments": {**INSPECT["arguments"], "limit": 1}}
     summary = post("tools/call", params)["structuredContent"]["summary"]
     assert summary["truncated"] and not summary["complete"] and summary["result_count"] == 1

@@ -49,17 +49,23 @@ HTTP 클라이언트는 `http://127.0.0.1:8765/mcp`에 연결한다.
 | `write` | 초기화·재분석, 진단·감시, 체크포인트 저장·복원, 브랜치와 프로젝트 캐시 관리 |
 | `admin` | 전체 캐시 관리와 프로그램 제거. 신뢰하는 관리자에게만 부여한다. |
 
-미등록 프로젝트는 `--access write`로 서버를 열고 `init`을 호출한다. 일반 조회도 변경 확인 과정에서 원문을 보존할 수 있다. 저장된 분석만 필요하면 `refresh`를 `none`으로 지정한다.
+미등록 프로젝트는 `--access write`로 서버를 열고 사용자 확인을 거쳐 `init`에 `confirm: true`를 전달한다.
 
 ### 도구 호출
 
-`tools/list`에서 현재 권한의 도구와 인자를 확인한다. 아래 각 줄은 `tools/call`에 전달하는 `params` 예시다.
+`initialize` 또는 `server/discover` 응답의 `instructions`에 현재 권한에 맞는 사용법이 있다. `tools/list`에서 도구별 필수 인자와 허용값을 확인한다.
+
+정의 위치를 모르면 `search`로 찾고, 파일을 알면 바로 `inspect`를 호출한다. 아래는 `tools/call`에 전달하는 `params` 예시다.
 
 ```jsonl
-{"name":"inspect","arguments":{"kind":"refs","file":"src/cart.py","name":"subtotal","sites":true}}
-{"name":"history","arguments":{"action":"save","name":"before-edit"}}
-{"name":"impact","arguments":{"since":"before-edit"}}
+{"name":"search","arguments":{"name":"subtotal","limit":5}}
+{"name":"inspect","arguments":{"kind":"refs","file":"src/cart.py","name":"subtotal","relations":["calls"],"sites":true}}
+{"name":"trace","arguments":{"from":"src/cart.py::checkout","to":"src/cart.py::subtotal","relations":["calls"]}}
 ```
+
+동명이면 `name`에 `qualified_name`을 쓰거나 `at`에 1부터 시작하는 정의 위치 `[행, UTF-8 바이트 열]`을 추가한다. 변경 영향은 `impact`에 `file`과 선택 인자 `name`을 전달한다. 체크포인트 이후의 변경을 보려면 `since`만 지정하고 `revision`은 생략한다.
+
+일반 코드 조회의 `refresh` 기본값은 `metadata`다. 변경 확인 시 원문을 보존하고 인덱스를 갱신할 수 있다. 내용까지 확인하려면 `verify`, 저장된 분석을 재사용하려면 `none`을 쓴다. `status`는 기본값이 `none`이므로 현재 파일과 일치하는지 확인하려면 `metadata`를 명시한다.
 
 | 목적 | 도구 |
 |---|---|
@@ -70,8 +76,8 @@ HTTP 클라이언트는 `http://127.0.0.1:8765/mcp`에 연결한다.
 초기화, 복원, 이력 업그레이드, 브랜치 전환·삭제와 실제 캐시 삭제에는 `confirm: true`가 필요하다.
 **프로그램 제거는 등록된 모든 이력을 삭제한다.** `admin` 권한과 `confirm` 값 `remove_all_histories`가 모두 필요하다.
 
-결과는 `structuredContent`의 `metadata`, `results`, `summary`에서 읽는다. 응답은 최대 200행·1 MiB이며 `watch`는 요청당 1~60초다.
-`isError`가 참이면 `code`, `message`, `retryable`을 확인한다. 변경 요청 중 연결이 끊기면 재시도 전에 실제 상태를 확인한다.
+결과는 `structuredContent`의 `metadata`, `results`, `summary`에서 읽는다. 여러 조회를 합칠 때는 `metadata.generation`을 대조하고, `summary.complete`가 거짓이면 `truncated`와 `reasons`를 확인한다. 응답은 최대 200행·1 MiB이며 `watch`는 요청당 1~60초다.
+`isError`가 참이면 `code`, `message`, `retryable`을 확인한다. `invalid_arguments`는 안내에 따라 인자를 고쳐 호출한다. 변경 요청 중 연결이 끊기면 재시도 전에 실제 상태를 확인한다.
 
 ## JSONL 세션
 

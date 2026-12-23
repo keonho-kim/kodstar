@@ -4,7 +4,7 @@ exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -14,6 +14,7 @@ kodstar-core = { path = "crates/kodstar-core" }
 kodstar-clang = { path = "crates/kodstar-clang" }
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
+prost = "=0.14.6"
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 # The SQLite bind-collector extension is version-specific.
 diesel = { version = "=2.4.1", default-features = false, features = ["sqlite", "i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }

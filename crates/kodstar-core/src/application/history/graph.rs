@@ -57,13 +57,13 @@ pub(super) fn run(
             (None, report)
         } else {
             let budget = project.settings.memory_budget;
-            let saved = cache::open(&cache.directory, budget, cancel)?;
-            if let Some(report) = cache::read(&saved, &key)? {
+            let (saved, version) = cache::open(&cache.directory, budget, cancel)?;
+            if let Some(report) = cache::read(&saved, version, &key)? {
                 (Some(saved), report)
             } else {
                 let mut spool = edges::Spool::new(saved, budget)?;
                 let report = build.compare(&mut project, revisions, Some(&mut spool), sink)?;
-                (Some(spool.publish(&key, &report)?), report)
+                (Some(spool.publish(version, &key, &report)?), report)
             }
         }
     };

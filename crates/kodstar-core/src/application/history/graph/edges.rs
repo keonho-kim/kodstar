@@ -101,13 +101,15 @@ impl Spool {
 
     pub(super) fn publish(
         mut self,
+        version: u32,
         key: &str,
         report: &super::cache::Comparison,
     ) -> Result<Connection> {
-        let value = serde_json::to_string(report)
-            .map_err(|error| Error::caused_by("encode graph comparison", error))?;
         let transaction = self.connection.transaction()?;
-        transaction.execute_batch("DELETE FROM graph_changes; DELETE FROM graph_evidence;")?;
+        super::cache::publish(&transaction, version, key, report)?;
+        if version != 0 {
+            transaction.execute_batch("DELETE FROM graph_changes; DELETE FROM graph_evidence;")?;
+        }
         transaction.execute_batch(CHANGES)?;
         transaction.execute_batch(
             "INSERT INTO graph_evidence SELECT rowid,source,path,relation,expression,rule,state,count,
@@ -115,10 +117,6 @@ impl Spool {
              FROM edges WHERE rowid IN (SELECT before FROM graph_changes WHERE before IS NOT NULL
                                        UNION SELECT after FROM graph_changes WHERE after IS NOT NULL);
              DROP TABLE edges;",
-        )?;
-        transaction.execute(
-            "INSERT OR REPLACE INTO graph_metadata VALUES(1,?1,?2)",
-            rusqlite::params![key, value],
         )?;
         transaction.commit()?;
         Ok(self.connection)

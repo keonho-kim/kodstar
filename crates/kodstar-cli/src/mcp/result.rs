@@ -137,14 +137,18 @@ pub(super) fn failure(e: Error) -> CallToolResult {
     match e.kind {
         ErrorKind::Argument => error(
             "invalid_arguments",
-            "check tool arguments and option combinations",
+            "Check tools/list for allowed option combinations and project-relative paths.",
             false,
         ),
         ErrorKind::Cancelled => error("cancelled", "request cancelled", false),
-        ErrorKind::Limit => error("resource_limit", "reduce the query scope", false),
+        ErrorKind::Limit => error(
+            "resource_limit",
+            "Narrow the search or reduce depth and limit. Check analysis coverage if the file is unavailable.",
+            false,
+        ),
         ErrorKind::NotFound => error(
             "not_found",
-            "check selector, revision and index availability",
+            "Check status and the requested revision. Use search or inspect with kind=symbols to get a qualified name or definition position for at.",
             false,
         ),
         ErrorKind::Operation if detail.starts_with("recovery_required") => {
@@ -153,7 +157,11 @@ pub(super) fn failure(e: Error) -> CallToolResult {
         ErrorKind::Operation
             if detail.starts_with("lock timeout") || detail.starts_with("SQLite contention") =>
         {
-            error("busy", "project storage busy", true)
+            error(
+                "busy",
+                "Storage is busy. Back off before retrying reads. Check state before retrying writes.",
+                true,
+            )
         }
         ErrorKind::Operation => error(
             "operation_failed",

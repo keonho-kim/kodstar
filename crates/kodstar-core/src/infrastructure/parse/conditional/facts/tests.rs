@@ -71,10 +71,14 @@ fn disk_spill_keeps_exact_facts_ids_and_duplicate_counts() -> Result<()> {
 fn cancelled_spill_stops_before_writing_and_closes_its_store() -> Result<()> {
     let cancel = Cancellation::default();
     let spill = Spill::new(4096)?;
-    spill.insert(2, &"first", 0, &cancel)?;
+    let key = Fact::Module {
+        name: "first".into(),
+        declaration_only: false,
+    };
+    spill.insert(&key, 0, &cancel)?;
     cancel.cancel();
     assert_eq!(
-        spill.insert(2, &"second", 0, &cancel).unwrap_err().kind,
+        spill.insert(&key, 0, &cancel).unwrap_err().kind,
         ErrorKind::Cancelled
     );
     drop(spill);

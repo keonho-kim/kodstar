@@ -68,15 +68,17 @@ Run `kodstar --help` or `kodstar refs --help` for more examples.
 
 ## Performance vs. Graphify
 
-Median CLI times on an Apple M1 Max using [523 Rust files from KodStar](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fefe1c8a00e938591d0022435d/crates/kodstar-core/src).
+On [523 Rust files](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fefe1c8a00e938591d0022435d/crates/kodstar-core/src), KodStar was **1.2× to 34.6× faster** than Graphify across four operations. Its peak RSS was **73.5% to 88.1% lower**.
 
-| Operation | KodStar 0.2.1 | Graphify 0.9.130 | KodStar speedup |
-|---|---:|---:|---:|
-| Build the first index | 1.78 s | 2.52 s | 1.4× |
-| Reindex after renaming a function and updating its callers | 73.8 ms | 795.5 ms | 10.8× |
-| Reindex after editing a constant in the function body | 24.6 ms | 787.5 ms | 32.0× |
-| Find a two-hop call path in the saved graph | 19.7 ms | 240.3 ms | 12.2× |
+| Operation | KodStar time | Graphify time | Speedup | KodStar peak RSS | Graphify peak RSS | RSS reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Build the first index | 1.80 s | 2.19 s | 1.2× | 45.6 MiB | 382.1 MiB | 88.1% |
+| Reindex after renaming a function and updating callers | 72.4 ms | 815.3 ms | 11.3× | 24.1 MiB | 127.6 MiB | 81.1% |
+| Reindex after changing a constant in the function body | 23.4 ms | 808.5 ms | 34.6× | 20.8 MiB | 127.7 MiB | 83.7% |
+| Find a two-hop call path in the saved graph | 19.1 ms | 244.1 ms | 12.8× | 17.9 MiB | 67.6 MiB | 73.5% |
 
-Each tool ran six times with a fresh index and three path queries per run. Graphify used `--no-cluster`. Both tools returned the same call path, though their graphs differ in scope.
+We tested KodStar (`dist` build based on 0.2.2) and Graphify 0.9.130 (`--no-cluster`) on an Apple M1 Max. Both tools returned matching two-hop paths before and after each edit, though their graphs differ in scope.
+
+We measured CLI wall time and peak resident set size (RSS) separately. The table shows medians from six runs per tool, each with a fresh index and three path queries (18 queries total). Peak RSS is the highest sampled sum across the CLI and its workers. Shared pages can count more than once.
 
 [CLI and settings](kodstar-spec.md) · [Architecture](docs/architecture.md) · [Development](docs/development.md) · [Licenses](LICENSES)

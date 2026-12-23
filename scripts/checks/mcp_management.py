@@ -46,12 +46,16 @@ def check(binary, root, home, env):
     source = root / "main.rs"
     source.write_text("pub fn main_version() {}\n")
     with session(binary, root, env, "write") as call:
-        call("init", fail=True)
+        assert "confirm" in call("init", fail=True)["message"]
         assert not (root / ".kodstar").exists()
         assert call("init", confirm=True)["metadata"]["history"]["checkpoint"] == "c1"
         call("inspect", kind="symbols", file="main.rs", all=True, limit=1, fail=True)
         assert call("inspect", kind="symbols", file="main.rs", all=True)["results"]
+        assert "name" in call("history", action="save", fail=True)["message"]
         call("history", action="save", name="stable")
+        assert "to" in call("history", action="graph_diff", fail=True, **{"from": "stable"})["message"]
+        assert "revision" in call("impact", since="stable", revision="c1", fail=True)["message"]
+        assert "name" in call("branch", action="create", fail=True)["message"]
         call("branch", action="create", name="feature")
         assert len(call("branch", action="list")["results"]) == 2
         source.write_text("pub fn unsaved() {}\n")
