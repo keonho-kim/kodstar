@@ -5,6 +5,7 @@
 
 mod codec;
 mod cursor;
+pub(super) mod initial;
 pub(in crate::infrastructure::index) use cursor::Cursor;
 #[cfg(test)]
 mod tests;
@@ -12,10 +13,10 @@ mod tests;
 use super::Relation;
 use crate::infrastructure::index::packed::codec as packed;
 use rusqlite::{Connection, Result, functions::FunctionFlags};
-use std::collections::BTreeSet;
+use smallvec::SmallVec;
 
 pub(super) fn encode(rows: &[Relation]) -> Result<Vec<u8>> {
-    let mut pairs = BTreeSet::new();
+    let mut pairs = SmallVec::<[(u8, i64); 32]>::new();
     for row in rows {
         row.validate()?;
         for (kind, entity) in [
@@ -25,23 +26,18 @@ pub(super) fn encode(rows: &[Relation]) -> Result<Vec<u8>> {
             (6, row.reason),
         ] {
             if let Some(entity) = entity {
-                pairs.insert((kind, entity));
+                pairs.push((kind, entity));
             }
         }
     }
-    let mut bytes = Vec::new();
-    for kind in [1, 3, 6] {
-        let values = pairs
-            .range((kind, 0)..=(kind, i64::MAX))
-            .map(|(_, entity)| *entity)
-            .collect::<Vec<_>>();
-        if values.is_empty() {
-            continue;
-        }
-        packed::integer(&mut bytes, kind as u64);
-        packed::integer(&mut bytes, values.len() as u64);
+    pairs.sort_unstable();
+    pairs.dedup();
+    let mut bytes = Vec::with_capacity(pairs.len() + 6);
+    for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+        packed::integer(&mut bytes, u64::from(group[0].0));
+        packed::integer(&mut bytes, group.len() as u64);
         let mut previous = 0;
-        for entity in values {
+        for &(_, entity) in group {
             packed::integer(&mut bytes, (entity - previous) as u64);
             previous = entity;
         }

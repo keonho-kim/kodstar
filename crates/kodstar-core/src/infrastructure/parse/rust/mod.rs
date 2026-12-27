@@ -24,12 +24,11 @@ impl Extractor<'_> {
         {
             return Ok(());
         }
-        let tuple = node
-            .child_by_field_name("body")
-            .is_some_and(|n| n.kind() == "ordered_field_declaration_list");
-        if node.child_by_field_name("body").is_some() && !tuple {
-            return Ok(());
-        }
+        let tuple = match node.child_by_field_name("body") {
+            Some(body) if body.kind() == "ordered_field_declaration_list" => true,
+            Some(_) => return Ok(()),
+            None => false,
+        };
         let Some(name) = node.child_by_field_name("name") else {
             return Ok(());
         };

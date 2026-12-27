@@ -1,7 +1,7 @@
-// Purpose: 공유 체크포인트의 참조 설정을 사전 검사하고 파일 결과를 원자적으로 저장.
+// Purpose: 공유 인벤토리의 참조 설정을 사전 검사하고 파일 결과를 원자적으로 저장.
 // Pattern: Input Adapter.
 // Usage: configurations가 동일 snapshot·statement를 빌려 파일별 호출.
-// Related: crates/kodstar-core/src/application/analysis/configurations.rs, crates/kodstar-core/src/infrastructure/history/inputs/mod.rs.
+// Related: crates/kodstar-core/src/application/analysis/configurations.rs, crates/kodstar-core/src/infrastructure/inventory/inputs/mod.rs.
 
 use super::module_identity::{module_identity, package_path};
 use crate::application::workspace::SelectedProject;
@@ -21,7 +21,7 @@ pub(super) struct File<'a> {
 
 pub(super) fn parse(
     selected: &SelectedProject,
-    inputs: &mut crate::infrastructure::history::inputs::Reader<'_>,
+    inputs: &mut crate::infrastructure::inventory::inputs::Reader<'_>,
     connection: &Connection<'_>,
     file: File<'_>,
     parser: &mut ParseSession,

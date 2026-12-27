@@ -120,3 +120,154 @@ fn updating_and_deleting_a_block_preserves_other_routes() -> Result<()> {
     super::super::verify(&c).map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
     Ok(())
 }
+
+const BLOCKS: i64 = 1031;
+
+fn empty_graph() -> Result<Connection> {
+    let c = Connection::open_in_memory()?;
+    super::super::tests::parents(&c)?;
+    crate::infrastructure::index::packed::register(&c)?;
+    c.execute_batch(super::super::SCHEMA)?;
+    c.execute_batch(
+        "PRAGMA foreign_keys=ON;
+         INSERT INTO files_rows VALUES(1);
+         INSERT INTO symbols_rows VALUES(1),(2);
+         INSERT INTO relation_texts VALUES(1,'fixture'),(2,'reason');",
+    )?;
+    c.execute(
+        "WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<?1)
+         INSERT INTO facts_rows SELECT id,1 FROM seq",
+        [BLOCKS],
+    )?;
+    Ok(c)
+}
+
+fn write_blocks(c: &Connection, first: i64, last: i64) -> Result<()> {
+    let mut writer = super::super::Writer::new(c)?;
+    for id in first..=last {
+        let row = Relation {
+            id,
+            fact: id,
+            source: 1,
+            target: Some(if id % 17 == 0 { 1 } else { 2 }),
+            external: None,
+            state: Resolution::Candidate,
+            rule: 1,
+            reason: Some(2),
+        };
+        writer.store(id, 1, 1, &[row])?;
+    }
+    Ok(())
+}
+
+fn pages(c: &Connection) -> Result<Vec<Vec<Value>>> {
+    let mut query = c.prepare_cached(
+        "SELECT kind,entity,page,payload FROM relation_route_pages ORDER BY kind,entity,page",
+    )?;
+    query
+        .query_map([], |r| (0..4).map(|i| r.get(i)).collect())?
+        .collect()
+}
+
+#[test]
+fn initial_pages_match_trigger_bytes_and_later_inserts_keep_routing()
+-> crate::domain::diagnostics::Result<()> {
+    let mut c = empty_graph()?;
+    let tx = c.transaction()?;
+    write_blocks(&tx, 1, BLOCKS)?;
+    let expected = pages(&tx)?;
+    tx.rollback()?;
+
+    let tx = c.transaction()?;
+    let batch =
+        initial::Pages::begin(&tx, BLOCKS as usize, 1 << 20)?.ok_or_else(packed::invalid)?;
+    write_blocks(&tx, 1, BLOCKS - 1)?;
+    batch.finish(&tx, &crate::Cancellation::default())?;
+    write_blocks(&tx, BLOCKS, BLOCKS)?;
+    tx.commit()?;
+    assert_eq!(pages(&c)?, expected);
+    super::super::verify(&c)
+}
+
+#[test]
+fn failed_or_cancelled_page_creation_restores_trigger_on_rollback()
+-> crate::domain::diagnostics::Result<()> {
+    for cancelled in [false, true] {
+        let mut c = empty_graph()?;
+        let tx = c.transaction()?;
+        let batch =
+            initial::Pages::begin(&tx, BLOCKS as usize, 1 << 20)?.ok_or_else(packed::invalid)?;
+        write_blocks(&tx, 1, 2)?;
+        let cancel = crate::Cancellation::default();
+        if cancelled {
+            cancel.cancel();
+        } else {
+            tx.execute_batch(
+                "CREATE TEMP TRIGGER fail_page BEFORE INSERT ON main.relation_route_pages
+                 WHEN NEW.kind=6 BEGIN SELECT RAISE(ABORT,'stop page publication'); END;",
+            )?;
+        }
+        let error = batch
+            .finish(&tx, &cancel)
+            .expect_err("page creation must fail");
+        assert_eq!(error.kind == crate::ErrorKind::Cancelled, cancelled);
+        tx.rollback()?;
+        write_blocks(&c, 1, 1)?;
+        super::super::verify(&c)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repeated_target_sets_count_once_per_block_and_missing_sets_abort_publication()
+-> crate::domain::diagnostics::Result<()> {
+    let mut c = empty_graph()?;
+    let shared = |id| Relation {
+        id,
+        fact: id,
+        source: 1,
+        target: None,
+        external: Some("module::".repeat(9)),
+        state: Resolution::Resolved,
+        rule: 1,
+        reason: None,
+    };
+    let cancel = crate::Cancellation::default();
+    let tx = c.transaction()?;
+    let batch =
+        initial::Pages::begin(&tx, BLOCKS as usize, 1 << 20)?.ok_or_else(packed::invalid)?;
+    super::super::Writer::new(&tx)?.store(1, 1, 1, &[shared(1), shared(2)])?;
+    tx.execute("DELETE FROM relation_sets", [])?;
+    assert!(batch.finish(&tx, &cancel).is_err());
+    tx.rollback()?;
+
+    let tx = c.transaction()?;
+    let batch =
+        initial::Pages::begin(&tx, BLOCKS as usize, 1 << 20)?.ok_or_else(packed::invalid)?;
+    let mut writer = super::super::Writer::new(&tx)?;
+    for block in 1..=512 {
+        writer.store(block, 1, 1, &[shared(2 * block - 1), shared(2 * block)])?;
+    }
+    drop(writer);
+    batch.finish(&tx, &cancel)?;
+    super::super::Writer::new(&tx)?.store(513, 1, 1, &[shared(1025)])?;
+    tx.commit()?;
+    let refs: i64 = c.query_row("SELECT refs FROM relation_sets", [], |r| r.get(0))?;
+    assert_eq!(refs, 513);
+    super::super::verify(&c)
+}
+
+#[test]
+fn batch_does_not_replace_a_custom_insert_guard() -> crate::domain::diagnostics::Result<()> {
+    let mut c = empty_graph()?;
+    c.execute_batch(
+        "DROP TRIGGER relation_sets_insert_guard;
+         CREATE TRIGGER relation_sets_insert_guard BEFORE INSERT ON relation_blocks
+         BEGIN SELECT RAISE(ABORT, 'blocked insert'); END;",
+    )?;
+    let tx = c.transaction()?;
+    assert!(initial::Pages::begin(&tx, BLOCKS as usize, 1 << 20)?.is_none());
+    assert!(write_blocks(&tx, 1, 1).is_err());
+    tx.rollback()?;
+    Ok(())
+}

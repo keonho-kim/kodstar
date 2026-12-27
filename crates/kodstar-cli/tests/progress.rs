@@ -36,7 +36,6 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
     assert_eq!(value["complete"], true);
     let progress = String::from_utf8(output.stderr)?;
     for step in [
-        "Capturing source changes",
         "Parsing and analyzing",
         "Clang semantic analysis",
         "Resolving relationships",
@@ -85,7 +84,6 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
         "{progress}"
     );
     assert!(!progress.contains("time.busy="));
-    assert!(!progress.contains("Capturing source changes"));
     assert!(!progress.contains("Parsing and analyzing"));
     d.close()?;
     Ok(())

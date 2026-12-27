@@ -8,7 +8,7 @@ use super::{Relation, groups::Groups, sets::targets};
 use crate::domain::relations::Resolution;
 use rusqlite::{Connection, Result, types::ValueRef};
 
-pub(super) struct Borrowed<'a> {
+pub(in crate::infrastructure::index) struct Borrowed<'a> {
     id: i64,
     fact: i64,
     source: i64,
@@ -53,7 +53,7 @@ impl Borrowed<'_> {
     }
 }
 
-pub(super) fn visit(
+pub(in crate::infrastructure::index) fn visit(
     c: &Connection,
     bytes: &[u8],
     count: usize,

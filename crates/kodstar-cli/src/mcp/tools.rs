@@ -5,7 +5,7 @@
 
 use super::schema::{self, Access};
 use crate::session::query;
-use kodstar_core::{CacheRequest, Command, HistoryRequest, InitOptions, Refresh, Selector};
+use kodstar_core::{CacheRequest, Command, InitOptions, Refresh, Selector};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
 use std::path::{Component, Path};
@@ -66,7 +66,7 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<C
     let watch_seconds = args.get("seconds").and_then(Value::as_u64);
     let command = match name {
         "uninstall" => {
-            if args.remove("confirm") != Some(json!("remove_all_histories")) {
+            if args.remove("confirm") != Some(json!("remove_kodstar")) {
                 return Err("Uninstall requires explicit confirmation.".into());
             }
             return Ok(Call {
@@ -84,29 +84,6 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<C
             })
         }
         "watch" => Command::Watch,
-        "branch" => {
-            let action = args.remove("action").ok_or("Supply action.")?;
-            let branch = match args.remove("name") {
-                Some(Value::String(name)) => Some(name),
-                _ => None,
-            };
-            if matches!(action.as_str(), Some("switch" | "delete")) {
-                confirm(&mut args)?;
-            }
-            Command::History(match action.as_str() {
-                Some("list") if branch.is_none() => HistoryRequest::Branches,
-                Some("create") => HistoryRequest::CreateBranch {
-                    name: branch.ok_or("Supply a branch name.")?,
-                },
-                Some("switch") => HistoryRequest::SwitchBranch {
-                    name: branch.ok_or("Supply a branch name.")?,
-                },
-                Some("delete") => HistoryRequest::DeleteBranch {
-                    name: branch.ok_or("Supply a branch name.")?,
-                },
-                _ => return Err("Omit name for branch list.".into()),
-            })
-        }
         "cache" => {
             let all = flag(&mut args, "all");
             let dry_run = flag(&mut args, "dry_run");
@@ -146,41 +123,12 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<C
                 }
             }
         }
-        "history" => Command::History(history(args, all, limit)?),
         _ => query_command(name, args, all, limit)?,
     };
     Ok(Call {
         action: Action::Run(command),
         limit,
         watch_seconds,
-    })
-}
-
-fn history(mut args: JsonObject, all: bool, limit: usize) -> Input<HistoryRequest> {
-    match args.get("action").and_then(Value::as_str) {
-        Some("graph_diff" | "diff") => {
-            if args.contains_key("from") != args.contains_key("to") {
-                return Err("Supply from and to together or omit both checkpoints.".into());
-            }
-            if args.contains_key("from")
-                && args.get("refresh").and_then(Value::as_str) == Some("verify")
-            {
-                return Err("Omit refresh=verify for fixed from and to checkpoints.".into());
-            }
-            if args.get("action").and_then(Value::as_str) == Some("graph_diff") {
-                args.insert("limit".into(), json!(if all { 0 } else { limit }));
-            }
-        }
-        Some("list") => {}
-        _ if all => return Err("Use all only for history reads.".into()),
-        Some("restore" | "upgrade") => confirm(&mut args)?,
-        _ => {}
-    }
-    if let Some(path) = args.get("path").and_then(Value::as_str) {
-        check_path("path", Path::new(path))?;
-    }
-    serde_json::from_value(Value::Object(args)).map_err(|_| {
-        "Use only the fields for the selected history action. Omit refresh on writes.".into()
     })
 }
 
@@ -216,18 +164,6 @@ fn query_command(name: &str, mut args: JsonObject, all: bool, limit: usize) -> I
             }
             "search"
         }
-        "impact" if args.contains_key("since") => {
-            if ["file", "name", "at", "revision"]
-                .iter()
-                .any(|key| args.contains_key(*key))
-            {
-                return Err("Use since without file, name, at or revision.".into());
-            }
-            "changes"
-        }
-        "impact" if !args.contains_key("file") => {
-            return Err("Supply file or since for impact.".into());
-        }
         "inspect" => {
             inspect_options(&args)?;
             "inspect"
@@ -240,7 +176,6 @@ fn query_command(name: &str, mut args: JsonObject, all: bool, limit: usize) -> I
     let mut opts = JsonObject::new();
     for key in [
         "refresh",
-        "revision",
         "direction",
         "relations",
         "depth",

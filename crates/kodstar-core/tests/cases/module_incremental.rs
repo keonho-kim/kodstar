@@ -222,3 +222,39 @@ fn rust_import_and_type_edits_match_clean_resolution_after_a_function_rename() -
     }
     Ok(())
 }
+
+#[test]
+fn package_boundaries_follow_the_language_and_current_snapshot() -> TestResult {
+    let project = Project::new()?;
+    project.write(
+        "pkg/Cargo.toml",
+        "[package]\nname='probe'\nversion='0.1.0'\n",
+    )?;
+    project.write("pkg/a.rs", "fn marker() {}")?;
+    project.write("pkg/b.rs", "fn marker() {}")?;
+    project.write("pkg/c.py", "def marker(): pass\n")?;
+    let modules = || -> Result<Vec<String>> {
+        let result = project.query(Query::Search {
+            name: "marker".into(),
+            prefix: false,
+        })?;
+        Ok(result
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                QueryRow::Symbol(s) => Some(s.module.clone()),
+                _ => None,
+            })
+            .collect())
+    };
+    project.build(false)?;
+    assert_eq!(modules()?, ["crate::a", "crate::b", "pkg.c"]);
+    std::fs::remove_file(project.root.join("pkg/Cargo.toml"))?;
+    let updated = project.build(false)?;
+    assert_eq!(modules()?, ["crate::pkg::a", "crate::pkg::b", "pkg.c"]);
+    assert_eq!(
+        normalized_index(&updated)?,
+        normalized_index(&project.build(true)?)?
+    );
+    Ok(())
+}

@@ -87,8 +87,8 @@ fn documented_examples_parse_without_executing_operations() {
 #[case::default(&["kodstar", "languages"], true)]
 #[case::global_false(&["kodstar", "--verbose", "false", "languages"], false)]
 #[case::command_false(&["kodstar", "languages", "--verbose", "false"], false)]
-#[case::nested_false(&["kodstar", "history", "diff", "--verbose", "false"], false)]
-#[case::explicit_true(&["kodstar", "--verbose", "true", "branch", "create", "work"], true)]
+#[case::nested_false(&["kodstar", "cache", "list", "--verbose", "false"], false)]
+#[case::explicit_true(&["kodstar", "--verbose", "true", "cache", "gc", "--dry-run"], true)]
 fn verbosity_defaults_to_true_and_propagates_from_global_and_nested_positions(
     #[case] arguments: &[&str],
     #[case] expected: bool,

@@ -11,7 +11,7 @@ use crate::application::workspace::SelectedProject;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::results::Progress;
-use crate::infrastructure::index::{self};
+use crate::infrastructure::index;
 use crossbeam_channel as channel;
 use rusqlite::Connection;
 use std::path::Path;
@@ -26,7 +26,15 @@ pub(super) struct Input<'a> {
     pub(super) database: &'a Path,
     pub(super) selected: &'a SelectedProject,
     pub(super) full: bool,
-    pub(super) verify: bool,
+    pub(super) initial: bool,
+}
+
+pub(super) struct Output {
+    pub changed: bool,
+    pub parsed: u64,
+    pub reused: u64,
+    pub resolution: Resolution,
+    pub jobs: usize,
 }
 
 pub(super) fn run(
@@ -34,14 +42,34 @@ pub(super) fn run(
     connection: &Connection,
     cancel: &Cancellation,
     progress: &mut dyn FnMut(&Progress) -> Result<()>,
-) -> Result<(bool, u64, u64, Resolution)> {
-    let _span = tracing::info_span!("extract", jobs = input.selected.settings.jobs).entered();
+) -> Result<Output> {
     let Input {
         database,
         selected,
         full,
-        verify,
+        initial,
     } = input;
+    progress(&Progress::phase("parse"))?;
+    let selection = super::incremental::inputs::prepare(selected, connection, full, cancel)?;
+    let large = initial
+        && selection.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM snapshot_files LIMIT 1 OFFSET 127)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?;
+    let tuned;
+    let selected = if large && selected.auto_jobs && selection.parallel_input(selected, cancel)? {
+        tuned = super::resources::parallel(selected);
+        &tuned
+    } else {
+        selected
+    };
+    let jobs = selected.settings.jobs;
+    let deferred = large && jobs >= 4;
+    if large {
+        index::records::begin_load(connection, selected.settings.db_cache_bytes, deferred)?;
+    }
+    let span = tracing::info_span!("extract", jobs).entered();
     let connection = &index::cached::Sql::new(connection)?;
     let internal = Cancellation::default();
     let (events_tx, events_rx) = channel::bounded(selected.settings.jobs * 4);
@@ -62,8 +90,7 @@ pub(super) fn run(
         failure: Arc::clone(&worker_failure),
     };
     let resources = super::resources::Resources::new(selected)?;
-    progress(&Progress::phase("parse"))?;
-    thread::scope(|scope| {
+    let output = thread::scope(|scope| {
         let messages = Inbox {
             receiver: events_rx,
             cancel: internal.clone(),
@@ -72,31 +99,45 @@ pub(super) fn run(
             selected,
             database,
             full,
-            verify,
             inputs,
             events: events.clone(),
         };
-        let discovery = scope.spawn(move || {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                producer.produce(super::routing::Router {
-                    general: work_tx,
-                    native: native_tx,
-                })
-            })) {
-                Ok(Ok(inventory)) => Some(inventory),
-                Ok(Err(error)) => {
-                    producer.events.fail(error);
-                    None
+        let router = super::routing::Router {
+            general: work_tx,
+            native: native_tx,
+        };
+        // Both work queues hold at least one file. With a single input we can
+        // finish discovery before writing without a second SQLite connection.
+        let mut inventory = None;
+        let discovery = if selection.single {
+            inventory = Some(producer.scan(connection, router, selection, cancel)?);
+            drop(producer);
+            None
+        } else {
+            Some(scope.spawn(move || {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    producer.produce(router, selection)
+                })) {
+                    Ok(Ok(inventory)) => Some(inventory),
+                    Ok(Err(error)) => {
+                        producer.events.fail(error);
+                        None
+                    }
+                    Err(_) => {
+                        producer
+                            .events
+                            .fail(Error::operation("analysis scanner panicked"));
+                        None
+                    }
                 }
-                Err(_) => {
-                    producer
-                        .events
-                        .fail(Error::operation("analysis scanner panicked"));
-                    None
-                }
-            }
-        });
-        for worker in 0..selected.settings.jobs {
+            }))
+        };
+        let workers = if discovery.is_some() {
+            selected.settings.jobs
+        } else {
+            1
+        };
+        for worker in 0..workers {
             let receiver = super::routing::Inbox::new(
                 work_rx.clone(),
                 (worker == 0).then(|| native_rx.clone()),
@@ -155,9 +196,11 @@ pub(super) fn run(
                 internal.cancel();
             }
         }
-        let inventory = discovery
-            .join()
-            .map_err(|_| Error::operation("analysis scanner panicked"))?;
+        if let Some(discovery) = discovery {
+            inventory = discovery
+                .join()
+                .map_err(|_| Error::operation("analysis scanner panicked"))?;
+        }
         let worker_error = worker_failure
             .lock()
             .map_err(|_| Error::operation("analysis failure state lock poisoned"))?
@@ -175,12 +218,22 @@ pub(super) fn run(
                     SELECT id FROM files WHERE path NOT IN (SELECT path FROM seen_files);",
                 )?;
             }
-            Ok((
-                writer.changed,
-                writer.parsed,
-                writer.reused + inventory.retained,
-                writer.resolution,
-            ))
+            Ok(Output {
+                changed: writer.changed,
+                parsed: writer.parsed,
+                reused: writer.reused + inventory.retained,
+                resolution: writer.resolution,
+                jobs,
+            })
         }
-    })
+    })?;
+    drop(span);
+    if large {
+        index::records::finish_load(connection, selected.settings.db_cache_bytes)?;
+    }
+    if deferred {
+        let _span = tracing::info_span!("build_indexes").entered();
+        index::records::build_indexes(connection)?;
+    }
+    Ok(output)
 }

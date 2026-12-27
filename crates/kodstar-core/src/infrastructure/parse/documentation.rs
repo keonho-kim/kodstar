@@ -13,10 +13,11 @@ impl Extractor<'_> {
     pub(super) fn documentation_references(
         &mut self,
         node: Node<'_>,
+        node_kind: &str,
         context: &Context,
     ) -> Result<()> {
         if !matches!(
-            node.kind(),
+            node_kind,
             "comment" | "line_comment" | "block_comment" | "doc_comment" | "documentation_comment"
         ) {
             return Ok(());

@@ -5,9 +5,10 @@
 
 from contextlib import closing
 import hashlib
-import json
+import os
+from pathlib import Path
+import stat
 import sqlite3
-from content_codec import register
 
 
 def footprint(directory):
@@ -21,12 +22,11 @@ def footprint(directory):
     return logical, allocated
 
 
-def database_stats(path, history=False):
+def database_stats(path):
     wal = path.with_name(path.name + "-wal")
     if wal.exists() and wal.stat().st_size:
         raise RuntimeError("pending WAL in an owned benchmark store; measurement refused")
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as database:
-        register(database)
         database.execute("PRAGMA cache_size=-1024")
         database.execute("PRAGMA temp_store=FILE")
         page_size = database.execute("PRAGMA page_size").fetchone()[0]
@@ -41,58 +41,46 @@ def database_stats(path, history=False):
             if "no such table: dbstat" not in str(error):
                 raise
             result["table_bytes"] = None
-        if history:
-            shared = database.execute("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='chunk_data')").fetchone()[0]
-            result.update({"checkpoints": database.execute("SELECT count(*) FROM checkpoints").fetchone()[0],
-                           "blobs": database.execute("SELECT count(*) FROM blobs").fetchone()[0],
-                           "blob_bytes": database.execute("SELECT coalesce(sum(size),0) FROM blobs").fetchone()[0],
-                           "chunk_bytes": database.execute("SELECT coalesce(sum(length(content)),0) FROM chunks").fetchone()[0],
-                           "stored_chunk_bytes": database.execute("SELECT coalesce(sum(length(content)),0) FROM " + ("chunk_data" if shared else "chunks")).fetchone()[0]})
         return result
 
 
-def measure_storage(project, home):
-    history = project / ".kodstar"
+def measure_storage(home):
     cache = home / ".kodstar"
-    history_bytes, history_allocated = footprint(history)
-    cache_bytes, cache_allocated = footprint(cache)
-    detail = {"history": database_stats(history / "repository.sqlite", history=True),
-              "indexes": {path.name: database_stats(path)
-                          for path in sorted(cache.glob("*/*.sqlite"))}}
-    return {"history_bytes": history_bytes, "cache_bytes": cache_bytes,
-            "history_allocated_bytes": history_allocated,
-            "cache_allocated_bytes": cache_allocated, "storage": detail}
+    logical, allocated = footprint(cache)
+    databases = {str(path.relative_to(cache)): database_stats(path)
+                 for path in sorted(cache.rglob("*.sqlite")) if not path.is_symlink()}
+    return {"cache_bytes": logical, "cache_allocated_bytes": allocated, "storage": databases}
 
 
 def source_results(project):
-    path = project / ".kodstar/repository.sqlite"
-    wal = path.with_name(path.name + "-wal")
-    if wal.exists() and wal.stat().st_size:
-        raise RuntimeError("pending source WAL; comparison refused")
-    manifest, contents, lineage = (hashlib.sha256() for _ in range(3))
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as database:
-        register(database)
-        database.execute("PRAGMA cache_size=-1024")
-        database.execute("PRAGMA temp_store=FILE")
-        for row in database.execute("SELECT hex(w.path),CASE WHEN typeof(b.hash)='blob' THEN lower(hex(b.hash)) ELSE b.hash END,b.size,w.mode,w.kind FROM working w JOIN blobs b ON b.id=w.blob ORDER BY w.path"):
-            manifest.update(json.dumps(row, ensure_ascii=False).encode("utf-8") + b"\n")
-        previous, expected, received = None, 0, 0
-        for name, size, chunk in database.execute("SELECT w.path,b.size,c.content FROM working w JOIN blobs b ON b.id=w.blob LEFT JOIN chunks c ON c.blob=b.id ORDER BY w.path,c.part"):
-            if name != previous:
-                if received != expected:
-                    raise RuntimeError("stored source length mismatch")
-                contents.update(len(name).to_bytes(8, "little") + name + size.to_bytes(8, "little"))
-                previous, expected, received = name, size, 0
-            if chunk is not None:
-                contents.update(chunk)
-                received += len(chunk)
-        if received != expected:
-            raise RuntimeError("stored source length mismatch")
-        for query in ["SELECT id,parent,changed_files,tracked_files FROM checkpoints ORDER BY id",
-                      "SELECT name,checkpoint FROM branches ORDER BY name",
-                      "SELECT name,checkpoint FROM names ORDER BY name"]:
-            lineage.update(query.encode("utf-8") + b"\n")
-            for row in database.execute(query):
-                lineage.update(json.dumps(row).encode("utf-8") + b"\n")
-    return {"source_manifest_sha256": manifest.hexdigest(),
-            "source_bytes_sha256": contents.hexdigest(), "lineage_sha256": lineage.hexdigest()}
+    """Hash isolated input files in order, without following links or reading tool state."""
+    digest = hashlib.sha256()
+
+    def fail(error):
+        raise error
+
+    for root, directories, filenames in os.walk(project, onerror=fail):
+        folder = Path(root)
+        directories[:] = sorted(name for name in directories if name not in (".git", ".kodstar"))
+        links = [name for name in directories if (folder / name).is_symlink()]
+        for name in sorted(filenames + links):
+            if name in (".git", ".kodstar"):
+                continue
+            path = folder / name
+            relative = os.fsencode(path.relative_to(project))
+            info = path.lstat()
+            digest.update(len(relative).to_bytes(8, "little"))
+            digest.update(relative)
+            digest.update(info.st_mode.to_bytes(4, "little"))
+            if stat.S_ISLNK(info.st_mode):
+                target = os.fsencode(os.readlink(path))
+                digest.update(len(target).to_bytes(8, "little"))
+                digest.update(target)
+            elif stat.S_ISREG(info.st_mode):
+                digest.update(info.st_size.to_bytes(8, "little"))
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+            else:
+                raise RuntimeError("unsupported benchmark file type")
+    return {"source_tree_sha256": digest.hexdigest()}

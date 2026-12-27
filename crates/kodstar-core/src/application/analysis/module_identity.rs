@@ -5,28 +5,56 @@
 
 use crate::domain::languages::Language;
 use crate::infrastructure::cache::paths::{cache_key, path_bytes};
+use crate::infrastructure::inventory::inputs::Entry;
 use std::path::{Path, PathBuf};
 
+// One ordered snapshot walk owns this entry, including a missing manifest.
+// Never share it between inventories or across different language markers.
+#[derive(Default)]
+pub(super) struct LastPackage {
+    marker: &'static str,
+    directory: PathBuf,
+    root: PathBuf,
+}
+
+impl LastPackage {
+    pub(super) fn lookup(
+        &mut self,
+        entry: &Entry,
+        language: Option<Language>,
+    ) -> crate::domain::diagnostics::Result<PathBuf> {
+        let marker = marker(language);
+        if marker.is_empty() {
+            return Ok(PathBuf::new());
+        }
+        let directory = entry.relative.parent().unwrap_or(Path::new(""));
+        if self.marker == marker && self.directory == directory {
+            return Ok(self.root.clone());
+        }
+        let root = package_path(entry, language)?;
+        // Both retained paths are at most the directory length.
+        if directory.as_os_str().len() <= 4096 {
+            self.directory = directory.to_path_buf();
+            self.marker = marker;
+            self.root = root.clone();
+        }
+        Ok(root)
+    }
+}
+
 pub(super) fn package_path(
-    entry: &crate::infrastructure::history::inputs::Entry,
+    entry: &Entry,
     language: Option<Language>,
 ) -> crate::domain::diagnostics::Result<PathBuf> {
-    let relative = &entry.relative;
     let marker = marker(language);
-    let mut package_path = PathBuf::new();
     if !marker.is_empty() {
-        for directory in relative
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .ancestors()
-        {
+        for directory in entry.relative.ancestors().skip(1) {
             if entry.has_file(&directory.join(marker))? {
-                package_path = directory.to_path_buf();
-                break;
+                return Ok(directory.to_path_buf());
             }
         }
     }
-    Ok(package_path)
+    Ok(PathBuf::new())
 }
 
 pub(super) fn package_boundary(path: &Path) -> bool {

@@ -3,6 +3,7 @@
 // Usage: lexical 해석과 명시적 PHP import marker가 호출.
 // Related: crates/kodstar-core/src/application/analysis/resolve/lexical.rs, crates/kodstar-core/src/infrastructure/parse/php/imports.rs.
 
+mod candidates;
 pub(super) mod members;
 pub(super) mod traits;
 
@@ -10,6 +11,7 @@ use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;
 use crate::domain::resolve::namespaces::Namespace;
 use rusqlite::params;
+use std::borrow::Cow;
 
 impl Lookup<'_, '_> {
     pub(in crate::application::analysis::resolve) fn php_expression(
@@ -92,17 +94,12 @@ impl Lookup<'_, '_> {
             }
             return Ok(true);
         }
-        let current = crate::application::analysis::resolve::namespaces::nearest_module(
-            self.connection,
-            c.id,
-            scope,
-        )?
-        .map_or_else(String::new, |m| m.1);
         if let Some(name) = raw.strip_prefix('\\') {
             self.php_absolute(c, name)?;
             return Ok(true);
         }
         if let Some(name) = raw.strip_prefix("namespace\\") {
+            let current = self.php_namespace(c.id, scope)?;
             self.php_absolute(c, &format!("{current}::{name}"))?;
             return Ok(true);
         }
@@ -148,14 +145,12 @@ impl Lookup<'_, '_> {
             self.reason = Some("PHP lexical binding has no established target");
             return Ok(true);
         }
-        self.php_absolute(
-            c,
-            &if current.is_empty() {
-                raw.into()
-            } else {
-                format!("{current}::{raw}")
-            },
-        )?;
+        let current = self.php_namespace(c.id, scope)?;
+        if current.is_empty() {
+            self.php_absolute(c, raw)?;
+        } else {
+            self.php_absolute(c, &format!("{current}::{raw}"))?;
+        }
         if !self.php_found()?
             && tail.is_none()
             && !current.is_empty()
@@ -167,41 +162,35 @@ impl Lookup<'_, '_> {
         Ok(true)
     }
 
-    pub(in crate::application::analysis::resolve) fn php_absolute(
-        &mut self,
-        c: &FileContext,
-        path: &str,
-    ) -> Result<()> {
-        let path = path
-            .trim_start_matches('\\')
-            .replace('\\', "::")
-            .trim_start_matches("::")
-            .to_owned();
+    fn php_namespace(&self, file: i64, scope: u32) -> Result<String> {
+        Ok(
+            super::namespaces::nearest_module(self.connection, file, scope)?
+                .map_or_else(String::new, |m| m.1),
+        )
+    }
+
+    fn php_absolute(&mut self, c: &FileContext, path: &str) -> Result<()> {
+        let path = path.trim_start_matches('\\');
+        let normalized = if path.contains('\\') {
+            Cow::Owned(path.replace('\\', "::"))
+        } else {
+            Cow::Borrowed(path)
+        };
+        let path = normalized.trim_start_matches("::");
+        // PHP class and function names are case insensitive. For constants
+        // the final segment must additionally match the original spelling.
         self.connection.cached_execute(
-            "INSERT
-            OR IGNORE INTO resolution_candidates
-            SELECT s.id
-            FROM symbols s
-            JOIN files f ON f.id=s.file_id
-            JOIN symbols o ON o.id=s.owner_id
-            WHERE f.language='php'
-            AND f.package=?1
-            AND s.qualified_name=?2 COLLATE NOCASE
-            AND o.kind IN ('file','module')
-            AND (?3='any'
-            OR ?3='type'
-            AND s.kind IN ('class','interface','trait','enum','type','module')
-            OR ?3='function'
-            AND s.kind='function'
-            OR ?3='value'
-            AND s.kind='field'
-            AND s.name=?4)",
-            params![
-                c.package,
-                path,
-                self.namespace.as_str(),
-                path.rsplit("::").next().unwrap_or(&path)
-            ],
+            "INSERT OR IGNORE INTO resolution_candidates
+             SELECT s.id FROM php_global_names n
+             CROSS JOIN symbols_rows s ON s.id=n.id
+             WHERE n.package=?1 AND n.path=?2
+               AND (?3='any'
+                 OR ?3='type' AND s.kind_value IN (
+                     SELECT id FROM atoms WHERE value IN ('class','interface','trait','enum','type','module'))
+                 OR ?3='function' AND s.kind_value=(SELECT id FROM atoms WHERE value='function')
+                 OR ?3='value' AND s.kind_value=(SELECT id FROM atoms WHERE value='field')
+                     AND s.name=(SELECT id FROM atoms WHERE value=?4))",
+            params![c.package_id, path, self.namespace.as_str(),path.rsplit("::").next().unwrap_or(path)],
         )?;
         self.rule = "php_namespace_binding";
         self.dependency(

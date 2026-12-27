@@ -16,13 +16,14 @@ pub(crate) enum Update {
     Files,
     Selected,
     All,
+    Projected(super::links::Counts),
 }
 #[cfg(test)]
 mod tests;
 
 pub(crate) fn refresh(c: &Connection, generation: i64, update: Update) -> Result<()> {
     let input = inputs::read(c)?;
-    let previous: Option<(i64, i64)> = if matches!(update, Update::All) {
+    let previous: Option<(i64, i64)> = if matches!(update, Update::All | Update::Projected(_)) {
         None
     } else {
         orm::one(
@@ -36,6 +37,7 @@ pub(crate) fn refresh(c: &Connection, generation: i64, update: Update) -> Result
         .optional()?
     };
     let retained = match (update, previous) {
+        (Update::Projected(counts), _) => Some((counts.resolved, counts.unresolved)),
         (Update::Files, prior) => prior,
         (Update::Selected, Some((relations, unresolved))) => delta::difference(c)?
             .map(|(a, b)| -> Result<_> {
@@ -52,9 +54,13 @@ pub(crate) fn refresh(c: &Connection, generation: i64, update: Update) -> Result
     };
     let (relationships, unresolved) = match retained {
         Some(value) => value,
-        None => c.query_row("SELECT (SELECT COUNT(*) FROM relationships WHERE resolution='resolved'),
-            (SELECT COUNT(DISTINCT fact_id) FROM relationships WHERE resolution IN ('unresolved','ambiguous'))",
-            [], |r| Ok((r.get(0)?, r.get(1)?)))?,
+        None => c.query_row(
+            "SELECT COUNT(*) FILTER (WHERE resolution='resolved'),
+                    COUNT(DISTINCT fact_id) FILTER (WHERE resolution IN ('unresolved','ambiguous'))
+             FROM relationships",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?,
     };
     let count = |value: u64| {
         i64::try_from(value).map_err(|_| Error::operation("coverage exceeds SQLite integer range"))

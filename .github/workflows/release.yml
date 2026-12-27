@@ -20,13 +20,49 @@ concurrency:
   group: kodstar-release-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  preflight:
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Check release eligibility before building
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Publishing requires main.' >&2
+            exit 1
+          fi
+          repo="repos/$GITHUB_REPOSITORY"
+          version="$(gh api "$repo/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' |
+            python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a numeric major.minor.patch workspace version.' >&2
+            exit 1
+          fi
+          tag="v$version"
+          refs="$(gh api "$repo/git/matching-refs/tags/$tag" --paginate --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "Tag $tag already exists." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.target }}
+    needs: preflight
+    if: ${{ !cancelled() && (!inputs.publish || needs.preflight.result == 'success') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
-      fail-fast: false
       matrix:
         include:
           - runner: macos-26
@@ -35,44 +71,57 @@ jobs:
             target: x86_64-unknown-linux-gnu
     env:
       TARGET: ${{ matrix.target }}
-      CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Prepare pinned native toolchain
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends zstd libxml2-dev zlib1g-dev
-          else
-            brew install z3 zstd
-          fi
-          bash scripts/release/toolchain.sh "$TARGET" "$RUNNER_TEMP/kodstar-native"
-          printf 'LLVM_CONFIG_PATH=%s\n' "$RUNNER_TEMP/kodstar-native/llvm/bin/llvm-config" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            printf 'KODSTAR_ZIG_LIB_PATH=%s\n' "$RUNNER_TEMP/kodstar-native/zig/lib" >> "$GITHUB_ENV"
-          fi
-
-      - name: Build distribution
-        shell: bash
+      - name: Select pinned Rust and native prerequisites
         run: |
           toolchain="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$toolchain"
-          rustup toolchain install "$toolchain" --profile minimal
-          host="$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')"
-          test "$host" = "$TARGET"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            export MACOSX_DEPLOYMENT_TARGET=26.0
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update --no-update
+          test "$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            if ! command -v zstd >/dev/null || ! pkg-config --exists libxml-2.0 zlib; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends zstd libxml2-dev zlib1g-dev
+            fi
+          else
+            if [[ ! -f "$(brew --prefix z3)/lib/libz3.dylib" || ! -f "$(brew --prefix zstd)/lib/libzstd.1.dylib" ]]; then
+              brew install z3 zstd
+            fi
+            echo 'MACOSX_DEPLOYMENT_TARGET=26.0' >> "$GITHUB_ENV"
+            echo "KODSTAR_ZIG_LIB_PATH=$RUNNER_TEMP/kodstar-native/zig/lib" >> "$GITHUB_ENV"
           fi
-          rustup run "$toolchain" cargo build --locked --profile dist -p kodstar-cli --bin kodstar
 
-      - name: Verify and package distribution
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kodstar-native/downloads
+          key: native-${{ matrix.target }}-${{ hashFiles('scripts/release/toolchain.sh') }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dependencies
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/dist
+          key: dist-${{ matrix.runner }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: dist-${{ matrix.runner }}-${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}-
+
+      - name: Build, verify and package
         run: |
-          python3 -B scripts/release/package.py target/dist/kodstar \
-            "$RUNNER_TEMP/dist/kodstar-$TARGET.tar.gz"
+          native="$RUNNER_TEMP/kodstar-native"
+          bash scripts/release/toolchain.sh "$TARGET" "$native"
+          LLVM_CONFIG_PATH="$native/llvm/bin/llvm-config" cargo build --locked --profile dist -p kodstar-cli --bin kodstar
+          python3 -B scripts/release/package.py target/dist/kodstar "$RUNNER_TEMP/dist/kodstar-$TARGET.tar.gz"
+
+      - name: Exclude workspace products from the dependency cache
+        if: steps.dependencies.outputs.cache-hit != 'true'
+        run: cargo clean --locked --profile dist -p kodstar-cli -p kodstar-core -p kodstar-clang
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -84,15 +133,12 @@ jobs:
   publish:
     name: Publish GitHub Release
     if: inputs.publish && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [preflight, build]
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: kodstar-*
@@ -100,21 +146,15 @@ jobs:
           path: dist
 
       - name: Publish both verified archives and their checksums
-        shell: bash
+        working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: |
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="v$version"
-          existing="$(git ls-remote --tags origin "refs/tags/$tag")"
-          if [[ -n "$existing" ]]; then
-            printf 'Tag %s already exists.\n' "$tag" >&2
-            exit 1
-          fi
-          cd dist
           archives=(kodstar-aarch64-apple-darwin.tar.gz kodstar-x86_64-unknown-linux-gnu.tar.gz)
           sha256sum "${archives[@]}" > SHA256SUMS
-          gh release create "$tag" "${archives[@]}" SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KodStar $tag" --generate-notes \
+          # Create only. A tag created during the builds must never be reused or moved.
+          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" "${archives[@]}" SHA256SUMS --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --title "KodStar $TAG" --generate-notes \
             --notes 'Choose the archive for macOS Apple Silicon or Linux x86-64. Verify it against SHA256SUMS, extract it, and run `./install.sh --binary ./kodstar` from the extracted directory.'

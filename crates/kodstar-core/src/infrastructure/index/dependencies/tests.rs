@@ -150,7 +150,7 @@ fn fresh_publication_preserves_hits_and_misses_for_wide_and_compact_ids() -> Res
             ] {
                 assert!(batch.push(first, fact, kind, "f", found));
             }
-            publication::publish(&tx, Some(batch))?;
+            publication::publish(&tx, Some(batch.order()?))?;
         } else {
             tx.execute(
                 "INSERT INTO resolution_dependencies VALUES
@@ -183,5 +183,71 @@ fn fresh_publication_preserves_hits_and_misses_for_wide_and_compact_ids() -> Res
             ]
         );
     }
+    Ok(())
+}
+
+#[test]
+fn fresh_lookup_pages_keep_dense_ids_and_last_write_across_sql_and_parallel_sort() -> Result<()> {
+    use super::super::{dictionary, fixed::Budget, packed};
+    use crate::Cancellation;
+    use rusqlite::types::Value;
+
+    fn publish(buffered: bool, parallel: bool) -> Result<Vec<Vec<Value>>> {
+        let mut c = Connection::open_in_memory()?;
+        packed::register(&c)?;
+        register(&c)?;
+        c.execute_batch(dictionary::SCHEMA)?;
+        c.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE files_rows(id INTEGER PRIMARY KEY);
+             INSERT INTO files_rows VALUES(1),(2);
+             CREATE TABLE facts(id INTEGER PRIMARY KEY,file_id INTEGER);
+             WITH RECURSIVE seq(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM seq WHERE id<4100)
+             INSERT INTO facts SELECT id,id%2+1 FROM seq;
+             CREATE TABLE atoms(id INTEGER PRIMARY KEY,value TEXT);
+             INSERT INTO atoms VALUES(1,'rust');
+             CREATE VIEW facts_rows AS SELECT id,file_id,1 AS language FROM facts;
+             CREATE TEMP TABLE resolution_dependencies(fact_id INTEGER,kind TEXT,lookup_key TEXT,found INTEGER,
+              PRIMARY KEY(fact_id,kind,lookup_key)) WITHOUT ROWID;"
+        )?;
+        c.execute_batch(SCHEMA)?;
+        let tx = c.transaction()?;
+        let mut journal = journal::Journal::new(&tx, 1 << 20);
+        let cancel = Cancellation::default();
+        if buffered {
+            let budget = Budget::new(&tx, "lookup budget")?;
+            journal.buffer_initial(&budget, &cancel)?;
+        }
+        for id in (1..=4100).rev() {
+            let file = id % 2 + 1;
+            let name = format!("한글/기호_{}", id % 137);
+            journal.record(file, id, "scope", &name, true)?;
+            journal.record(file, id, "name", "common", false)?;
+            if id % 3 == 0 {
+                journal.record(file, id, "scope", &name, false)?;
+            }
+        }
+        journal.publish(parallel, || Ok(()))?;
+        dictionary::routing::collect(&tx)?;
+        tx.commit()?;
+        dictionary::verify(&c)?;
+        let mut result = Vec::new();
+        for sql in [
+            "SELECT id,kind,lookup_key FROM lookup_keys ORDER BY id",
+            "SELECT id,payload,last_id FROM dictionary_routes ORDER BY id",
+            "SELECT group_id,file_id,payload FROM lookup_pages ORDER BY id",
+        ] {
+            let mut read = c.prepare(sql)?;
+            let rows = read.query_map([], |r| (0..3).map(|i| r.get(i)).collect())?;
+            for row in rows {
+                result.push(row?);
+            }
+        }
+        Ok(result)
+    }
+    let sql = publish(false, false)?;
+    assert!(!sql.is_empty());
+    assert_eq!(publish(true, false)?, sql);
+    assert_eq!(publish(true, true)?, sql);
     Ok(())
 }

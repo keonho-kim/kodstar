@@ -72,7 +72,7 @@ pub(super) fn expand(
     sql: &Sql<'_>,
     current: Node,
     visited: &mut Visited<'_, '_>,
-    (maximum, path): (Option<usize>, bool),
+    (maximum, path, depth): (Option<usize>, bool, Option<usize>),
     cancel: &Cancellation,
     summary: &mut QuerySummary,
     mut consume: impl FnMut(Node, &mut Visited<'_, '_>) -> Result<bool>,
@@ -104,6 +104,11 @@ pub(super) fn expand(
                 "INSERT OR IGNORE INTO q_edges VALUES(?1,?2,?3)",
                 params![edge, current.direction.as_str(), current.depth + 1],
             )?;
+            // The last layer still counts against the visit limit and emits all
+            // sites. Only path queries need to queue it for parent tracking.
+            if depth == Some(current.depth + 1) {
+                continue;
+            }
         }
         if let Some(id) = next
             && !consume(
@@ -155,7 +160,7 @@ pub(super) fn run(
             sql,
             current,
             visited,
-            (limits.maximum, target.is_some()),
+            (limits.maximum, target.is_some(), depth),
             cancel,
             summary,
             |next, visited| {

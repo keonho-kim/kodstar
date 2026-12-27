@@ -35,7 +35,16 @@ pub(crate) fn requested_files(
         _ => (None, None),
     };
     let identify = |file| file_id(connection, selected, file);
-    (first.map(identify), second.map(identify))
+    let source = first.map(identify);
+    let target = second.map(|path| {
+        if let (Some(input), Some(Ok(id))) = (first, &source)
+            && input.as_os_str() == path.as_os_str()
+        {
+            return Ok(*id);
+        }
+        identify(path)
+    });
+    (source, target)
 }
 
 pub(super) fn prepared_file(file: Option<Result<i64>>) -> Result<i64> {
@@ -43,11 +52,7 @@ pub(super) fn prepared_file(file: Option<Result<i64>>) -> Result<i64> {
 }
 
 fn file_id(connection: &Connection, selected: &SelectedProject, file: &Path) -> Result<i64> {
-    let path = if selected.historical {
-        crate::infrastructure::history::paths::from_input(&selected.root, &selected.cwd, file)?
-    } else {
-        relative_source(&selected.root, &selected.cwd, file)?
-    };
+    let path = relative_source(&selected.root, &selected.cwd, file)?;
     connection
         .query_row(
             "SELECT id FROM files_rows WHERE path=?1",
@@ -73,12 +78,16 @@ pub(super) fn select(
     let lisp_key = crate::domain::resolve::lisp::key(&selector.name);
     let rust_key = crate::domain::languages::Language::Rust.lookup_key(&selector.name);
     let predicate = "s.file_id=?1 AND (s.name=?2 OR s.qualified_name=?2 OR (s.language='commonlisp' AND s.name_key=?5) OR (s.language='rust' AND (s.name_key=?6 OR replace(s.qualified_name,'r#','')=?6))) AND (?3 IS NULL OR (s.line=?3 AND s.column_byte=?4))";
-    let count: i64 = connection.query_row(
-        &format!("SELECT COUNT(DISTINCT COALESCE(g.canonical_id,s.id)) FROM symbols s JOIN files f ON f.id=s.file_id LEFT JOIN symbol_aliases g ON g.symbol_id=s.id WHERE {predicate}"),
-        params![file, selector.name, line, column,lisp_key,rust_key],
-        |row| row.get(0),
-    )?;
-    if count == 0 {
+    // Multiple declarations can share one canonical symbol. Two distinct IDs
+    // suffice to trigger the ordered ambiguity report below.
+    let mut lookup = connection.prepare(&format!(
+        "SELECT DISTINCT COALESCE(g.canonical_id,s.id)
+         FROM symbols s LEFT JOIN symbol_aliases g ON g.symbol_id=s.id
+         WHERE {predicate} LIMIT 2"
+    ))?;
+    let arguments = params![file, selector.name, line, column, lisp_key, rust_key];
+    let mut matches = lookup.query_map(arguments, |row| row.get::<_, i64>(0))?;
+    let Some(id) = matches.next().transpose()? else {
         if index::failures::unavailable(connection, file)? {
             let mut error = Error::input(
                 "source_unavailable",
@@ -96,31 +105,29 @@ pub(super) fn select(
             selector.file.display(),
             selector.name
         )));
+    };
+    if matches.next().transpose()?.is_none() {
+        return Ok(id);
     }
-    if count > 1 {
-        let mut statement=connection.prepare(&format!("SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id WHERE {predicate} ORDER BY s.line,s.column_byte,s.qualified_name"))?;
-        for row in statement.query_map(
-            params![file, selector.name, line, column, lisp_key, rust_key],
-            |row| Ok((index::symbol_from_row(row)?, row.get::<_, u64>(20)?)),
-        )? {
-            cancel.check()?;
-            if reached(limit, summary) {
-                break;
-            }
-            let (mut symbol, definitions) = row?;
-            index::complete_symbol(connection, &mut symbol, definitions)?;
-            sink.row(&QueryRow::Symbol(symbol))?;
-            summary.result_count += 1;
+    let mut statement = connection.prepare(&format!(
+        "SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id
+         WHERE {predicate} ORDER BY s.line,s.column_byte,s.qualified_name"
+    ))?;
+    for row in statement.query_map(arguments, |row| {
+        Ok((index::symbol_from_row(row)?, row.get::<_, u64>(20)?))
+    })? {
+        cancel.check()?;
+        if reached(limit, summary) {
+            break;
         }
-        return Err(Error::not_found(
-            "object selection is ambiguous; select a qualified name or --at line:column",
-        ));
+        let (mut symbol, definitions) = row?;
+        index::complete_symbol(connection, &mut symbol, definitions)?;
+        sink.row(&QueryRow::Symbol(symbol))?;
+        summary.result_count += 1;
     }
-    Ok(connection.query_row(
-        &format!("SELECT COALESCE(g.canonical_id,s.id) FROM symbols s JOIN files f ON f.id=s.file_id LEFT JOIN symbol_aliases g ON g.symbol_id=s.id WHERE {predicate} LIMIT 1"),
-        params![file, selector.name, line, column,lisp_key,rust_key],
-        |row| row.get(0),
-    )?)
+    Err(Error::not_found(
+        "object selection is ambiguous; select a qualified name or --at line:column",
+    ))
 }
 
 pub(super) fn stream_symbols(

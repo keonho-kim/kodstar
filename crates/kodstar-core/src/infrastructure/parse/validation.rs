@@ -40,18 +40,12 @@ pub(super) fn validate(tree: &Tree, path: &Path, cancel: &Cancellation) -> Resul
                 ),
                 Some(node.start_position().row + 1),
             ));
-        } else if node.has_error() {
-            let mut children = node.walk();
-            if !node
-                .children(&mut children)
-                .any(|n| n.has_error() || n.is_missing() || n.is_error())
-            {
-                return Err(Error::input(
-                    "source_syntax_error",
-                    format!("incomplete parse in {}", path.display()),
-                    Some(node.start_position().row + 1),
-                ));
-            }
+        } else if node.has_error() && !child_error {
+            return Err(Error::input(
+                "source_syntax_error",
+                format!("incomplete parse in {}", path.display()),
+                Some(node.start_position().row + 1),
+            ));
         }
         if cursor.goto_first_child() {
             continue;

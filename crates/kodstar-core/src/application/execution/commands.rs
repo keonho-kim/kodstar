@@ -8,13 +8,11 @@ use crate::application::{
     analysis::InitOptions,
     cache::{self, CacheRequest},
     engine::Engine,
-    history,
     workspace::ProjectOptions,
 };
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
-    history::HistoryRequest,
     query::{Query, QueryOptions, Refresh},
     results::{InitReport, Progress, QueryRow, QuerySink, QuerySummary},
 };
@@ -26,7 +24,6 @@ pub struct QueryRequest {
 
 /// Parsed requests own their inputs while queued by a transport.
 pub enum Command {
-    History(HistoryRequest),
     Init(InitOptions),
     Query(Box<QueryRequest>),
     Status {
@@ -52,7 +49,6 @@ impl Engine {
         sink: &mut dyn QuerySink,
     ) -> Result<QuerySummary> {
         match command {
-            Command::History(request) => self.history(project, &request, cancel, sink),
             Command::Init(options) => {
                 let refresh = options.refresh();
                 let report =
@@ -74,11 +70,7 @@ impl Engine {
             }
             Command::Status { doctor, refresh } => {
                 let request = Request::start(self, project, cancel, "status")?;
-                let plan = if !doctor && refresh == Refresh::None {
-                    Plan::StoredStatus
-                } else {
-                    Plan::Diagnostics(refresh)
-                };
+                let plan = Plan::Diagnostics(refresh);
                 let mut context = request.prepare(plan, &mut |event| sink.progress(event))?;
                 reads::status(context.required()?, doctor, &request.cancel, sink)
             }
@@ -135,17 +127,6 @@ impl Engine {
             .ok_or_else(|| Error::operation("initialization did not publish a report"))
     }
 
-    pub fn history(
-        &self,
-        project: &ProjectOptions,
-        request: &HistoryRequest,
-        cancel: &Cancellation,
-        sink: &mut dyn QuerySink,
-    ) -> Result<QuerySummary> {
-        let scope = Request::start(self, project, cancel, "history")?;
-        history::run(&self.cache, project, request, &scope.cancel, sink)
-    }
-
     pub fn query(
         &self,
         project: &ProjectOptions,
@@ -156,16 +137,14 @@ impl Engine {
     ) -> Result<QuerySummary> {
         let request = Request::start(self, project, cancel, "query")?;
         options.validate(query)?;
-        let plan = match (query, options.revision.as_deref(), options.refresh) {
-            (Query::Changes { .. }, _, Refresh::None) => {
-                Plan::Read(Refresh::None, query, &self.refreshes)
-            }
-            (Query::Changes { .. }, _, refresh) => Plan::Project(refresh),
-            (_, Some(revision), Refresh::None) => Plan::StoredRevision(revision, query),
-            (_, Some(revision), refresh) => Plan::Revision(revision, refresh),
-            (_, None, refresh) => Plan::Read(refresh, query, &self.refreshes),
-        };
+        let plan = Plan::Read(options.refresh, self, query);
         let mut context = request.prepare(plan, &mut |event| sink.progress(event))?;
-        reads::query(context.required()?, query, options, &request.cancel, sink)
+        let summary = reads::query(context.required()?, query, options, &request.cancel, sink)?;
+        if let Some(project) = context.project.take()
+            && let Some(key) = project.reader_key
+        {
+            self.readers.put(key, project.connection);
+        }
+        Ok(summary)
     }
 }

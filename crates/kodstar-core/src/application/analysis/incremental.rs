@@ -23,6 +23,7 @@ impl Resolution {
         if *self != Self::All {
             crate::infrastructure::index::statistics::inputs::finish(connection)?;
             crate::infrastructure::index::relations::clear_all(connection)?;
+            crate::infrastructure::index::dependencies::clear_all(connection)?;
             *self = Self::All;
         }
         Ok(())

@@ -21,7 +21,7 @@ pub(super) fn file(
 ) -> Result<FileFacts> {
     use super::super::events::FileChange;
     let preserve = matches!(change, FileChange::Body) && *resolution != Resolution::All;
-    c.execute(
+    c.cached_execute(
         "INSERT OR IGNORE INTO seen_files VALUES(?1)",
         [path_bytes(&record.path)],
     )?;
@@ -70,11 +70,18 @@ pub(super) fn file(
         }
         id
     } else {
+        let replacing: bool = c.cached_row(
+            "SELECT EXISTS(SELECT 1 FROM files_rows WHERE path=?1)",
+            [path_bytes(&record.path)],
+            |row| row.get(0),
+        )?;
         let id = record.persist(c)?;
         if scoped {
             index::statistics::delta::remember_file(c, id)?;
         }
-        index::clear_file(c, id)?;
+        if replacing {
+            index::clear_file(c, id)?;
+        }
         id
     };
     *resolution = (*resolution).max(if preserve || scoped {
@@ -82,7 +89,7 @@ pub(super) fn file(
     } else {
         Resolution::All
     });
-    c.execute("INSERT OR IGNORE INTO changed_files VALUES(?1)", [id])?;
+    c.cached_execute("INSERT OR IGNORE INTO changed_files VALUES(?1)", [id])?;
     let mut context = FileFacts::new(id, record, preserve);
     context.call_reuse = granular;
     Ok(context)

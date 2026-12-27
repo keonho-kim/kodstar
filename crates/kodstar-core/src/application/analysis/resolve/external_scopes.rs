@@ -1,7 +1,7 @@
 // Purpose: lookup scope 번호와 외부 후보의 분기 소유·멤버 경로 정리.
 // Pattern: Scoped Resolution State.
 // Usage: expression·module 해석과 외부 후보를 생성·정리하는 adapter가 호출.
-// Related: crates/kodstar-core/src/application/analysis/resolve/lexical.rs, crates/kodstar-core/src/application/analysis/resolve/publication.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/rust/work.rs, crates/kodstar-core/src/application/analysis/resolve/publication.rs.
 
 use crate::application::analysis::resolve::Lookup;
 use crate::domain::diagnostics::{Error, Result};
@@ -43,7 +43,19 @@ impl Lookup<'_, '_> {
             return Err(Error::operation("external lookup scope order mismatch"));
         }
         let present = self.external_present;
-        if present && frame.parent != frame.child {
+        if present && let Some(work) = &mut self.ram {
+            if !keep {
+                work.external.retain(|(scope, _)| *scope != frame.child);
+            } else if frame.parent != frame.child {
+                for (scope, _) in &mut work.external {
+                    if *scope == frame.child {
+                        *scope = frame.parent;
+                    }
+                }
+                work.external.sort_unstable();
+                work.external.dedup();
+            }
+        } else if present && frame.parent != frame.child {
             if keep {
                 self.connection.cached_execute("INSERT OR IGNORE INTO resolution_externals SELECT ?1,key FROM resolution_externals WHERE scope=?2",params![frame.parent,self.external_scope_id])?;
             }
@@ -63,10 +75,22 @@ impl Lookup<'_, '_> {
     }
 
     pub(super) fn external_target(&mut self, key: &str) -> Result<()> {
-        self.connection.cached_execute(
-            "INSERT OR IGNORE INTO resolution_externals VALUES(?1,?2)",
-            params![self.external_scope_id, key],
-        )?;
+        let scope = self.external_scope_id;
+        if let Some(work) = &mut self.ram {
+            let found = work
+                .external
+                .binary_search_by(|(id, value)| (*id, value.as_str()).cmp(&(scope, key)));
+            if let Err(at) = found {
+                work.charge(key.len().saturating_add(4 * size_of::<(usize, String)>()))?;
+                work.external.insert(at, (scope, key.to_owned()));
+            }
+        } else {
+            self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_externals VALUES(?1,?2)",
+                params![scope, key],
+            )?;
+            self.prepared.externals_dirty.set(true);
+        }
         self.external_present = true;
         Ok(())
     }
@@ -77,22 +101,46 @@ impl Lookup<'_, '_> {
 
     pub(super) fn clear_externals(&mut self) -> Result<()> {
         if self.external_present {
-            self.connection.cached_execute(
-                "DELETE FROM resolution_externals WHERE scope=?1",
-                [self.external_scope_id],
-            )?;
+            let current = self.external_scope_id;
+            if let Some(work) = &mut self.ram {
+                work.external.retain(|(scope, _)| *scope != current);
+            } else {
+                self.connection
+                    .cached_execute("DELETE FROM resolution_externals WHERE scope=?1", [current])?;
+            }
             self.external_present = false;
         }
         Ok(())
     }
 
     pub(super) fn external_members(&mut self, name: &str) -> Result<()> {
-        if self.has_externals() {
+        if !self.has_externals() {
+            return Ok(());
+        }
+        if let Some(work) = &mut self.ram {
+            let current = self.external_scope_id;
+            let extra = name.len().saturating_add(2);
+            let count = work
+                .external
+                .iter()
+                .filter(|(scope, _)| *scope == current)
+                .count();
+            work.charge(count.saturating_mul(extra))?;
+            for (scope, key) in &mut work.external {
+                if *scope == current {
+                    key.try_reserve_exact(extra)
+                        .map_err(|e| Error::caused_by("reserve external member path", e))?;
+                    key.push_str("::");
+                    key.push_str(name);
+                }
+            }
+            // Appending a suffix can reorder two keys when one prefixes the other.
+            work.external.sort_unstable();
+        } else {
             self.connection.cached_execute(
                 "UPDATE resolution_externals SET key=key||'::'||?2 WHERE scope=?1",
                 params![self.external_scope_id, name],
             )?;
-            self.external_present = true;
         }
         Ok(())
     }

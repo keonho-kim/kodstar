@@ -3,8 +3,6 @@
 // Usage: engine과 언어·혼합 입력 회귀 사례가 사용.
 // Related: crates/kodstar-core/tests/engine.rs.
 
-pub mod encoding;
-pub mod legacy;
 pub mod packed;
 pub mod packed_mutations;
 pub mod postings;
@@ -32,10 +30,6 @@ impl Project {
             &mut sink,
         )?;
         Ok(sink)
-    }
-
-    pub fn history(&self, request: HistoryRequest) -> Result<Collected> {
-        self.run(Command::History(request))
     }
 
     pub fn doctor(&self) -> Result<Collected> {

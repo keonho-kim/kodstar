@@ -4,7 +4,6 @@
 // Related: crates/kodstar-cli/src/args.rs, crates/kodstar-cli/src/run.rs.
 
 use clap::ArgMatches;
-mod history;
 use kodstar_core::{
     CacheRequest, Command, Depth, Direction, Error, InitOptions, Limit, ProjectOptions, Query,
     QueryOptions, QueryRequest, Refresh, RelationKind, Result, Selector, SettingsOverrides,
@@ -51,7 +50,7 @@ impl Invocation {
             }
             _ => {}
         }
-        let args = if matches!(name, "cache" | "history" | "branch") {
+        let args = if name == "cache" {
             outer.subcommand().map(|(_, args)| args).unwrap_or(outer)
         } else {
             outer
@@ -88,7 +87,6 @@ impl Invocation {
                 refresh: refresh(args),
             },
             "watch" => Command::Watch,
-            "history" | "branch" => Command::History(history::parse(name, outer, args)?),
             "cache" => Command::Cache {
                 request: match outer.subcommand_name() {
                     Some("list") => CacheRequest::List,
@@ -121,11 +119,6 @@ impl Invocation {
 }
 
 fn query(name: &str, args: &ArgMatches) -> Result<Query> {
-    if name == "impact"
-        && let Some(since) = value(args, "since")
-    {
-        return Ok(Query::Changes { since });
-    }
     if name == "path" {
         return Ok(Query::Path {
             from: Selector::parse(&required::<String>(args, "from")?)?,
@@ -175,7 +168,6 @@ fn query(name: &str, args: &ArgMatches) -> Result<Query> {
 
 fn query_options(args: &ArgMatches) -> QueryOptions {
     QueryOptions {
-        revision: value(args, "rev"),
         refresh: refresh(args),
         direction: if flag(args, "undirected") {
             Some(Direction::Undirected)

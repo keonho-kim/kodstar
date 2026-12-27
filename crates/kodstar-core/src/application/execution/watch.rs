@@ -21,8 +21,8 @@ pub(crate) fn run(
         crate::domain::diagnostics::Error::operation("watch initial synchronization is missing")
     })?;
     let changes = project
-        .input
-        .take_observer()
+        .observer
+        .take()
         .ok_or_else(|| crate::domain::diagnostics::Error::operation("watch observer is missing"))?;
     sink.begin(&initial.metadata(crate::domain::query::Refresh::Metadata))?;
     let mut summary = QuerySummary {
@@ -31,10 +31,12 @@ pub(crate) fn run(
         unresolved_count: initial.coverage.unresolved,
         ..QuerySummary::default()
     };
+    summary.include_coverage(&initial.coverage);
     sink.row(&QueryRow::Init(initial))?;
     let period = Duration::from_secs(if changes.polling_only() { 1 } else { 30 });
     let mut last_scan = Instant::now();
     let mut last_event = None;
+    let mut updating = false;
     let outcome: Result<()> = (|| {
         loop {
             cancel.check()?;
@@ -54,6 +56,7 @@ pub(crate) fn run(
                 || last_event
                     .is_some_and(|instant: Instant| instant.elapsed() >= Duration::from_millis(200))
             {
+                updating = true;
                 let cancel = &cancel.request();
                 let _wait = crate::infrastructure::index::BusyScope::enter(cancel);
                 let store = context.store;
@@ -77,6 +80,7 @@ pub(crate) fn run(
                 });
                 match outcome {
                     Ok(report) => {
+                        summary.include_coverage(&report.coverage);
                         summary.unresolved_count = report.coverage.unresolved;
                         if report.changed {
                             sink.row(&QueryRow::Init(report))?;
@@ -85,6 +89,9 @@ pub(crate) fn run(
                     }
                     Err(error) if error.kind == ErrorKind::Cancelled => return Err(error),
                     Err(error) => {
+                        if !summary.reasons.contains(&"watch_update_failed") {
+                            summary.reasons.push("watch_update_failed");
+                        }
                         sink.row(&QueryRow::Diagnostic(Diagnostic {
                             code: "watch_update_failed".into(),
                             message: error.to_string(),
@@ -94,12 +101,17 @@ pub(crate) fn run(
                         summary.result_count += 1;
                     }
                 }
+                updating = false;
                 last_event = None;
                 last_scan = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(25));
         }
     })();
+    // A bounded MCP watch treats idle expiry as normal. Preserve outstanding work.
+    if updating || last_event.is_some() || changes.take_changes() {
+        summary.reasons.push("watch_update_pending");
+    }
     summary.complete = false;
     summary.reasons.push(
         if outcome

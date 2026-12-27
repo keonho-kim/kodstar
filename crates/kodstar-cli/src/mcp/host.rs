@@ -32,16 +32,7 @@ impl Host {
         let lease = engine.hold_local_data(&Cancellation::default())?;
         let initialized = match engine.bind_project(&root) {
             Ok(()) => true,
-            Err(e) if e.kind == ErrorKind::NotFound && access >= Access::Write => {
-                if root
-                    .join(".kodstar/repository.sqlite")
-                    .try_exists()
-                    .map_err(|err| kodstar_core::Error::caused_by("check project history", err))?
-                {
-                    return Err(e);
-                }
-                false
-            }
+            Err(e) if e.kind == ErrorKind::NotFound && access >= Access::Write => false,
             Err(e) => return Err(e),
         };
         let mut project = ProjectOptions::new(root.clone());
@@ -60,7 +51,7 @@ impl Host {
         &self,
         call: Call,
         cancel: &Cancellation,
-        sender: watch::Sender<&'static str>,
+        sender: Option<watch::Sender<&'static str>>,
     ) -> CallToolResult {
         let busy = || result::error("busy", "another operation is active", true);
         let closed = || result::error("closed", "installation access has ended", false);

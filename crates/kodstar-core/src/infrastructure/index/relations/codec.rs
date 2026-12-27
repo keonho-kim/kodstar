@@ -23,20 +23,15 @@ pub(super) fn encode(rows: &[Relation], sets: &mut sets::Writer<'_>) -> Result<V
         previous = row.id;
         fact = row.fact;
     }
-    let mut start = 0;
-    while start < rows.len() {
-        let count = rows[start..]
-            .iter()
-            .take_while(|r| r.fact == rows[start].fact)
-            .count();
-        let targets = sets::targets::encode(&rows[start..start + count])?;
-        let set = sets.intern(&targets, count)?;
-        codec::integer(&mut bytes, count as u64);
+    let mut targets = Vec::new();
+    for group in rows.chunk_by(|a, b| a.fact == b.fact) {
+        sets::targets::encode(group, &mut targets)?;
+        let set = sets.intern(&targets, group.len())?;
+        codec::integer(&mut bytes, group.len() as u64);
         codec::integer(&mut bytes, set as u64);
         if set == 0 {
             bytes.extend_from_slice(&targets);
         }
-        start += count;
     }
     Ok(bytes)
 }

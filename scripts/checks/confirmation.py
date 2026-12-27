@@ -88,7 +88,9 @@ def main():
         assert not (home / ".kodstar").exists()
         status, output = confirm(binary, root, home, "yes")
         assert status == 0
-        assert json.loads(output)["history"]["checkpoint"] == "c1"
+        assert json.loads(output)["generation"] == 1
+        assert not (root / ".kodstar").exists()
+        assert list((home / ".kodstar").glob("*/index.sqlite"))
         env = {**os.environ, "HOME": str(home), "ZDOTDIR": str(home)}
         subprocess.run([str(binary), "uninstall", "--yes"], env=env, check=True,
                        stdout=subprocess.PIPE)

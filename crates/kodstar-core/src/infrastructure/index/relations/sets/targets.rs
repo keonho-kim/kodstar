@@ -16,12 +16,15 @@ pub(in crate::infrastructure::index::relations) struct Target<'a> {
     pub reason: Option<i64>,
 }
 
-pub(in crate::infrastructure::index::relations) fn encode(rows: &[Relation]) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+pub(in crate::infrastructure::index::relations) fn encode(
+    rows: &[Relation],
+    bytes: &mut Vec<u8>,
+) -> Result<()> {
+    bytes.clear();
     for row in rows {
         row.validate()?;
         for id in [row.target, Some(row.rule), row.reason] {
-            codec::integer(&mut bytes, id.unwrap_or(0) as u64);
+            codec::integer(bytes, id.unwrap_or(0) as u64);
         }
         let state = match row.state {
             Resolution::Resolved => 0,
@@ -29,12 +32,12 @@ pub(in crate::infrastructure::index::relations) fn encode(rows: &[Relation]) -> 
             Resolution::Ambiguous => 2,
             Resolution::Unresolved => 3,
         };
-        codec::integer(&mut bytes, state * 2 + u64::from(row.external.is_some()));
+        codec::integer(bytes, state * 2 + u64::from(row.external.is_some()));
         if let Some(text) = &row.external {
-            codec::text(&mut bytes, text);
+            codec::text(bytes, text);
         }
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub(in crate::infrastructure::index::relations) fn read<'a>(

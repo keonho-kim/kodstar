@@ -3,11 +3,11 @@
 // Usage: resolver publication이 같은 분석 transaction에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/selection.rs, crates/kodstar-core/src/infrastructure/index/dependencies/writer.rs.
 
-use super::{codec, initial::Initial, selection, writer::Writer};
+use super::{codec, initial::Ordered, selection, writer::Writer};
 use crate::domain::diagnostics::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub(super) fn publish(c: &Connection, initial: Option<Initial>) -> Result<()> {
+pub(super) fn publish(c: &Connection, initial: Option<Ordered>) -> Result<()> {
     selection::initialize(c)?;
     match initial {
         Some(buffer) => buffer.publish(c)?,
@@ -58,8 +58,14 @@ fn merge_staged(c: &Connection) -> Result<()> {
             WHERE file_id IN (SELECT file_id FROM dependency_new_files)
             ORDER BY file_id,(key_id-1)/128,key_id,fact_id",
         )?;
-        c.execute_batch("DELETE FROM dependency_rows WHERE file_id IN (SELECT file_id FROM dependency_new_files);
-            DROP TABLE dependency_new_files;")?;
+        // Every key just written has at least one live consumer. Only check
+        // retired keys that disappeared from all replaced files.
+        c.execute_batch(
+            "DELETE FROM dictionary_retirements WHERE id IN (
+                SELECT key_id FROM dependency_rows WHERE file_id IN dependency_new_files);
+             DELETE FROM dependency_rows WHERE file_id IN dependency_new_files;
+             DROP TABLE dependency_new_files;",
+        )?;
     }
     c.execute_batch("INSERT OR IGNORE INTO dependency_groups SELECT DISTINCT key_id,file_id FROM dependency_rows;")?;
     let mut writer = Writer::new(c, partial)?;
@@ -85,13 +91,13 @@ fn merge_staged(c: &Connection) -> Result<()> {
 fn fresh(c: &Connection, query: &str) -> Result<()> {
     let mut select = c.prepare(query)?;
     let input = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-    write_pages(c, input)
+    write_pages(c, input.map(|row| row.map_err(Into::into)))
 }
 
 type Posting = (i64, i64, i64, bool);
 pub(super) fn write_pages(
     c: &Connection,
-    input: impl Iterator<Item = rusqlite::Result<Posting>>,
+    input: impl Iterator<Item = Result<Posting>>,
 ) -> Result<()> {
     let mut writer = super::pages::publication::Writer::new(c);
     let (mut group, mut part, mut count, mut previous) = (None, 0, 0, 0);

@@ -30,8 +30,25 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     {
         return Ok(());
     }
-    let available:bool=connection.cached_row(
-        "SELECT EXISTS(SELECT 1 FROM facts f CROSS JOIN relationships r ON r.fact_id=f.id WHERE f.relation IN ('inherits','implements') AND r.resolution='resolved')",[],|r|r.get(0))?;
+    let links = if selected {
+        "relationships"
+    } else {
+        "resolved_links"
+    };
+    // The partial cursor seeks by fact, whereas the complete graph already
+    // contains only resolved internal edges and can drive the join.
+    let available: bool = connection.cached_row(
+        if selected {
+            "SELECT EXISTS(SELECT 1 FROM facts_rows f CROSS JOIN relationships r ON r.fact_id=f.id
+             WHERE f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements'))
+             AND r.resolution='resolved')"
+        } else {
+            "SELECT EXISTS(SELECT 1 FROM graph_edges e JOIN facts_rows f ON f.id=e.fact_id
+             WHERE f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements')))"
+        },
+        [],
+        |r| r.get(0),
+    )?;
     if !available {
         return Ok(());
     }
@@ -40,23 +57,23 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     }
     // Drive partial dispatch from selected IDs so the virtual table can seek by fact.
     let calls = if selected {
-        "affected_facts a CROSS JOIN facts f ON f.id=a.id CROSS JOIN relationships c ON c.fact_id=f.id"
+        "affected_facts a CROSS JOIN facts_rows f ON f.id=a.id CROSS JOIN relationships c ON c.fact_id=f.id"
     } else {
-        "relationships c JOIN facts f ON f.id=c.fact_id"
+        "resolved_links c JOIN facts_rows f ON f.id=c.fact_id"
     };
     let mut statement = connection.cached_prepare(&format!(
         "SELECT DISTINCT f.id,c.source_id,implementation.id
          FROM {calls}
-         JOIN symbols declaration ON declaration.id=c.target_id
-         JOIN symbols contract ON contract.id=declaration.owner_id
-         JOIN relationships inheritance ON inheritance.target_id=contract.id
-         JOIN facts base ON base.id=inheritance.fact_id
-         JOIN symbols implementation ON implementation.owner_id=inheritance.source_id
-         WHERE f.relation='calls' AND c.resolution='resolved'
-           AND contract.kind IN ('interface','trait')
-           AND base.relation IN ('inherits','implements') AND inheritance.resolution='resolved'
+         JOIN symbols_rows declaration ON declaration.id=c.target_id
+         JOIN symbols_rows contract ON contract.id=declaration.owner_id
+         JOIN {links} inheritance ON inheritance.target_id=contract.id
+         JOIN facts_rows base ON base.id=inheritance.fact_id
+         JOIN symbols_rows implementation ON implementation.owner_id=inheritance.source_id
+         WHERE f.relation=(SELECT id FROM atoms WHERE value='calls') AND c.resolution='resolved'
+           AND contract.kind_value IN (SELECT id FROM atoms WHERE value IN ('interface','trait'))
+           AND base.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements')) AND inheritance.resolution='resolved'
            AND implementation.name_key=declaration.name_key
-           AND implementation.kind IN ('method','function') ORDER BY f.id,implementation.id",
+           AND implementation.kind_value IN (SELECT id FROM atoms WHERE value IN ('method','function')) ORDER BY f.id,implementation.id",
     ))?;
     let records = statement.query_map([], |r| {
         Ok((
@@ -83,12 +100,13 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
 
 fn overrides(connection: &Connection, cancel: &Cancellation) -> Result<()> {
     let mut statement = connection.cached_prepare(
-        "SELECT DISTINCT child.id,base.id FROM symbols child
-         JOIN relationships inheritance ON inheritance.source_id=child.owner_id
-         JOIN facts f ON f.id=inheritance.fact_id
-         JOIN symbols base ON base.owner_id=inheritance.target_id
-         WHERE f.relation IN ('inherits','implements') AND inheritance.resolution='resolved'
-           AND child.kind IN ('method','function') AND base.kind IN ('method','function')
+        "SELECT DISTINCT child.id,base.id FROM symbols_rows child
+         JOIN graph_edges inheritance ON inheritance.source_id=child.owner_id
+         JOIN facts_rows f ON f.id=inheritance.fact_id
+         JOIN symbols_rows base ON base.owner_id=inheritance.target_id
+         WHERE f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements'))
+           AND child.kind_value IN (SELECT id FROM atoms WHERE value IN ('method','function'))
+           AND base.kind_value IN (SELECT id FROM atoms WHERE value IN ('method','function'))
            AND child.name_key=base.name_key ORDER BY child.id,base.id",
     )?;
     let records = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;

@@ -1,13 +1,13 @@
-// Purpose: 고정 체크포인트의 native metadata·부재 관측을 바이트 제한 안에서 공유.
+// Purpose: 고정 인벤토리의 native metadata·부재 관측을 바이트 제한 안에서 공유.
 // Pattern: Operation Cache.
 // Usage: ProjectInputs가 단계 동안 소유하고 파일마다 의존 관측을 다시 기록.
-// Related: crates/kodstar-core/src/infrastructure/clang/inputs.rs, crates/kodstar-core/src/infrastructure/history/inputs/mod.rs.
+// Related: crates/kodstar-core/src/infrastructure/clang/inputs.rs, crates/kodstar-core/src/infrastructure/inventory/inputs/mod.rs.
 
 use crate::domain::{
     diagnostics::{ErrorKind, Result},
     native::Observation,
 };
-use crate::infrastructure::history::inputs::{self, Entry};
+use crate::infrastructure::inventory::inputs::{self, Entry};
 use std::{path::Path, rc::Rc};
 
 struct Record {
@@ -35,7 +35,7 @@ impl Catalog {
 
     pub fn get(
         &mut self,
-        connection: &Rc<rusqlite::Connection>,
+        connection: &Rc<crate::infrastructure::inventory::View>,
         name: &str,
     ) -> Result<(Option<Entry>, Observation)> {
         if let Some(record) = self.records.iter().rev().find(|r| r.path == name) {

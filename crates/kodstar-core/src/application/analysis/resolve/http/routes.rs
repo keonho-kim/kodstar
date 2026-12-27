@@ -17,11 +17,7 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
     cancel: &Cancellation,
     prepared: &Prepared<'conn>,
 ) -> Result<()> {
-    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS http_routes(file INTEGER,slot INTEGER,root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,PRIMARY KEY(file,slot,target)) WITHOUT ROWID;
-        CREATE TEMP TABLE IF NOT EXISTS http_mounts(parent TEXT,prefix TEXT,child TEXT,PRIMARY KEY(parent,prefix,child)) WITHOUT ROWID;
-        CREATE TEMP TABLE IF NOT EXISTS http_effective(root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,depth INTEGER,PRIMARY KEY(root,method,path,target,last)) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS http_method_path ON http_effective(method,path);
-        DELETE FROM http_routes; DELETE FROM http_mounts; DELETE FROM http_effective;")?;
+    reset(c)?;
     let present: bool = c.cached_row(
         "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='hono_route')",
         [],
@@ -143,4 +139,13 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
         crate::domain::diagnostics::ErrorKind::Limit,
         "HTTP mount cycle or depth limit exceeded",
     ))
+}
+
+pub(in crate::application::analysis::resolve) fn reset(c: &Sql<'_>) -> Result<()> {
+    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS http_routes(file INTEGER,slot INTEGER,root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,PRIMARY KEY(file,slot,target)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS http_mounts(parent TEXT,prefix TEXT,child TEXT,PRIMARY KEY(parent,prefix,child)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS http_effective(root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,depth INTEGER,PRIMARY KEY(root,method,path,target,last)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS http_method_path ON http_effective(method,path);
+        DELETE FROM http_routes; DELETE FROM http_mounts; DELETE FROM http_effective;")?;
+    Ok(())
 }

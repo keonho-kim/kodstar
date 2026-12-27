@@ -59,7 +59,7 @@ fn partial_lookup_replacement_and_deletion_release_database_handles() -> TestRes
             String::from_utf8_lossy(&output.stderr)
         );
         check_wal(&project.home)?;
-        check_wal(&project.root.join(".kodstar"))?;
+        assert!(!project.root.join(".kodstar").exists());
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ fn cache_commands_stream_candidates_and_do_not_delete_sources() -> TestResult {
     let clean: Value = serde_json::from_slice(&clean.stdout)?;
     assert_eq!(clean["results"][0]["action"], "removed");
     assert!(project.root.join("main.rs").exists());
-    assert!(project.root.join(".kodstar/repository.sqlite").exists());
+    assert!(!project.root.join(".kodstar").exists());
     assert!(project.run(&["symbols", "main.rs"])?.status.success());
     Ok(())
 }

@@ -131,9 +131,18 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                 if context.call_reuse {
                     index::body_reuse::finish(self.connection, context.id)?;
                 }
-                index::native::replace(self.connection, context.id, native.as_deref())?;
-                index::failures::fragments(self.connection, context.id, &fragments)?;
-                self.partial(context.id, partial, &path, progress)?;
+                // Replacements start with a clean record. Only retained definitions
+                // can still carry diagnostics or native observations to clear.
+                let retained = context.preserves_definitions() || context.addition.is_some();
+                if retained || native.is_some() {
+                    index::native::replace(self.connection, context.id, native.as_deref())?;
+                }
+                if retained || !fragments.is_empty() {
+                    index::failures::fragments(self.connection, context.id, &fragments)?;
+                }
+                if retained || partial.is_some() {
+                    self.partial(context.id, partial, &path, progress)?;
+                }
                 super::super::progress::native(native.as_deref(), &path, progress)?;
                 if self.resolution == Resolution::Selected
                     && !context.preserves_definitions()
@@ -142,8 +151,10 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                 {
                     self.resolution.reset_all(self.connection)?;
                 }
-                self.connection.execute(
-                    "UPDATE files SET facts_hash=?1,environment_hash=?2 WHERE id=?3",
+                // Both fingerprints are already canonical 32-byte values. Updating
+                // the text view would re-encode every other column of the file.
+                self.connection.cached_execute(
+                    "UPDATE files_rows SET facts_hash=?1,environment_hash=?2 WHERE id=?3",
                     params![fingerprints.all, fingerprints.environment, context.id],
                 )?;
                 self.parsed += 1;
@@ -162,7 +173,7 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                 fragments,
                 partial,
             } => {
-                self.connection.execute(
+                self.connection.cached_execute(
                     "INSERT OR IGNORE INTO seen_files VALUES(?1)",
                     [path_bytes(&record.path)],
                 )?;
@@ -189,18 +200,15 @@ impl<'conn, 'operation> Writer<'conn, 'operation> {
                     ..Progress::phase("parse")
                 })?;
             }
-            Event::Reuse { record, update } => {
-                self.connection.execute(
+            Event::Reuse(path) => {
+                self.connection.cached_execute(
                     "INSERT OR IGNORE INTO seen_files VALUES(?1)",
-                    [path_bytes(&record.path)],
+                    [path_bytes(&path)],
                 )?;
-                if update {
-                    record.refresh_metadata(self.connection)?;
-                }
                 self.reused += 1;
             }
             Event::Skip { record, reason } => {
-                self.connection.execute(
+                self.connection.cached_execute(
                     "INSERT OR IGNORE INTO seen_files VALUES(?1)",
                     [path_bytes(&record.path)],
                 )?;

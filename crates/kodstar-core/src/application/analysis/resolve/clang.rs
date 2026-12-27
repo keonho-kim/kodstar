@@ -15,7 +15,8 @@ pub(super) fn prepare(c: &Sql<'_>) -> Result<()> {
     c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS resolution_clang_symbols(usr TEXT,defined INTEGER,target INTEGER,PRIMARY KEY(usr,defined,target)) WITHOUT ROWID;
         DELETE FROM resolution_clang_symbols;
         INSERT OR IGNORE INTO resolution_clang_symbols SELECT b.module_name,COALESCE(b.imported_name='definition',0),s.id
-        FROM bindings b JOIN symbols s ON s.file_id=b.file_id AND s.local_id=b.target_local WHERE b.kind='clang_symbol';")?;
+        FROM atoms a CROSS JOIN bindings b ON b.kind_id=a.id
+        JOIN symbols s ON s.file_id=b.file_id AND s.local_id=b.target_local WHERE a.value='clang_symbol';")?;
     Ok(())
 }
 impl Lookup<'_, '_> {

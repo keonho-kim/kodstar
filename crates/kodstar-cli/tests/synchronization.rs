@@ -53,11 +53,14 @@ fn metadata_commands_share_synchronization_and_keep_explicit_recovery_paths() ->
         if matches!(args[0], "status" | "doctor") {
             let diagnostic = project.run(&[args[0], "--format", "json"])?;
             let data: Value = serde_json::from_slice(&diagnostic.stdout)?;
-            assert!(data["history"]["analysis_error"].is_null());
             assert_eq!(data["coverage"]["partial_files"], 1);
-            assert_eq!(
-                data["history"]["checkpoint"],
-                data["history"]["analysis_checkpoint"]
+            assert_eq!(data["complete"], false);
+            assert!(
+                data["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|reason| reason == "source_syntax_partial")
             );
         }
         let mut args = args;

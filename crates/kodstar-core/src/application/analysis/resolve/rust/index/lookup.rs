@@ -3,6 +3,7 @@
 // Usage: 일반 모듈과 멤버 해석기가 지원 범위 밖에서 기존 SQL 선택을 계속한다.
 // Related: crates/kodstar-core/src/application/analysis/resolve/rust/index.rs, crates/kodstar-core/src/application/analysis/resolve/members.rs, crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs.
 
+use super::super::work::fallback;
 use super::{Index, Member, ModuleSearch, Provider};
 use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::{
@@ -37,146 +38,155 @@ impl Index {
         &rest[..rest.partition_point(|m| m.owner == owner && m.key == key)]
     }
 
-    fn exports(&self, providers: &[Provider], key: Option<i64>) -> bool {
-        let star = self.name("*");
-        providers.iter().any(|p| {
-            [key, star]
-                .into_iter()
-                .flatten()
-                .any(|k| self.exports.binary_search(&(p.file, k)).is_ok())
+    pub(in crate::application::analysis::resolve) fn macros(
+        &self,
+        package: i64,
+        name: &str,
+    ) -> impl Iterator<Item = (i64, bool)> {
+        let key = self.name(name);
+        self.details.notes.iter().filter_map(move |note| {
+            if note.kind.as_ref() != "rust_macro_export" {
+                return None;
+            }
+            let symbol = self.symbol(note.symbol).ok()?;
+            (symbol.package == package
+                && symbol.kind.as_ref() == "macro"
+                && Some(symbol.name_key) == key)
+                .then_some((symbol.id, note.value.is_some()))
         })
     }
 }
 
 impl Lookup<'_, '_> {
-    // UseSql delegates both lookup and evidence to SQL. A known absent provider
-    // must still run the parent-path and external-target logic of module_targets.
     pub(in crate::application::analysis::resolve) fn indexed_module(
         &mut self,
         context: &FileContext,
         scope: u32,
         raw: &str,
         imported: Option<&str>,
+        depth: usize,
     ) -> Result<ModuleSearch> {
-        let Some(index) = &self.prepared.index else {
+        let Some(index) = self.ram.as_ref().map(|w| w.catalog) else {
             return Ok(ModuleSearch::UseSql);
         };
-        if self.language != Language::Rust
-            || context.language != Language::Rust
-            || self.namespace == Namespace::Macros
-            || raw.starts_with('@')
-            || raw.contains(['.', '\\'])
-        {
-            return Ok(ModuleSearch::UseSql);
+        if raw.starts_with('@') || raw.contains(['.', '\\']) {
+            return Err(fallback());
         }
         let path = self.module_path(context, scope, raw)?;
         if path.contains(['.', '\\']) {
-            return Ok(ModuleSearch::UseSql);
+            return Err(fallback());
         }
         let providers = index.providers(context.package_id, &path);
-        let name = imported.filter(|n| *n != "*");
-        let spelling = name.unwrap_or_default();
-        let (head, tail) = spelling
-            .split_once("::")
-            .map_or((spelling, None), |(h, t)| (h, Some(t)));
-        let head = head.trim_end_matches('!');
-        let key = index.name(head);
-        if providers.len() > 128
-            || name.is_some() && (head.contains("r#") || index.exports(providers, key))
-        {
-            return Ok(ModuleSearch::UseSql);
-        }
         self.dependency(
             "module_provider",
             &lookup_keys::module_provider("rust", &context.package, &path),
             !providers.is_empty(),
         )?;
+        if self.rust_exported_macro(context, scope, raw, imported)? {
+            return Ok(ModuleSearch::Resolved);
+        }
         if providers.is_empty() {
             return Ok(ModuleSearch::MissingProvider(path));
         }
-        let mut inserted = false;
-        for p in providers {
-            if name.is_none() {
-                self.connection.cached_execute(
-                    "INSERT OR IGNORE INTO resolution_candidates VALUES(?1)",
-                    [p.owner],
-                )?;
-            } else if let Some(key) = key {
-                for m in index.matches(p.owner, key) {
-                    if !m.is_macro {
-                        self.connection.cached_execute(
-                            "INSERT OR IGNORE INTO resolution_candidates VALUES(?1)",
-                            [m.id],
-                        )?;
-                        inserted = true;
+        let work = self.ram.as_mut().ok_or_else(fallback)?;
+        let Some(name) = imported.filter(|n| *n != "*") else {
+            for p in providers {
+                work.add(p.owner)?;
+            }
+            return Ok(ModuleSearch::Resolved);
+        };
+        let (head, tail) = name
+            .split_once("::")
+            .map_or((name, None), |(h, t)| (h, Some(t)));
+        let head = head.trim_end_matches('!');
+        let key = Language::Rust.lookup_key(head);
+        let atom = index.name(&key);
+        if let Some(key) = atom {
+            for p in providers {
+                for member in index.matches(p.owner, key) {
+                    if index.symbol(member.id)?.kind.as_ref() != "macro" {
+                        work.add(member.id)?;
                     }
                 }
             }
         }
-        if name.is_none() {
-            return Ok(ModuleSearch::Resolved);
+        let previous = self.namespace;
+        if tail.is_some() {
+            self.namespace = Namespace::Types;
         }
-        if inserted {
-            let original = self.namespace;
-            if tail.is_some() {
-                self.namespace = Namespace::Types;
+        self.rust_targets()?;
+        self.namespace = previous;
+        if self.has_candidates()? {
+            if let Some(rest) = tail {
+                self.members(rest)?;
             }
-            let filtered = self.rust_targets();
-            self.namespace = original;
-            filtered?;
-            let found: bool = self.connection.cached_row(
-                "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
-                [],
-                |r| r.get(0),
-            )?;
-            if found {
-                if let Some(rest) = tail {
-                    self.members(rest)?;
-                }
-                return Ok(ModuleSearch::Resolved);
-            }
+        } else {
+            self.indexed_exports(context, providers, head, atom, tail, depth)?;
+            self.rule = "explicit_module_export";
         }
-        self.rule = "explicit_module_export";
         Ok(ModuleSearch::Resolved)
     }
 
+    fn indexed_exports(
+        &mut self,
+        context: &FileContext,
+        providers: &[Provider],
+        head: &str,
+        key: Option<i64>,
+        tail: Option<&str>,
+        depth: usize,
+    ) -> Result<()> {
+        let work = self.ram.as_ref().ok_or_else(fallback)?;
+        let index = work.catalog;
+        let exports = &index.details.exports;
+        let mut hits = SmallVec::<[_; 4]>::new();
+        // One file may supply more than one owner. Rank declarations only after
+        // checking the owner and visit each binding exactly once, in ID order.
+        for group in providers.chunk_by(|a, b| a.file == b.file) {
+            let file = group[0].file;
+            let start = exports.partition_point(|e| e.2.file < file);
+            for (atom, id, record) in exports[start..].iter().take_while(|e| e.2.file == file) {
+                let named = Some(*atom) == key || record.name == head;
+                if !(named || head != "default" && record.name == "*") {
+                    continue;
+                }
+                let Some(owner) = index.enclosing(file, record.scope, false)? else {
+                    continue;
+                };
+                if group.iter().any(|p| p.owner == owner.id) {
+                    work.charge(size_of::<(bool, i64, usize)>())?;
+                    hits.push((!named, *id, record));
+                }
+            }
+        }
+        hits.sort_unstable_by_key(|h| (h.0, h.1));
+        if let Some(&(star, _, _)) = hits.first() {
+            for (_, _, record) in hits.iter().take_while(|h| h.0 == star) {
+                self.resolve_export(context, record, head, tail, depth)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::application::analysis::resolve) fn indexed_members(
-        &self,
+        &mut self,
         name: &str,
     ) -> Result<bool> {
-        let Some(index) = &self.prepared.index else {
+        let Some(work) = &mut self.ram else {
             return Ok(false);
         };
-        if self.language != Language::Rust {
-            return Ok(false);
-        }
+        let index = work.catalog;
         let key = index.name(name);
-        // The union of nearest declarations is independent of the starting
-        // receiver. Bound cyclic and highly connected graphs before writing.
-        let mut owners = SmallVec::<[i64; 16]>::new();
-        let mut hits = SmallVec::<[i64; 16]>::new();
-        let mut query = self
-            .connection
-            .cached_prepare("SELECT id FROM resolution_candidates LIMIT 129")?;
-        for id in query.query_map([], |r| r.get::<_, i64>(0))? {
-            if owners.len() == 128 {
-                return Ok(false);
-            }
-            owners.push(id?);
-        }
-        drop(query);
+        let mut owners = std::mem::take(&mut work.ids);
         // Match qualified names only on the original receivers, as in the SQL
         // union. Inherited receivers participate in the nearest-owner walk.
         for owner in &owners {
-            let Ok(at) = index.symbols.binary_search_by_key(owner, |s| s.id) else {
-                return Ok(false);
-            };
-            let symbol = &index.symbols[at];
-            if symbol.file {
+            let symbol = index.symbol(*owner)?;
+            if symbol.kind.as_ref() == "file" {
                 continue;
             }
             if symbol.qualified.len() + name.len() > 4096 {
-                return Ok(false);
+                return Err(fallback());
             }
             let path = format!("{}::{name}", symbol.qualified);
             let target = (symbol.package, symbol.module, path.as_str());
@@ -188,10 +198,7 @@ impl Lookup<'_, '_> {
                 if found.key() != target {
                     break;
                 }
-                if hits.len() == 128 {
-                    return Ok(false);
-                }
-                hits.push(found.id);
+                work.add(found.id)?;
             }
         }
         let mut at = 0;
@@ -201,31 +208,44 @@ impl Lookup<'_, '_> {
             let Some(key) = key else { break };
             let members = index.matches(owner, key);
             if members.is_empty() {
-                let i = index.bases.partition_point(|&(from, _)| from < owner);
-                for &(_, base) in index.bases[i..].iter().take_while(|e| e.0 == owner) {
+                for &(_, base) in index.bases.borrow().range((owner, 0)..=(owner, i64::MAX)) {
                     if owners.contains(&base) {
                         continue;
                     }
-                    if owners.len() == 128 {
-                        return Ok(false);
-                    }
+                    work.charge(size_of::<i64>())?;
                     owners.push(base);
                 }
             } else {
-                if hits.len() + members.len() > 128 {
-                    return Ok(false);
+                for m in members {
+                    work.add(m.id)?;
                 }
-                hits.extend(members.iter().map(|m| m.id));
             }
         }
-        self.connection
-            .cached_execute("DELETE FROM resolution_candidates", [])?;
-        for id in hits {
-            self.connection.cached_execute(
-                "INSERT OR IGNORE INTO resolution_candidates VALUES(?1)",
-                [id],
+        Ok(true)
+    }
+
+    pub(in crate::application::analysis::resolve) fn macro_owners(
+        &mut self,
+        member: &str,
+    ) -> Result<()> {
+        let work = self.ram.as_mut().ok_or_else(fallback)?;
+        let index = work.catalog;
+        for id in std::mem::take(&mut work.ids) {
+            let s = index.symbol(id)?;
+            let target = index.context(s.file_id)?;
+            let module = match s.kind.as_ref() {
+                "file" => target.module.clone(),
+                "module" => format!("{}::{}", target.module, s.qualified),
+                _ => continue,
+            };
+            self.module(
+                target,
+                s.local,
+                &module,
+                Some(member),
+                self.member_depth + 1,
             )?;
         }
-        Ok(true)
+        Ok(())
     }
 }

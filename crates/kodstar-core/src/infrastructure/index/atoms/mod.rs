@@ -3,6 +3,7 @@
 // Usage: index 연결·records trigger·분석 transaction이 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/records/mod.rs.
 
+pub(crate) mod batch;
 mod verification;
 pub(crate) mod writer;
 use rusqlite::{Connection, Result, functions::FunctionFlags, types::ValueRef};

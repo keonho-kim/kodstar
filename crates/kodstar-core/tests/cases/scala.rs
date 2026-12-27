@@ -208,6 +208,10 @@ fn scala_companions_keep_type_and_value_members_separate_in_either_order() -> Te
 #[test]
 fn scala_imported_companions_and_explicit_given_values_keep_their_owners() -> TestResult {
     let p = Project::new()?;
+    p.write(
+        "Other.scala",
+        "package other\nclass Worker { def instance() {} }\nobject Worker { def static() {} }\n",
+    )?;
     p.write("Types.scala","package p\nclass Worker { def instance() {}; def inside(){ this.instance() } }\nobject Worker { def static() {}; def inside(){ this.static() } }\ntrait Show[A]\ngiven named: Show[Int] with { def show() {} }\n")?;
     p.write("Main.scala","package p\nimport p.Worker\nimport p.named\ndef caller(value: Worker) { value.instance(); Worker.static(); named.show() }\n")?;
     p.build(false)?;
@@ -218,7 +222,9 @@ fn scala_imported_companions_and_explicit_given_values_keep_their_owners() -> Te
         assert!(
             relationships(&rows).iter().any(|e| e.relation == "calls"
                 && e.resolution == "resolved"
-                && e.target.as_ref().is_some_and(|t| t.name == name)),
+                && e.target
+                    .as_ref()
+                    .is_some_and(|t| t.name == name && t.file == "Types.scala")),
             "{:?}",
             rows.rows
         );

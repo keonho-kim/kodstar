@@ -1,4 +1,4 @@
-// Purpose: 사실을 제공하지 않는 기존 입력의 이력 전용 수정·삭제를 판정.
+// Purpose: 사실을 제공하지 않는 비분석 입력의 변경과 삭제를 판정.
 // Pattern: Storage Query.
 // Usage: 분석 pipeline과 삭제 조정자가 기존 행을 지우기 전에 확인.
 // Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/infrastructure/index/write.rs.

@@ -27,10 +27,10 @@ impl Extractor<'_> {
         parent: Option<Node<'_>>,
         top_level: bool,
     ) -> Result<Context> {
-        let node_kind = node.kind();
         if !node.is_named() {
             return Ok(context);
         }
+        let node_kind = node.kind();
         if parent.is_some()
             && let Some(projection) = self.projection
             && let Some(condition) = projection.at(node.start_byte(), self.fact_limit)?
@@ -143,7 +143,7 @@ impl Extractor<'_> {
             }))?;
             context.scope = id;
         }
-        self.references(node, &context, parent)?;
+        self.references(node, node_kind, &context, parent)?;
         Ok(context)
     }
 }

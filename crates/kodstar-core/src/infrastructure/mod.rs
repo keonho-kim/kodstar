@@ -8,9 +8,9 @@
 pub(crate) mod cache;
 pub(crate) mod clang;
 pub(crate) mod formats;
-pub(crate) mod history;
 pub(crate) mod index;
 pub(crate) mod installation;
+pub(crate) mod inventory;
 pub(crate) mod languages;
 mod orm;
 pub(crate) mod parse;

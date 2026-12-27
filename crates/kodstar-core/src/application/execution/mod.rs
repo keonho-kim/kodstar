@@ -3,13 +3,10 @@
 // Usage: 엔진 명령이 검증과 실행을 마칠 때까지 요청을 소유.
 // Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/execution/commands.rs.
 
-mod cached;
 pub(crate) mod commands;
 pub(crate) mod context;
-mod prepare;
 mod reads;
 pub(super) mod refresh;
-mod state;
 mod watch;
 
 use super::{engine::Engine, workspace::ProjectOptions};
@@ -32,10 +29,7 @@ impl<'a> Request<'a> {
         cancel: &Cancellation,
         handler: &'static str,
     ) -> Result<Self> {
-        let mut cancel = cancel.request();
-        if let Some((_, identity)) = &engine.cache.bound {
-            cancel.bind(identity.clone());
-        }
+        let cancel = cancel.request();
         cancel.check()?;
         Ok(Self {
             store: &engine.cache,

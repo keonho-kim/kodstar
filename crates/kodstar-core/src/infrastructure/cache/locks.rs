@@ -1,6 +1,6 @@
 // Purpose: 파일 잠금과 취소 가능한 획득 대기.
 // Pattern: RAII Lock.
-// Usage: cache의 registry·lease와 history의 저장소 잠금에 사용.
+// Usage: 캐시 등록부·사용권과 분석 갱신 잠금에 사용.
 // Related: crates/kodstar-core/src/infrastructure/cache/mod.rs.
 
 use std::fs::{File, OpenOptions, TryLockError};

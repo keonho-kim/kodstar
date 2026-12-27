@@ -13,7 +13,6 @@ use super::diagnostics::{Error, ErrorKind, Result};
 #[derive(Clone, Debug, Default)]
 pub struct Cancellation {
     cancelled: Arc<AtomicBool>,
-    repository: Option<Arc<str>>,
     participants: Option<Arc<Mutex<Vec<Cancellation>>>>,
     wait: Arc<WaitBudget>,
     external: Option<&'static AtomicBool>,
@@ -40,14 +39,6 @@ impl Cancellation {
             wait: Arc::default(),
             ..self.clone()
         }
-    }
-
-    pub(crate) fn bind(&mut self, identity: Arc<str>) {
-        self.repository = Some(identity);
-    }
-
-    pub(crate) fn expected_repository(&self) -> Option<&str> {
-        self.repository.as_deref()
     }
 
     pub(crate) fn group(&self, participants: Arc<Mutex<Vec<Self>>>) -> Self {

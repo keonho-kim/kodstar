@@ -76,12 +76,14 @@ fn partial_synchronization_keeps_diagnostics_recovery_and_cleanup_usable() -> Te
             .iter()
             .any(|r| matches!(r, QueryRow::Diagnostic(d) if d.code == "source_syntax_partial"))
     );
-    let state = diagnostic
-        .metadata
-        .ok_or("metadata")?
-        .history
-        .ok_or("history")?;
-    assert_eq!(Some(state.checkpoint), state.analysis_checkpoint);
+    assert_eq!(
+        diagnostic
+            .metadata
+            .ok_or("metadata")?
+            .coverage
+            .partial_files,
+        1
+    );
     project.write("main.rs", "fn first() {}")?;
     let recovered = project.run(Command::Status {
         doctor: false,
@@ -121,5 +123,46 @@ fn global_reports_do_not_create_an_initial_project_index() -> TestResult {
         })
         .expect_err("build is required");
     assert_eq!(error.kind, ErrorKind::NotFound);
+    Ok(())
+}
+
+#[test]
+fn switching_refresh_modes_only_publishes_actual_edits() -> TestResult {
+    let project = Project::new()?;
+    let write = |name: &str| {
+        project.write(
+            "main.rs",
+            &format!("fn target() {{}} fn {name}() {{ target(); }}"),
+        )
+    };
+    write("first")?;
+    let start = project.build(false)?.generation;
+    let check = |refresh, generation, caller| -> TestResult {
+        let result = project.run(Command::Query(Box::new(QueryRequest {
+            query: Query::Refs {
+                selector: selector("main.rs", "target"),
+            },
+            options: QueryOptions {
+                refresh,
+                ..QueryOptions::default()
+            },
+        })))?;
+        assert_eq!(
+            result.metadata.as_ref().ok_or("metadata")?.generation,
+            Some(generation)
+        );
+        let links = relationships(&result);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].source.name, caller);
+        Ok(())
+    };
+    check(Refresh::Metadata, start, "first")?;
+    write("other")?;
+    check(Refresh::None, start, "first")?;
+    check(Refresh::Metadata, start + 1, "other")?;
+    check(Refresh::Verify, start + 1, "other")?;
+    write("third")?;
+    check(Refresh::Verify, start + 2, "third")?;
+    check(Refresh::None, start + 2, "third")?;
     Ok(())
 }

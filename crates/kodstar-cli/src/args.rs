@@ -3,7 +3,6 @@
 // Usage: main이 clap 명령을 생성.
 // Related: crates/kodstar-cli/src/main.rs, crates/kodstar-cli/src/args/options.rs, crates/kodstar-cli/src/args/queries.rs.
 
-mod history;
 mod options;
 mod queries;
 #[cfg(test)]
@@ -13,11 +12,8 @@ use clap::Command;
 pub(crate) fn command() -> Command {
     let initialize = options::format(options::project(
         Command::new("init")
-            .about("Initialize local history and analyze the captured source state")
-            .long_about("Create local source history and an initial analysis index. Later runs preserve observed changes \
-                and update the analysis incrementally.\n\nFirst initialization asks you to confirm the target \
-                directory; non-interactive use requires --yes. The filesystem root is refused. Existing \
-                checkpoint history is preserved when rebuilding analysis.")
+            .about("Build or update a local code analysis index")
+            .long_about("Create an analysis cache under ~/.kodstar for this directory. Later runs update changed files incrementally.\n\nFirst initialization asks you to confirm the target directory. Use --yes in non-interactive sessions. The filesystem root is refused.")
             .after_long_help("Examples:\n  kodstar init .\n  kodstar init /work/project --yes --jobs 2 --memory-budget 256MiB\n  kodstar init . --full")
             .arg(options::flag(
                 "yes",
@@ -38,12 +34,12 @@ pub(crate) fn command() -> Command {
     ));
     let mut command = Command::new("kodstar")
         .about("Local source-code relationship analysis")
-        .long_about("Explore code relationships and preserve observed source changes as local checkpoints.\n\nRun \
+        .long_about("Explore code relationships using a local analysis index.\n\nRun \
             init in a project first. Regular project queries synchronize changes before reading the index; \
             --no-refresh skips that synchronization. Help and version output do not initialize a project or \
             create application data.\n\nUse -h for a summary and --help for detailed behavior, options, and \
             examples. Progress and stage timings are enabled by default; use --verbose false for quiet stderr.")
-        .after_long_help("Examples:\n  kodstar init .\n  kodstar deps src/api.rs caller --sites\n  kodstar --verbose false symbols src/api.rs\n  kodstar history --help")
+        .after_long_help("Examples:\n  kodstar init .\n  kodstar deps src/api.rs caller --sites\n  kodstar --verbose false symbols src/api.rs\n  kodstar impact src/api.rs")
         .version(format!(
             "{} (engine {})",
             env!("CARGO_PKG_VERSION"),
@@ -64,12 +60,8 @@ pub(crate) fn command() -> Command {
         .subcommand(Command::new("__install").hide(true))
         .subcommand(
             Command::new("uninstall")
-                .about("Remove installation, settings, caches and registered project histories")
-                .long_about("After confirmation, remove the installed executable, managed shell PATH entries, default global \
-                    settings, caches, and checkpoint history for ALL registered projects. Original source files, \
-                    unrelated shell settings, development checkouts, build outputs, and Rust toolchains are \
-                    preserved.\n\nActive sessions, unknown data, or modified installation records stop removal with \
-                    a diagnostic. If a project moved, use KodStar at its new location before uninstalling.")
+                .about("Remove KodStar, managed PATH entries, settings and analysis caches")
+                .long_about("After confirmation, remove the installed executable, managed shell PATH entries, global settings and analysis caches for all projects. Project files are left untouched.\n\nActive sessions, unknown data or modified installation records stop removal with a diagnostic.")
                 .after_long_help("Examples:\n  kodstar uninstall\n  kodstar uninstall --yes")
                 .arg(options::flag(
                     "yes",
@@ -79,7 +71,7 @@ pub(crate) fn command() -> Command {
         .subcommand(
             Command::new("serve")
                 .about("Serve JSONL over stdio or MCP over stdio and HTTP")
-                .long_about("Use --protocol mcp --transport stdio or http with --root. Grant --access write for project edits or --access admin for installation management. HTTP binds only to loopback and prints the token file location on stderr. Use --stdio for a protocol 2 session for external tools using newline-delimited JSON on stdin/stdout. \
+                .long_about("Use --protocol mcp --transport stdio or http with --root. Grant --access write for index management or --access admin for installation management. HTTP binds only to loopback and prints the token file location on stderr. Use --stdio for a protocol 2 session for external tools using newline-delimited JSON on stdin/stdout. \
                     Results, progress, and completion events go to stdout; process diagnostics go to stderr.\n\nThe \
                     session owns its worker and cancellation lifecycle. Close stdin or send a shutdown request to \
                     finish. Merely starting the session does not initialize a source project.")
@@ -92,17 +84,14 @@ pub(crate) fn command() -> Command {
                 .arg(clap::Arg::new("transport").long("transport").help("Use MCP over standard I/O or Streamable HTTP").value_parser(["stdio","http"]).requires("protocol"))
                 .arg(clap::Arg::new("root").long("root").help("Bind MCP to one project directory").value_parser(clap::value_parser!(std::path::PathBuf)).requires("protocol"))
                 .arg(clap::Arg::new("access").long("access")
-                    .help("Maximum MCP privilege (default source). Admin permits uninstall and deletion of every registered history")
-                    .value_parser(["current","history","source","write","admin"]).requires("protocol"))
+                    .help("Maximum MCP privilege (default current). Admin permits uninstall and global cache cleanup")
+                    .value_parser(["current","write","admin"]).requires("protocol"))
                 .arg(clap::Arg::new("bind").long("bind").help("HTTP loopback address and port (default 127.0.0.1:8765)").value_parser(clap::value_parser!(std::net::SocketAddr)).requires("protocol")),
         )
         .subcommand(options::format(options::project(
             Command::new("watch")
                 .about("Watch saved files and publish successful updates until interrupted")
-                .long_about("Watch saved files in an initialized project. Each synchronization preserves observed source \
-                    changes as a checkpoint and updates analysis; duplicate events without changes add no \
-                    checkpoint.\n\nPress Ctrl-C to stop. Events are checked against filesystem state, and missed \
-                    events trigger a rescan. This runs only while the command is active; no service is installed.")
+                .long_about("Watch saved files in an initialized project and refresh the index after changes. Press Ctrl-C to stop. KodStar checks filesystem events against the source tree and rescans after missed events.")
                 .after_long_help("Examples:\n  kodstar watch\n  kodstar watch --root /work/project --format jsonl"),
             true,
         )))
@@ -110,7 +99,7 @@ pub(crate) fn command() -> Command {
             Command::new("cache")
                 .about("Inspect and manage project caches")
                 .long_about("Inspect or remove rebuildable analysis caches under ~/.kodstar. Cache cleanup preserves project \
-                    source files and checkpoint history.\n\nPut options after the subcommand. Active cache leases \
+                    source files.\n\nPut options after the subcommand. Active cache leases \
                     protect caches used by running operations.")
                 .after_long_help("Examples:\n  kodstar cache list --format json\n  kodstar cache gc --dry-run")
                 .subcommand_required(true)
@@ -126,11 +115,8 @@ pub(crate) fn command() -> Command {
                 ))))
                 .subcommand(options::format(
                     options::project(Command::new("clean"), false)
-                        .about("Remove inactive analysis caches while preserving source history")
-                        .long_about("Remove the selected project's inactive analysis cache, or every inactive managed cache with \
-                            --all. Source files and project checkpoint histories are preserved.\n\nCleanup does not \
-                            synchronize source changes. --all conflicts with --root. The next regular project query can \
-                            regenerate a removed compatible cache from preserved history and current files.")
+                        .about("Remove inactive analysis caches")
+                        .long_about("Remove the selected project's inactive analysis cache or use --all to clean every inactive managed cache. Project files stay untouched. --all conflicts with --root. The next regular query rebuilds the index.")
                         .after_long_help("Examples:\n  kodstar cache clean --root /work/project\n  kodstar cache clean --all")
                         .arg(options::flag("all", "Clean every inactive managed cache"))
                         .mut_arg("root", |arg| arg.conflicts_with("all")),
@@ -138,8 +124,7 @@ pub(crate) fn command() -> Command {
                 .subcommand(options::format(options::config(Command::new("gc")
                     .about("Remove eligible inactive caches by retention and size policy")
                     .long_about("Apply the configured retention and size policies to inactive analysis caches. Caches used by \
-                        running operations are protected. Project sources and checkpoint history are preserved; no \
-                        source synchronization is performed.\n\nUse --dry-run to list candidates and reasons without \
+                        running operations are protected. Project files stay untouched.\n\nUse --dry-run to list candidates and reasons without \
                         removing caches. Retention and size defaults can be overridden in the global or explicit TOML \
                         configuration.")
                     .after_long_help("Examples:\n  kodstar cache gc --dry-run\n  kodstar cache gc --format json")
@@ -148,7 +133,6 @@ pub(crate) fn command() -> Command {
                 )))),
         )
         .subcommands(queries::commands())
-        .subcommands(history::commands())
         .subcommand(options::format(options::refresh(options::project(
             Command::new("languages")
                 .about("Show actual language capabilities and limitations")
@@ -162,20 +146,14 @@ pub(crate) fn command() -> Command {
     for (name, about, details, examples) in [
         (
             "status",
-            "Show project history, analysis state, and freshness",
-            "Show the selected root, storage locations, branch, checkpoint, analysis generation, freshness, \
-                and coverage. Synchronize observed changes first unless --no-refresh is set.\n\nIf \
-                synchronization fails, stored history and the last valid analysis can be reported with their \
-                mismatch and failure diagnostics.",
+            "Show analysis state, coverage and freshness",
+            "Show the selected root, cache location, analysis generation, freshness and coverage. Check for changes first unless --no-refresh is set.",
             "Examples:\n  kodstar status\n  kodstar status --no-refresh --format json",
         ),
         (
             "doctor",
-            "Check history and analysis integrity and report diagnostics",
-            "Diagnose source history, analysis index integrity, format compatibility, project paths, and \
-                analysis failures. Synchronize observed changes first unless --no-refresh is set.\n\nDiagnostics \
-                distinguish stored history from the last valid analysis. This command does not silently upgrade \
-                incompatible history or discard unknown data.",
+            "Check analysis integrity and report diagnostics",
+            "Diagnose analysis index integrity, format compatibility, project paths and analysis failures. Check for changes first unless --no-refresh is set.",
             "Examples:\n  kodstar doctor\n  kodstar doctor --no-refresh --format json",
         ),
     ] {

@@ -20,6 +20,8 @@ use crate::infrastructure::index;
 
 const SEEDS: usize = 8;
 
+pub(super) const TERMS: &str = "CREATE TEMP TABLE IF NOT EXISTS q_rank_terms(lo TEXT PRIMARY KEY,hi TEXT NOT NULL) WITHOUT ROWID;";
+
 pub(super) fn run(
     connection: &Connection,
     text: &str,
@@ -36,9 +38,7 @@ pub(super) fn run(
     let maximum = options.max_nodes.resolve(settings.max_nodes);
     let limit = options.limit.resolve(settings.limit);
     let mut candidates = BTreeSet::new();
-    connection.execute_batch(
-        "CREATE TEMP TABLE q_rank_terms(lo TEXT PRIMARY KEY,hi TEXT NOT NULL) WITHOUT ROWID;",
-    )?;
+    connection.execute_batch(TERMS)?;
     for term in &terms {
         if let Some(upper) = super::search::upper_bound(term) {
             connection.execute(
@@ -70,8 +70,8 @@ pub(super) fn run(
         }
         let order = summary.visited_count;
         summary.visited_count += 1;
-        let name: String = row.get(1)?;
-        let qualified: String = row.get(2)?;
+        let name = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        let qualified = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
         let file = row.get(3)?;
         if current_path.as_ref().is_none_or(|(id, _, _)| *id != file) {
             let path: String = row.get(4)?;
@@ -81,7 +81,7 @@ pub(super) fn run(
         let (_, path, path_terms) = current_path
             .as_ref()
             .ok_or_else(|| Error::operation("missing ranked path"))?;
-        let score = score(text, &terms, &name, &qualified, path, path_terms);
+        let score = score(text, &terms, name, qualified, path, path_terms);
         if score.0 > 0 {
             candidates.insert((Reverse(score), order, row.get::<_, i64>(0)?));
             if candidates.len() > SEEDS {
@@ -93,14 +93,16 @@ pub(super) fn run(
         return Ok(());
     }
     super::traversal::setup(connection, options, false)?;
+    let mut reader = index::reader::SymbolReader::new(connection)?;
+    let mut insert = connection.prepare("INSERT INTO q_seeds VALUES(?1)")?;
     for (_, _, id) in candidates {
         cancel.check()?;
         if super::reached(limit, summary) {
             return Ok(());
         }
-        sink.row(&QueryRow::Symbol(index::reader::symbol(connection, id)?))?;
+        sink.row(&QueryRow::Symbol(reader.load(id)?))?;
         summary.result_count += 1;
-        connection.execute("INSERT INTO q_seeds VALUES(?1)", [id])?;
+        insert.execute([id])?;
     }
     select_context(connection, options, settings.memory_budget / 256, summary)?;
     super::relationships::stream_relationships(

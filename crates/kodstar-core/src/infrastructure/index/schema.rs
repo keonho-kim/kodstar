@@ -14,6 +14,7 @@ pub(super) fn create(c: &Connection) -> Result<()> {
     c.execute_batch(ranked_terms::SCHEMA)?;
     c.execute_batch(dependencies::SCHEMA)?;
     c.execute_batch(relations::SCHEMA)?;
+    c.execute_batch(super::links::SCHEMA)?;
     Ok(())
 }
 
@@ -25,8 +26,8 @@ const INDEX: &str = r#"CREATE TABLE metadata (
     indexed_at INTEGER NOT NULL DEFAULT 0,
     last_update TEXT NOT NULL DEFAULT 'not_built',
     last_error TEXT,
-    checkpoint TEXT,
-    repository TEXT,
+    source_token TEXT,
+    root_identity TEXT,
     engine_version TEXT NOT NULL,
     extraction_version INTEGER NOT NULL,
     relation_registry_version INTEGER NOT NULL
@@ -107,8 +108,8 @@ diesel::table! {
         indexed_at -> BigInt,
         last_update -> Text,
         last_error -> Nullable<Text>,
-        checkpoint -> Nullable<Text>,
-        repository -> Nullable<Text>,
+        source_token -> Nullable<Text>,
+        root_identity -> Nullable<Text>,
         engine_version -> Text,
         extraction_version -> BigInt,
         relation_registry_version -> BigInt,

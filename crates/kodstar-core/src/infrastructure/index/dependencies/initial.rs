@@ -5,6 +5,7 @@
 
 use crate::domain::{cancellation::Cancellation, diagnostics::Result};
 use rusqlite::Connection;
+use smol_str::SmolStr;
 use std::cmp::Reverse;
 
 struct Entry {
@@ -26,7 +27,7 @@ impl Entry {
 pub(super) struct Initial {
     entries: Vec<Entry>,
     text: String,
-    kinds: Vec<smol_str::SmolStr>,
+    kinds: Vec<SmolStr>,
     limit: usize,
     cancel: Cancellation,
 }
@@ -52,7 +53,7 @@ impl Initial {
             entries: Vec::new(),
             text: String::new(),
             kinds: Vec::with_capacity(16),
-            limit: limit.saturating_sub(16 * size_of::<smol_str::SmolStr>()),
+            limit: limit.saturating_sub(16 * size_of::<SmolStr>()),
             cancel: cancel.clone(),
         }))
     }
@@ -133,51 +134,130 @@ impl Initial {
         Ok(())
     }
 
-    pub(super) fn publish(mut self, c: &Connection) -> Result<()> {
+    pub(super) fn worth_parallel(&self) -> bool {
+        self.entries.len() >= 4096
+    }
+
+    // This step never accesses SQLite and can overlap relationship publication.
+    pub(super) fn order(mut self) -> Result<Ordered> {
+        let _span = tracing::info_span!("order_dependencies").entered();
         self.cancel.check()?;
-        let text = &self.text;
-        let kinds = &self.kinds;
+        let used = self.entries.capacity() * size_of::<Entry>() + self.text.capacity();
         tracing::info!(
             records = self.entries.len(),
-            buffer_bytes = self.entries.capacity() * size_of::<Entry>() + self.text.capacity(),
+            buffer_bytes = used,
             "initial lookup evidence"
         );
-        // Group by the small set of kinds first. Text keys only need comparing
-        // within a kind; the dictionary consumes the groups in lexical order.
-        self.entries
-            .sort_unstable_by_key(|r| kinds[r.kind as usize].as_str());
+        let text = &self.text;
+        let kinds = &self.kinds;
+        let mut indices = [0u8; 16];
+        for (i, slot) in indices.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        let ordered = &mut indices[..kinds.len()];
+        ordered.sort_unstable_by_key(|&i| kinds[i as usize].as_str());
+        let mut rank = [0u8; 16];
+        for (i, &kind) in ordered.iter().enumerate() {
+            rank[kind as usize] = i as u8;
+        }
+        self.entries.sort_unstable_by_key(|r| rank[r.kind as usize]);
         for group in self.entries.chunk_by_mut(|a, b| a.kind == b.kind) {
             self.cancel.check()?;
             group.sort_unstable_by_key(|r| (r.key(text), r.fact, Reverse(r.start)));
         }
-        // The last lookup for one fact wins, just as in INSERT OR REPLACE.
+        // Last write wins for both successful and failed lookups.
         self.entries
             .dedup_by(|b, a| a.fact == b.fact && a.kind == b.kind && a.key(text) == b.key(text));
-        let mut keys = super::super::dictionary::SortedKeys::new(c)?;
-        for group in self
-            .entries
-            .chunk_by_mut(|a, b| a.kind == b.kind && a.key(text) == b.key(text))
-        {
-            self.cancel.check()?;
-            let first = &group[0];
-            let id = keys.intern(&kinds[first.kind as usize], first.key(text))?;
-            let id = u32::try_from(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            // No more text comparisons. Reuse the offset for the dense dictionary ID.
-            for row in group {
-                row.start = id;
-            }
-        }
-        keys.finish()?;
-        drop(self.text);
-        self.entries
-            .sort_unstable_by_key(|r| (r.file, r.start, r.fact));
         self.cancel.check()?;
+        // A small offset per unique key lets us finish the numeric sort as
+        // well. When the budget is tight, stream keys before reordering.
+        let capacity = self.limit.saturating_sub(used) / size_of::<Key>();
+        let mut keys = Vec::new();
+        let keys = if self.entries.len() <= capacity
+            && keys.try_reserve_exact(self.entries.len()).is_ok()
+            && keys.capacity() <= capacity
+        {
+            keys.extend(assign(&mut self.entries, text));
+            self.entries
+                .sort_unstable_by_key(|r| (r.file, r.start, r.fact));
+            Some(keys)
+        } else {
+            None
+        };
+        self.cancel.check()?;
+        Ok(Ordered { batch: self, keys })
+    }
+}
+
+struct Key {
+    start: u32,
+    len: u16,
+    kind: u8,
+}
+
+pub(super) struct Ordered {
+    batch: Initial,
+    keys: Option<Vec<Key>>,
+}
+
+// Key IDs are dense and follow bytewise (kind, key) order in a fresh
+// dictionary. The original offsets are no longer needed by the postings.
+fn assign<'a>(entries: &'a mut [Entry], text: &'a str) -> impl Iterator<Item = Key> + 'a {
+    entries
+        .chunk_by_mut(move |a, b| a.kind == b.kind && a.key(text) == b.key(text))
+        .enumerate()
+        .map(|(index, group)| {
+            let first = &group[0];
+            let key = Key {
+                start: first.start,
+                len: first.len,
+                kind: first.kind,
+            };
+            // Even one entry per key fits in u32 under the 16 MiB limit.
+            for row in group {
+                row.start = (index + 1) as u32;
+            }
+            key
+        })
+}
+
+impl Ordered {
+    pub(super) fn publish(self, c: &Connection) -> Result<()> {
+        let Initial {
+            mut entries,
+            text,
+            kinds,
+            cancel,
+            ..
+        } = self.batch;
+        let lookup = |key: Key| {
+            let start = key.start as usize;
+            (
+                kinds[key.kind as usize].as_str(),
+                &text[start..start + key.len as usize],
+            )
+        };
+        if let Some(keys) = self.keys {
+            super::super::dictionary::initial::publish(c, keys.into_iter().map(lookup), &cancel)?;
+        } else {
+            super::super::dictionary::initial::publish(
+                c,
+                assign(&mut entries, &text).map(lookup),
+                &cancel,
+            )?;
+            entries.sort_unstable_by_key(|r| (r.file, r.start, r.fact));
+        }
+        drop(text);
+        cancel.check()?;
         super::publication::write_pages(
             c,
-            self.entries
-                .into_iter()
-                .map(|r| Ok((r.start.into(), r.file.into(), r.fact.into(), r.found))),
+            entries.into_iter().enumerate().map(|(i, r)| {
+                if i.is_multiple_of(1024) {
+                    cancel.check()?;
+                }
+                Ok((r.start.into(), r.file.into(), r.fact.into(), r.found))
+            }),
         )?;
-        Ok(())
+        cancel.check()
     }
 }

@@ -8,19 +8,25 @@ use rusqlite::Result;
 
 pub(super) const WIDTH: i64 = 1024;
 
-pub(super) fn decode(bytes: &[u8]) -> Result<Vec<i64>> {
+fn visit(bytes: &[u8], mut consume: impl FnMut(i64)) -> Result<i64> {
     let mut input = Input(bytes);
-    let mut values = Vec::new();
     let mut previous = -1i64;
     while !input.0.is_empty() {
         let gap = input.id()?;
         let next = previous.checked_add(gap).ok_or_else(codec::invalid)?;
-        if gap == 0 || next >= WIDTH || values.len() >= WIDTH as usize {
+        // Strictly positive gaps and the slot bound also bound the entry count.
+        if gap == 0 || next >= WIDTH {
             return Err(codec::invalid());
         }
-        values.push(next);
+        consume(next);
         previous = next;
     }
+    Ok(previous)
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Vec<i64>> {
+    let mut values = Vec::new();
+    visit(bytes, |id| values.push(id))?;
     Ok(values)
 }
 
@@ -28,21 +34,34 @@ pub(super) fn change(bytes: &[u8], slot: i64, add: bool) -> Result<Vec<u8>> {
     if !(0..WIDTH).contains(&slot) {
         return Err(codec::invalid());
     }
+    // Newly published blocks normally append in ascending order. Validate the
+    // entire prefix but keep its canonical bytes, including a duplicate tail.
+    if add {
+        let last = visit(bytes, |_| {})?;
+        if slot >= last {
+            let mut out = Vec::with_capacity(bytes.len() + 2);
+            out.extend_from_slice(bytes);
+            if slot != last {
+                codec::integer(&mut out, (slot - last) as u64);
+            }
+            return Ok(out);
+        }
+    }
     let mut values = decode(bytes)?;
     match (values.binary_search(&slot), add) {
         (Err(at), true) => values.insert(at, slot),
         (Ok(at), false) => {
             values.remove(at);
         }
-        _ => {}
+        _ => return Ok(bytes.to_vec()),
     }
-    let mut bytes = Vec::new();
+    let mut out = Vec::with_capacity(bytes.len() + 2);
     let mut previous = -1;
     for value in values {
-        codec::integer(&mut bytes, (value - previous) as u64);
+        codec::integer(&mut out, (value - previous) as u64);
         previous = value;
     }
-    Ok(bytes)
+    Ok(out)
 }
 
 pub(super) fn absolute(page: i64, slot: i64) -> Result<i64> {

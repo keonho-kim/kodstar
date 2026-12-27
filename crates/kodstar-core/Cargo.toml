@@ -8,15 +8,14 @@ publish.workspace = true
 
 [dependencies]
 kodstar-clang.workspace = true
-notify.workspace = true
 tempfile.workspace = true
 serde.workspace = true
 prost.workspace = true
 serde_json.workspace = true
 diesel.workspace = true
-rusqlite = { workspace = true, features = ["backup"] }
+rusqlite.workspace = true
+nix.workspace = true
 blake3.workspace = true
-zstd.workspace = true
 memchr.workspace = true
 html-escape.workspace = true
 shlex.workspace = true
@@ -24,13 +23,11 @@ smallvec.workspace = true
 smol_str.workspace = true
 roaring.workspace = true
 petgraph.workspace = true
-similar.workspace = true
 tracing.workspace = true
 simdutf8.workspace = true
 encoding_rs.workspace = true
 roxmltree.workspace = true
 crossbeam-channel.workspace = true
-fastcdc.workspace = true
 ignore.workspace = true
 globset.workspace = true
 config.workspace = true
@@ -55,6 +52,9 @@ tree-sitter-erlang.workspace = true
 tree-sitter-commonlisp.workspace = true
 tree-sitter-json.workspace = true
 tree-sitter-toml-ng.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify.workspace = true
 
 [lints]
 workspace = true

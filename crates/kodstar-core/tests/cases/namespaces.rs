@@ -68,21 +68,37 @@ fn rust_relative_paths_follow_the_declaration_scope_and_exact_keywords() -> Test
 #[test]
 fn rust_nested_external_mod_and_namespaced_reexports_keep_their_owner() -> TestResult {
     let project = Project::new()?;
-    project.write("src/lib.rs","mod outer { mod leaf; pub fn caller() { leaf::target(); } } mod values { pub fn first() {} pub fn second() {} } mod api { pub use crate::values::first as target; } mod wrong { pub use crate::values::second as target; } use crate::api::target as invoke; fn top() { invoke(); }")?;
     project.write("src/outer/leaf.rs", "pub fn target() {}")?;
-    project.build(false)?;
-    let rows = project.query(Query::Deps {
-        selector: selector("src/lib.rs", "top"),
-    })?;
-    let calls: Vec<_> = relationships(&rows)
-        .into_iter()
-        .filter(|e| e.relation == "calls")
-        .collect();
-    assert_eq!(calls.len(), 1, "{:?}", rows.rows);
-    assert_eq!(
-        calls[0].target.as_ref().ok_or("target")?.qualified_name,
-        "values::first"
-    );
+    for (explicit, expected) in [
+        ("pub use crate::values::first as target;", "values::first"),
+        ("", "star::target"),
+    ] {
+        let source = format!(
+            r#"
+            mod outer {{ mod leaf; pub fn caller() {{ leaf::target(); }} }}
+            mod values {{ pub fn first() {{}} pub fn second() {{}} }}
+            mod star {{ pub fn target() {{}} }}
+            mod api {{ pub use crate::star::*; {explicit} }}
+            mod wrong {{ pub use crate::values::second as target; }}
+            use crate::api::target as invoke;
+            fn top() {{ invoke(); }}
+        "#
+        );
+        project.write("src/lib.rs", &source)?;
+        project.build(false)?;
+        let rows = project.query(Query::Deps {
+            selector: selector("src/lib.rs", "top"),
+        })?;
+        let calls: Vec<_> = relationships(&rows)
+            .into_iter()
+            .filter(|e| e.relation == "calls")
+            .collect();
+        assert_eq!(calls.len(), 1, "{:?}", rows.rows);
+        assert_eq!(
+            calls[0].target.as_ref().ok_or("target")?.qualified_name,
+            expected
+        );
+    }
     let rows = project.query(Query::Deps {
         selector: selector("src/lib.rs", "outer::caller"),
     })?;

@@ -1,7 +1,7 @@
 // Purpose: 선언 scope 기준 Rust·Python 상대 module 경로 정규화.
 // Pattern: Simple Module.
 // Usage: module_files가 원래 경로와 import 선언 scope를 전달.
-// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/infrastructure/parse/imports.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/application/analysis/resolve/rust/index/catalog.rs.
 
 use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;
@@ -22,11 +22,14 @@ impl Lookup<'_, '_> {
                 || raw == "super"
                 || raw.starts_with("super::")
             {
-                let nested = crate::application::analysis::resolve::namespaces::nearest_module(
-                    self.connection,
-                    context.id,
-                    scope,
-                )?
+                let nested = match &self.ram {
+                    Some(work) => work.catalog.nearest_module(context.id, scope)?,
+                    None => crate::application::analysis::resolve::namespaces::nearest_module(
+                        self.connection,
+                        context.id,
+                        scope,
+                    )?,
+                }
                 .map(|m| m.1);
                 let base = nested.map_or_else(
                     || context.module.clone(),

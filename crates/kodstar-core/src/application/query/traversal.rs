@@ -5,6 +5,7 @@
 
 mod disk;
 mod graph;
+pub(super) mod impact;
 mod memory;
 mod order;
 mod path_neighbors;
@@ -23,15 +24,68 @@ use crate::domain::query::QueryOptions;
 use crate::domain::relations::Direction;
 use crate::domain::results::QuerySummary;
 
+// DDL rolled back at the end of a read invalidates SQLite's parsed schema.
+// Keep only the empty default layout across requests. Rows and nondefault
+// views are always transaction-local, including when a query fails.
+pub(in crate::application) fn prepare_reader(c: &Connection, query: &crate::Query) -> Result<()> {
+    use crate::Query;
+    match query {
+        Query::Symbols { .. } | Query::Search { .. } | Query::Overview => return Ok(()),
+        Query::RankedSearch { .. } => c.execute_batch(super::ranked::TERMS)?,
+        Query::Path { .. } => path_neighbors::prepare(c)?,
+        _ => {}
+    }
+    if !prepared(c)? {
+        tables(c)?;
+        views(c, &QueryOptions::default(), false)?;
+    }
+    Ok(())
+}
+
+fn prepared(c: &Connection) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_schema WHERE name='q_seeds')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub(super) fn setup(connection: &Connection, options: &QueryOptions, explain: bool) -> Result<()> {
-    crate::infrastructure::index::adjacency::prepare(connection)?;
-    connection.execute_batch("CREATE TEMP TABLE q_seeds(id INTEGER PRIMARY KEY);CREATE TEMP TABLE q_edges(id INTEGER, direction TEXT, depth INTEGER, PRIMARY KEY(id,direction));CREATE TEMP TABLE q_frontier(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,file_path BLOB,line INTEGER,column_byte INTEGER,name TEXT,PRIMARY KEY(id,direction));CREATE INDEX q_frontier_next ON q_frontier(depth,file_path,line,column_byte,name,direction);CREATE TEMP TABLE q_seen(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,PRIMARY KEY(id,direction));CREATE TEMP TABLE q_nodes(id INTEGER PRIMARY KEY);CREATE TEMP TABLE q_externals(name TEXT PRIMARY KEY);CREATE TEMP TABLE q_relations(name TEXT PRIMARY KEY);")?;
+    if !prepared(connection)? {
+        tables(connection)?;
+        views(connection, options, explain)?;
+    } else if explain || options.include_candidates || options.include_external {
+        connection.execute_batch("DROP VIEW temp.q_allowed; DROP VIEW temp.q_links;")?;
+        views(connection, options, explain)?;
+    }
     for relation in &options.relations {
         connection.execute(
             "INSERT OR IGNORE INTO q_relations VALUES(?1)",
             [relation.as_str()],
         )?;
     }
+    Ok(())
+}
+
+fn tables(connection: &Connection) -> Result<()> {
+    crate::infrastructure::index::adjacency::prepare(connection)?;
+    connection.execute_batch("CREATE TEMP TABLE q_seeds(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE q_edges(id INTEGER, direction TEXT, depth INTEGER, PRIMARY KEY(id,direction));
+        CREATE TEMP TABLE q_frontier(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,file_path BLOB,line INTEGER,column_byte INTEGER,name TEXT,PRIMARY KEY(id,direction));
+        CREATE INDEX q_frontier_next ON q_frontier(depth,file_path,line,column_byte,name,direction);
+        CREATE TEMP TABLE q_seen(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,PRIMARY KEY(id,direction));
+        CREATE TEMP TABLE q_nodes(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE q_externals(name TEXT PRIMARY KEY);
+        CREATE TEMP TABLE q_relations(name TEXT PRIMARY KEY);")?;
+    Ok(())
+}
+
+fn views(connection: &Connection, options: &QueryOptions, explain: bool) -> Result<()> {
+    let links = if !explain && !options.include_candidates && !options.include_external {
+        "resolved_links"
+    } else {
+        "relationships"
+    };
     let states = if explain {
         "1"
     } else if options.include_candidates {
@@ -44,16 +98,29 @@ pub(super) fn setup(connection: &Connection, options: &QueryOptions, explain: bo
     } else {
         "r.target_id IS NOT NULL"
     };
-    connection.execute_batch(&format!("CREATE TEMP VIEW q_allowed AS SELECT r.id,r.fact_id,r.source_id,r.target_id,r.external_key,f.relation,f.start_byte FROM relationships r JOIN facts f ON f.id=r.fact_id WHERE {states} AND {external} AND ((NOT EXISTS(SELECT 1 FROM q_relations) AND f.relation NOT IN ('defines','contains')) OR f.relation IN (SELECT name FROM q_relations));"))?;
+    connection.execute_batch(&format!(
+        "CREATE TEMP VIEW q_links AS SELECT * FROM {links};
+         CREATE TEMP VIEW q_allowed AS
+         SELECT r.id,r.fact_id,r.source_id,r.target_id,r.external_key,f.relation,f.start_byte
+         FROM q_links r CROSS JOIN facts f ON f.id=r.fact_id
+         WHERE {states} AND {external}
+           AND ((NOT EXISTS(SELECT 1 FROM q_relations) AND f.relation NOT IN ('defines','contains'))
+                OR f.relation IN (SELECT name FROM q_relations));"
+    ))?;
     Ok(())
 }
 
 pub(super) fn members(connection: &Connection) -> Result<()> {
-    connection.execute_batch("WITH RECURSIVE members(id) AS (
-        SELECT g.canonical_id FROM q_seeds q JOIN symbol_identities g ON g.symbol_id=q.id
-        UNION SELECT child.canonical_id FROM members m JOIN symbol_identities owner ON owner.canonical_id=m.id
-          JOIN symbols s ON s.owner_id=owner.symbol_id JOIN symbol_identities child ON child.symbol_id=s.id
-      ) INSERT OR IGNORE INTO q_seeds SELECT id FROM members;")?;
+    // Walk only reachable declarations. Aliases can each own members, and
+    // UNION deduplicates both cycles and members shared by several seeds.
+    connection.execute_batch(
+        "WITH RECURSIVE members(id) AS (
+        SELECT id FROM q_seeds
+        UNION SELECT s.id FROM members m CROSS JOIN symbols_rows s ON s.owner_id=m.id
+        UNION SELECT a.symbol_id FROM members m CROSS JOIN symbol_aliases a ON a.canonical_id=m.id
+        UNION SELECT a.canonical_id FROM members m CROSS JOIN symbol_aliases a ON a.symbol_id=m.id
+      ) INSERT OR IGNORE INTO q_seeds SELECT id FROM members;",
+    )?;
     canonical_seeds(connection)?;
     Ok(())
 }
@@ -124,7 +191,13 @@ pub(super) fn traverse(
 }
 
 fn canonical_seeds(connection: &Connection) -> Result<()> {
-    connection.execute_batch("INSERT OR IGNORE INTO q_seeds SELECT g.canonical_id FROM q_seeds q JOIN symbol_identities g ON g.symbol_id=q.id; DELETE FROM q_seeds WHERE id IN (SELECT symbol_id FROM symbol_identities WHERE symbol_id<>canonical_id);")?;
+    // Non-aliases already map to themselves. Expanding symbol_identities here
+    // scans the whole symbol table even for a single seed.
+    connection.execute_batch(
+        "INSERT OR IGNORE INTO q_seeds
+         SELECT a.canonical_id FROM q_seeds q CROSS JOIN symbol_aliases a ON a.symbol_id=q.id;
+         DELETE FROM q_seeds WHERE EXISTS(SELECT 1 FROM symbol_aliases a WHERE a.symbol_id=q_seeds.id);",
+    )?;
     Ok(())
 }
 
@@ -133,14 +206,13 @@ pub(super) fn restrict_to_path(
     target: i64,
     mode: Direction,
 ) -> Result<()> {
-    connection.execute_batch(
-        "CREATE TEMP TABLE q_path(id INTEGER PRIMARY KEY,direction TEXT,depth INTEGER);",
-    )?;
+    // Only the predecessor chain contributes edges to a path query.
+    connection.execute("DELETE FROM q_edges", [])?;
     let mut predecessor = connection.prepare(
         "SELECT parent,via,direction,depth FROM q_seen
          WHERE id=?1 AND (?2 IS NULL OR direction=?2) ORDER BY depth,direction LIMIT 1",
     )?;
-    let mut append = connection.prepare("INSERT OR IGNORE INTO q_path VALUES(?1,?2,?3)")?;
+    let mut append = connection.prepare("INSERT OR IGNORE INTO q_edges VALUES(?1,?2,?3)")?;
     let mut current = target;
     let mut direction: Option<String> = None;
     loop {
@@ -167,8 +239,5 @@ pub(super) fn restrict_to_path(
             direction = Some(current_direction);
         }
     }
-    connection.execute_batch(
-        "DELETE FROM q_edges;INSERT INTO q_edges SELECT id,direction,depth FROM q_path;",
-    )?;
     Ok(())
 }

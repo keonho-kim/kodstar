@@ -9,11 +9,14 @@ impl super::Lookup<'_, '_> {
     pub(super) fn java_call_targets(&mut self, count: usize) -> Result<()> {
         let removed = self.connection.cached_execute(
             "DELETE FROM resolution_candidates WHERE id IN (
-                SELECT c.id FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id
-                JOIN bindings b ON b.file_id=s.file_id AND b.target_local=s.local_id
-                WHERE s.language='java' AND b.kind=?2
-                  AND (CAST(b.imported_name AS INTEGER)>?1
-                       OR (b.type_name='fixed' AND CAST(b.imported_name AS INTEGER)<>?1))
+                SELECT c.id FROM resolution_candidates c CROSS JOIN symbols_rows s ON s.id=c.id
+                CROSS JOIN bindings_rows b ON b.file_id=s.file_id AND b.target_local=s.local_id
+                JOIN atoms a ON a.id=b.imported_name
+                WHERE s.language=(SELECT id FROM atoms WHERE value='java')
+                  AND b.kind=(SELECT id FROM atoms WHERE value=?2)
+                  AND (CAST(a.value AS INTEGER)>?1
+                       OR (b.type_name=(SELECT id FROM atoms WHERE value='fixed')
+                           AND CAST(a.value AS INTEGER)<>?1))
             )",
             rusqlite::params![count, PARAMETERS],
         )?;

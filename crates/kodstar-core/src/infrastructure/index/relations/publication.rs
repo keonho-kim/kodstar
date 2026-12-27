@@ -8,7 +8,7 @@ use rusqlite::{Connection, Result, Row, params};
 
 const COLUMNS: &str =
     "f.file_id,r.fact_id,r.source_id,r.target_id,r.external_key,r.resolution,t.id,reason.id";
-const SOURCE: &str = "resolution_relationships r JOIN facts f ON f.id=r.fact_id
+const SOURCE: &str = "resolution_relationships r JOIN facts_rows f ON f.id=r.fact_id
     JOIN relation_texts t ON t.value=r.rule LEFT JOIN relation_texts reason ON reason.value=r.reason";
 
 pub(crate) fn publish(c: &Connection, full: bool) -> Result<()> {

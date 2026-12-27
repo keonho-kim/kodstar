@@ -110,7 +110,7 @@ fn installing_twice_updates_in_place_and_uninstall_removes_only_owned_traces() -
     );
     assert!(project.run(&["init"])?.status.success());
     assert!(project.run(&["cache", "clean", "--all"])?.status.success());
-    assert!(project.home.join(".kodstar/projects.sqlite").exists());
+    assert!(!project.root.join(".kodstar").exists());
     fs::write(
         project.home.join(".kodstar/config.toml"),
         "# global settings",
@@ -150,18 +150,14 @@ fn installing_twice_updates_in_place_and_uninstall_removes_only_owned_traces() -
 }
 
 #[test]
-fn unknown_project_data_and_edited_path_blocks_prevent_destructive_cleanup() -> TestResult {
+fn uninstall_preserves_project_data_and_rejects_edited_path_blocks() -> TestResult {
     let project = Project::new()?;
     project.write("fn target() {}")?;
     install(&project)?;
     assert!(project.run(&["init"])?.status.success());
+    fs::create_dir(project.root.join(".kodstar"))?;
     let unknown = project.root.join(".kodstar/notes.txt");
     fs::write(&unknown, "user data")?;
-    let output = project.run(&["uninstall", "--yes"])?;
-    assert!(!output.status.success());
-    assert!(project.root.join(".kodstar/repository.sqlite").exists());
-    assert!(project.home.join(".local/bin/kodstar").exists());
-    fs::remove_file(unknown)?;
     let shell = project.home.join(".zshrc");
     let text = fs::read_to_string(&shell)?;
     fs::write(
@@ -170,9 +166,10 @@ fn unknown_project_data_and_edited_path_blocks_prevent_destructive_cleanup() -> 
     )?;
     let output = project.run(&["uninstall", "--yes"])?;
     assert!(!output.status.success());
-    assert!(project.root.join(".kodstar/repository.sqlite").exists());
+    assert!(project.home.join(".local/bin/kodstar").is_file());
     fs::write(shell, text)?;
     assert!(project.run(&["uninstall", "--yes"])?.status.success());
+    assert_eq!(fs::read_to_string(unknown)?, "user data");
     Ok(())
 }
 

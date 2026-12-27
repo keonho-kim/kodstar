@@ -97,11 +97,11 @@ fn read_edges(
     summary: &mut QuerySummary,
 ) -> Result<()> {
     let sources = if all_files {
-        "relationships r"
+        "resolved_links r"
     } else {
         "(SELECT DISTINCT block.source_id FROM overview_files f
           JOIN relation_blocks block ON block.file_id=f.id) s
-         CROSS JOIN relationships r ON r.source_id=s.source_id"
+         CROSS JOIN resolved_links r ON r.source_id=s.source_id"
     };
     let inserted = connection.execute(
         &format!(
@@ -177,10 +177,9 @@ fn dependencies(
         }
         let from = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
         let to = path_from_bytes(&row.get::<_, Vec<u8>>(1)?)?;
-        let edge = reader.read(row.get(4)?, "out", 1, 1)?;
+        let site = reader.site(row.get(4)?)?;
         let relation = row.get(2)?;
         let count = row.get(3)?;
-        let site = edge.site;
         if let (Some(from_package), Some(to_package)) = (row.get(5)?, row.get(6)?) {
             output.emit(OverviewRow::PackageDependency {
                 from_package,
@@ -222,13 +221,14 @@ fn hubs(connection: &Connection, cancel: &Cancellation, output: &mut Output<'_>)
          ORDER BY t.incoming DESC,f.path,s.line,s.column_byte,s.qualified_name,s.key_blob",
     )?;
     let mut rows = statement.query([])?;
+    let mut reader = index::reader::SymbolReader::new(connection)?;
     while let Some(row) = rows.next()? {
         cancel.check()?;
         if !output.ready() {
             return Ok(false);
         }
         output.emit(OverviewRow::Hub {
-            symbol: Box::new(index::reader::symbol(connection, row.get(0)?)?),
+            symbol: Box::new(reader.load(row.get(0)?)?),
             incoming: row.get(1)?,
         })?;
     }

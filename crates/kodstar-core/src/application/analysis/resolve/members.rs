@@ -13,8 +13,7 @@ impl Lookup<'_, '_> {
     pub(super) fn members(&mut self, member: &str) -> Result<()> {
         if self.member_depth >= 32 {
             self.reason = Some("member type lookup depth limit");
-            self.connection
-                .cached_execute("DELETE FROM resolution_candidates", [])?;
+            self.reset_targets()?;
             return Ok(());
         }
         self.member_depth += 1;

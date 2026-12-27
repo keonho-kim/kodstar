@@ -1,13 +1,12 @@
 # Purpose: Package and exercise a distributable KodStar binary on its own platform.
 # Pattern: Release Check.
 # Usage: python3 -B scripts/release/package.py BINARY ARCHIVE.
-# Related: .github/workflows/release.yml, install.sh, crates/kodstar-cli/build.rs, crates/kodstar-core/tests/cases/clang.rs.
+# Related: .github/workflows/release.yml, install.sh, scripts/checks/mcp.py, scripts/checks/mcp_management.py.
 
 import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,6 +14,10 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/checks"))
+import mcp_management
+
+
 FIXTURE = """\
 #include <stddef.h>
 int pick(int value) { return value; }
@@ -31,13 +34,12 @@ def run(command, cwd, env):
 
 
 def verify(distribution, temporary):
-    home = temporary / "home"
-    project = temporary / "project"
-    scratch = temporary / "scratch"
-    for directory in (home, project, scratch):
+    home, project = temporary / "home", temporary / "project"
+    scratch, management = temporary / "scratch", temporary / "management"
+    for directory in (home, project, scratch, management):
         directory.mkdir()
     env = dict(
-        os.environ,
+        PATH=os.environ["PATH"],
         HOME=str(home),
         SHELL="/bin/sh",
         ZDOTDIR=str(home),
@@ -73,8 +75,11 @@ def verify(distribution, temporary):
     # Exercise the installed binary with a separate, disposable MCP project.
     subprocess.run([sys.executable, "-B", ROOT / "scripts/checks/mcp.py", installed],
                    env=env, cwd=project, timeout=90, check=True)
-    subprocess.run([sys.executable, "-B", ROOT / "scripts/checks/mcp_management.py", installed],
-                   env=env, cwd=project, timeout=120, check=True)
+    # Run last: this test removes the disposable installation. The Clang fixture
+    # already supplies the independent second project for cross-project checks.
+    mcp_management.check(installed, management, home, env)
+    if (project / ".kodstar").exists() or (project / "main.cpp").read_text() != FIXTURE:
+        raise RuntimeError("Cache cleanup changed the Clang project")
     print(f"Verified {version}: packaged installation and embedded Clang lookup passed.")
 
 
@@ -84,20 +89,24 @@ def main():
     parser.add_argument("archive", type=Path)
     arguments = parser.parse_args()
     binary = arguments.binary.resolve(strict=True)
-    archive = arguments.archive.resolve()
+    archive = arguments.archive.absolute()
+    if archive.exists() or archive.is_symlink():
+        raise FileExistsError(archive)
     archive.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="kodstar-release-smoke-") as name:
+    with tempfile.TemporaryDirectory(dir=archive.parent, prefix=".kodstar-release-") as name:
         temporary = Path(name)
+        candidate = temporary / "package.tar.gz"
+        with tarfile.open(candidate, "x:gz", compresslevel=5) as package:
+            package.add(ROOT / "LICENSES", arcname="LICENSES")
+            package.add(ROOT / "install.sh", arcname="install.sh")
+            package.add(binary, arcname="kodstar")
         distribution = temporary / "distribution"
         distribution.mkdir()
-        shutil.copy2(binary, distribution / "kodstar")
-        shutil.copy2(ROOT / "install.sh", distribution / "install.sh")
-        shutil.copytree(ROOT / "LICENSES", distribution / "LICENSES")
+        run(["tar", "-xzf", str(candidate)], distribution, os.environ)
         verify(distribution, temporary)
-        with tarfile.open(archive, "x:gz", compresslevel=6) as packaged:
-            for item in sorted(distribution.iterdir()):
-                packaged.add(item, arcname=item.name)
+        # Same filesystem. Publish only the verified bytes, without overwriting.
+        os.link(candidate, archive)
 
 
 if __name__ == "__main__":

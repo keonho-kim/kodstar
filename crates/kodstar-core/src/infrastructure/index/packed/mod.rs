@@ -27,7 +27,8 @@ pub(super) type Filter = (usize, Value);
 
 pub(super) fn prepare_changes(connection: &Connection) -> Result<()> {
     connection.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS dictionary_dirty_routes(id INTEGER PRIMARY KEY);",
+        "CREATE TEMP TABLE IF NOT EXISTS dictionary_dirty_routes(id INTEGER PRIMARY KEY);
+         CREATE TEMP TABLE IF NOT EXISTS dictionary_retirements(id INTEGER PRIMARY KEY);",
     )?;
     connection.execute_batch(super::relations::prior::SCHEMA)
 }

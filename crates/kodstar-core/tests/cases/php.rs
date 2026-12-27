@@ -199,3 +199,49 @@ fn php_class_and_trait_methods_take_precedence_over_parent_methods() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn php_qualified_names_and_methods_stay_with_their_declared_owners_across_edits() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "other.php",
+        r"<?php namespace Other; class Basket { public function Send() {} } function Ready() {}",
+    )?;
+    p.write(
+        "main.php",
+        r"<?php namespace App; use Shop\Basket; function caller(Basket $basket) { $basket->sEND(); \sHoP\rEaDy(); }",
+    )?;
+    for visibility in ["public", "private", "public"] {
+        p.write(
+            "shop.php",
+            &format!("<?php namespace Shop; class Basket {{ {visibility} function Send() {{}} }} function Ready() {{}}"),
+        )?;
+        p.build(false)?;
+        let rows = p.query(Query::Explain {
+            selector: selector("main.php", "App::caller"),
+        })?;
+        let calls = relationships(&rows);
+        assert!(calls.iter().any(|e| {
+            e.relation == "calls"
+                && e.resolution == "resolved"
+                && e.target
+                    .as_ref()
+                    .is_some_and(|t| t.qualified_name == "Shop::Ready")
+        }));
+        let member = calls
+            .iter()
+            .find(|e| e.expression == "$basket::sEND")
+            .ok_or("member call")?;
+        if visibility == "private" {
+            assert_eq!(member.resolution, "unresolved");
+            assert!(member.target.is_none());
+        } else {
+            assert_eq!(member.resolution, "resolved");
+            assert_eq!(
+                member.target.as_ref().ok_or("method")?.qualified_name,
+                "Shop::Basket::Send"
+            );
+        }
+    }
+    Ok(())
+}

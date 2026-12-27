@@ -26,7 +26,6 @@ pub use application::workspace::{
 };
 pub use domain::cancellation::Cancellation;
 pub use domain::diagnostics::{Error, ErrorKind, Result};
-pub use domain::history::{GraphEvidence, HistoryRequest, HistoryRow};
 pub use domain::languages::Language;
 pub use domain::query::{Depth, Limit, Query, QueryOptions, Refresh, Selector};
 pub use domain::relations::{Direction, RELATION_REGISTRY_VERSION, RelationKind};

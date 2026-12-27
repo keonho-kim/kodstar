@@ -79,6 +79,7 @@ fn maximum_key_keeps_indexed_page_deletion_and_missing_slot_guards() -> Result<(
     let sql = "INSERT INTO lookup_rows(key_id,file_id,part,count,payload) VALUES(?1,1,0,1,X'02')";
     assert!(c.execute(sql, [key - 1]).is_err());
     c.execute(sql, [key])?;
+    collect(&c)?;
     assert!(
         c.execute("DELETE FROM dictionary_routes WHERE id=?1", [group])
             .is_err()

@@ -5,8 +5,9 @@
 
 mod addresses;
 mod batch;
+pub(crate) mod bulk;
 mod codec;
-mod decode;
+pub(super) mod decode;
 mod groups;
 mod merge;
 pub(super) mod prior;
@@ -32,6 +33,36 @@ pub(crate) use publication::publish;
 
 use super::packed::{Filter, Rows, codec::invalid};
 use rusqlite::{Connection, OptionalExtension, Result, params, types::Value};
+
+// Share the exact DDL between new databases and the transactional bulk loader.
+// Never recreate a trigger by executing SQL read from a cache file.
+macro_rules! insert_trigger {
+    (routes) => {
+        r#"CREATE TRIGGER relation_routes_insert_block AFTER INSERT ON relation_blocks BEGIN
+    INSERT INTO relation_route_pages(kind,entity,page,payload)
+        SELECT first,second,(NEW.id-1)/kodstar_relation_width(),
+            kodstar_relation_page(X'',(NEW.id-1)%kodstar_relation_width(),1)
+        FROM kodstar_relation_pair_rows(NEW.routes,0) WHERE 1
+        ON CONFLICT(kind,entity,page) DO UPDATE SET payload=kodstar_relation_page(relation_route_pages.payload,(NEW.id-1)%kodstar_relation_width(),1);
+END;"#
+    };
+    (guard) => {
+        r#"CREATE TRIGGER relation_sets_insert_guard BEFORE INSERT ON relation_blocks BEGIN
+    SELECT CASE WHEN EXISTS(SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count) EXCEPT SELECT id FROM relation_sets) THEN RAISE(ABORT,'missing relationship target set') END;
+END;"#
+    };
+    (refs) => {
+        r#"CREATE TRIGGER relation_sets_insert AFTER INSERT ON relation_blocks BEGIN
+    UPDATE relation_sets SET refs=refs+1 WHERE id IN (SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count));
+END;"#
+    };
+}
+
+const INSERT_TRIGGERS: [(&str, &str); 3] = [
+    ("relation_sets_insert_guard", insert_trigger!(guard)),
+    ("relation_sets_insert", insert_trigger!(refs)),
+    ("relation_routes_insert_block", insert_trigger!(routes)),
+];
 
 pub(crate) const SCHEMA: &str = concat!(
     r#"CREATE TABLE relation_texts(id INTEGER PRIMARY KEY,value TEXT NOT NULL UNIQUE);
@@ -65,15 +96,15 @@ END;
 CREATE TRIGGER relation_fact_delete BEFORE DELETE ON facts_rows WHEN EXISTS(SELECT 1 FROM relation_routes WHERE kind=1 AND entity=OLD.id) BEGIN DELETE FROM relationship_rows WHERE fact_id=OLD.id; END;
 CREATE TRIGGER relation_target_delete BEFORE DELETE ON symbols_rows WHEN EXISTS(SELECT 1 FROM relation_routes WHERE kind=3 AND entity=OLD.id) BEGIN DELETE FROM relationship_rows WHERE target_id=OLD.id; END;"#,
     r#"CREATE TABLE relation_sets(id INTEGER PRIMARY KEY,digest BLOB NOT NULL UNIQUE CHECK(length(digest)=32),count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 128),payload BLOB NOT NULL,refs INTEGER NOT NULL CHECK(refs>=0));
-CREATE TRIGGER relation_sets_insert_guard BEFORE INSERT ON relation_blocks BEGIN
-    SELECT CASE WHEN EXISTS(SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count) EXCEPT SELECT id FROM relation_sets) THEN RAISE(ABORT,'missing relationship target set') END;
-END;
+"#,
+    insert_trigger!(guard),
+    r#"
 CREATE TRIGGER relation_sets_update_guard BEFORE UPDATE OF payload,count ON relation_blocks BEGIN
     SELECT CASE WHEN EXISTS(SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count) EXCEPT SELECT id FROM relation_sets) THEN RAISE(ABORT,'missing relationship target set') END;
 END;
-CREATE TRIGGER relation_sets_insert AFTER INSERT ON relation_blocks BEGIN
-    UPDATE relation_sets SET refs=refs+1 WHERE id IN (SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count));
-END;
+"#,
+    insert_trigger!(refs),
+    r#"
 CREATE TRIGGER relation_sets_update AFTER UPDATE OF payload,count ON relation_blocks BEGIN
     UPDATE relation_sets SET refs=refs+1 WHERE id IN (
         SELECT first FROM kodstar_relation_set_rows(NEW.payload,NEW.count)
@@ -98,13 +129,9 @@ CREATE TRIGGER relation_routes_delete INSTEAD OF DELETE ON relation_routes BEGIN
         WHERE kind=OLD.kind AND entity=OLD.entity AND page=(OLD.block-1)/kodstar_relation_width();
 END;
 
-CREATE TRIGGER relation_routes_insert_block AFTER INSERT ON relation_blocks BEGIN
-    INSERT INTO relation_route_pages(kind,entity,page,payload)
-        SELECT first,second,(NEW.id-1)/kodstar_relation_width(),
-            kodstar_relation_page(X'',(NEW.id-1)%kodstar_relation_width(),1)
-        FROM kodstar_relation_pair_rows(NEW.routes,0) WHERE 1
-        ON CONFLICT(kind,entity,page) DO UPDATE SET payload=kodstar_relation_page(relation_route_pages.payload,(NEW.id-1)%kodstar_relation_width(),1);
-END;
+"#,
+    insert_trigger!(routes),
+    r#"
 
 CREATE TRIGGER relation_routes_update_block AFTER UPDATE OF routes ON relation_blocks WHEN OLD.routes<>NEW.routes BEGIN
     -- Scalar leading-key filters prevent a vector-IN full scan in bundled SQLite.

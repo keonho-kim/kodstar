@@ -112,7 +112,7 @@ fn dispatch(
                 continue;
             }
         };
-        let request = match protocol::decode(&frame, cwd) {
+        let request = match protocol::decode(frame, cwd) {
             Ok(request) => request,
             Err(rejected) => {
                 reject(output, rejected.id.as_ref(), &rejected.error)?;

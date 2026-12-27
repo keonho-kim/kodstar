@@ -1,8 +1,8 @@
-# Purpose: Bound SQLite statement journals and avoid unused global allocation statistics.
+# Purpose: Bound SQLite journals, disable allocation statistics and enable snapshot page reads.
 # Pattern: Build Configuration.
 # Usage: Cargo workspace builds pass the default to libsqlite3-sys unless overridden.
 # Related: Cargo.toml, docs/development.md, crates/kodstar-core/src/infrastructure/index/cached.rs.
 
 [env]
 # Keep a spill chunk below the bundled Unix VFS single-write limit (0x1ffff).
-LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_STMTJRNL_SPILL=130048"
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_STMTJRNL_SPILL=130048 -DSQLITE_ENABLE_DBPAGE_VTAB"

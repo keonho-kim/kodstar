@@ -14,6 +14,15 @@ use rusqlite::{
     types::{Value, ValueRef},
 };
 
+pub(in crate::infrastructure::index) fn visit_keys(
+    group: i64,
+    count: usize,
+    payload: &[u8],
+    mut visit: impl FnMut(i64) -> Result<()>,
+) -> Result<()> {
+    codec::visit(group, count, payload, |_, key, _, _, _| visit(key))
+}
+
 pub(in crate::infrastructure::index) fn register(c: &Connection) -> Result<()> {
     super::super::packed::expansion::register(c, c"kodstar_lookup_page_keys", |bytes, parameter| {
         if parameter < 0 {
@@ -21,11 +30,11 @@ pub(in crate::infrastructure::index) fn register(c: &Connection) -> Result<()> {
         }
         // Seven low bits hold the count; a group owns exactly 128 key IDs.
         let mut rows = Vec::new();
-        codec::visit(
+        visit_keys(
             parameter / 128,
             (parameter % 128 + 1) as usize,
             bytes,
-            |_, key, _, _, _| {
+            |key| {
                 rows.push([key, 0]);
                 Ok(())
             },
@@ -137,7 +146,17 @@ pub(crate) fn clear_all(c: &Connection) -> Result<()> {
     if c.is_autocommit() {
         return Err(invalid());
     }
-    c.execute("DELETE FROM lookup_pages", [])?;
+    // No posting survives full resolution. Reclaim the entire private key
+    // dictionary together with its pages, before allocating any new IDs.
+    // prepare_write reinstalls the per-page trigger on the next transaction.
+    c.execute_batch(
+        "DROP TRIGGER IF EXISTS temp.dictionary_retire_lookup;
+         DELETE FROM lookup_pages;
+         DELETE FROM dictionary_retirements;
+         DELETE FROM dictionary_dirty_routes;
+         DELETE FROM dictionary_routes;
+         DELETE FROM dictionary_blocks;",
+    )?;
     Ok(())
 }
 

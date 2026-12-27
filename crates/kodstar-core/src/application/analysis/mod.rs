@@ -72,12 +72,11 @@ pub(crate) fn fingerprint(
 pub(crate) fn run(
     session: Session<'_>,
     connection: &mut rusqlite::Connection,
-    options: InitOptions,
+    force_full: bool,
     cancel: &Cancellation,
     progress: &mut dyn FnMut(&Progress) -> Result<()>,
 ) -> Result<InitReport> {
-    let _span =
-        tracing::info_span!("analysis", full = options.full, verify = options.verify).entered();
+    let _span = tracing::info_span!("analysis", full = force_full).entered();
     let Session {
         selected,
         cache,
@@ -85,33 +84,47 @@ pub(crate) fn run(
         started: start,
         maintenance,
     } = session;
-    let checkpoint = selected
-        .history
+    let token = selected
+        .snapshot
         .as_ref()
-        .map(|state| state.checkpoint.as_str());
-    let previous = index::metadata::previous(connection, checkpoint)?;
+        .ok_or_else(|| Error::operation("missing input inventory"))?
+        .token();
+    let previous = index::metadata::previous(connection, token)?;
     let generation = previous.generation;
     let indexed_at = previous.indexed_at()?;
     let fingerprint = fingerprint(&selected.settings)?;
-    let full = options.full
-        || previous.repository.as_deref()
-            != selected.history.as_ref().map(|s| s.repository.as_str())
+    let full = force_full
+        || previous.root_identity.as_deref() != Some(&selected.identity)
         || previous.config != fingerprint
         || !previous.compatible()?;
     let next_generation = generation
         .checked_add(1)
         .ok_or_else(|| Error::operation("index generation overflow"))?;
-    let reusable =
-        !full && !options.verify && generation > 0 && checkpoint.is_some() && previous.current;
+    // Verification has already rehashed every file. Only a complete generation
+    // bound to that inventory and the same analysis configuration can be reused.
+    let reusable = !full && generation > 0 && previous.current;
+    let mut workers = selected.settings.jobs;
     let (changed, parsed, reused, deleted, at) = if reusable {
         cancel.check()?;
         (false, 0, None, 0, indexed_at)
     } else {
         let _scope = index::BusyScope::enter(cancel);
+        // A query may have checked the generation on a pooled reader. The
+        // project writer lock spans both the check and this change of handle.
+        if connection.is_readonly(rusqlite::MAIN_DB)? {
+            *connection = index::open(
+                database,
+                &selected.root,
+                true,
+                selected.settings.db_cache_bytes,
+            )?;
+        }
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let outcome: Result<(bool, u64, u64, u64, u64)> = (|| {
+            index::limit_reads(&transaction, selected.settings.memory_budget)?;
             index::prepare_write(&transaction)?;
+            index::links::begin(&transaction)?;
             transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS seen_files(path BLOB PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS changed_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS dependent_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS affected_facts(id INTEGER PRIMARY KEY);
@@ -128,17 +141,29 @@ pub(crate) fn run(
             )?;
             index::statistics::inputs::begin(&transaction, !full && generation > 0)?;
             index::append_reuse::begin(&transaction)?;
-            let (mut changed, mut parsed, reused, mut resolution) = pipeline::run(
+            let initial = generation == 0 && previous.source_token.is_none();
+            let recount = full || initial;
+            if recount {
+                index::atoms::batch::begin(&transaction, initial)?;
+            }
+            let pipeline::Output {
+                mut changed,
+                mut parsed,
+                reused,
+                mut resolution,
+                jobs,
+            } = pipeline::run(
                 pipeline::Input {
                     database,
                     selected,
                     full,
-                    verify: options.verify,
+                    initial,
                 },
                 &transaction,
                 cancel,
                 progress,
             )?;
+            workers = jobs;
             index::body_reuse::clear(&transaction)?;
             let deleted: u64 =
                 transaction
@@ -166,13 +191,7 @@ pub(crate) fn run(
                     [],
                 )?;
             }
-            let checkpoint = selected
-                .history
-                .as_ref()
-                .map(|state| state.checkpoint.as_str());
-            let previous_checkpoint = index::metadata::checkpoint(&transaction)?;
-            changed |= full || previous_checkpoint.as_deref() != checkpoint;
-            index::limit_reads(&transaction, selected.settings.memory_budget)?;
+            changed |= full || previous.source_token.as_deref() != Some(token);
             let (configuration_changed, configuration_parsed) =
                 configurations::run(selected, &transaction, cancel, progress)?;
             changed |= configuration_changed;
@@ -181,26 +200,38 @@ pub(crate) fn run(
             }
             parsed += configuration_parsed;
             let at = if changed {
-                index::limit_reads(&transaction, selected.settings.memory_budget)?;
                 if resolution == incremental::Resolution::All {
                     progress(&Progress::phase("project_links"))?;
                     dotnet_projects::run(&transaction, &selected.root, cancel)?;
                     swift_projects::run(&transaction, &selected.root, cancel)?;
                 }
-                if resolution != incremental::Resolution::None {
-                    resolve::run(&transaction, cancel, resolution, progress)?;
-                }
-                index::ranked_terms::refresh(&transaction, cancel)?;
-                let update = match resolution {
-                    incremental::Resolution::None => index::statistics::Update::Files,
-                    incremental::Resolution::Selected => index::statistics::Update::Selected,
-                    incremental::Resolution::All => index::statistics::Update::All,
+                let counts = if resolution == incremental::Resolution::None {
+                    index::links::publish(&transaction, false, cancel)?
+                } else {
+                    resolve::run(&transaction, cancel, resolution, progress, workers)?
                 };
+                index::ranked_terms::refresh(&transaction, cancel)?;
+                let update = match (resolution, counts) {
+                    (_, Some(totals)) => index::statistics::Update::Projected(totals),
+                    (incremental::Resolution::None, _) => index::statistics::Update::Files,
+                    (incremental::Resolution::Selected, _) => index::statistics::Update::Selected,
+                    (incremental::Resolution::All, _) => index::statistics::Update::All,
+                };
+                if recount {
+                    index::atoms::batch::finish(&transaction, cancel)?;
+                }
                 index::atoms::collect(&transaction)?;
                 progress(&Progress::phase("publish"))?;
                 index::statistics::refresh(&transaction, next_generation, update)?;
                 let at = now_seconds()?;
-                index::metadata::complete(&transaction, next_generation, &fingerprint, at)?;
+                index::metadata::complete(
+                    &transaction,
+                    next_generation,
+                    &fingerprint,
+                    at,
+                    token,
+                    &selected.identity,
+                )?;
                 at
             } else {
                 index::statistics::inputs::finish(&transaction)?;
@@ -208,11 +239,13 @@ pub(crate) fn run(
                 indexed_at
             };
             cancel.check()?;
-            index::metadata::bind_source(
-                &transaction,
-                checkpoint,
-                selected.history.as_ref().map(|s| s.repository.as_str()),
-            )?;
+            if crate::infrastructure::installation::project_identity(&selected.root)?
+                != selected.identity
+            {
+                return Err(Error::operation(
+                    "project directory changed before publication",
+                ));
+            }
             Ok((changed, parsed, reused, deleted, at))
         })();
         let outcome = match outcome {
@@ -236,7 +269,6 @@ pub(crate) fn run(
     let mut coverage = index::statistics::read(connection)?;
     coverage.reused_files = reused.unwrap_or(coverage.scanned_files);
     Ok(InitReport {
-        history: selected.history.clone(),
         maintenance,
         root: selected.root.to_string_lossy().into_owned(),
         root_encoding: crate::infrastructure::cache::paths::encoding(&selected.root),
@@ -247,7 +279,7 @@ pub(crate) fn run(
         changed,
         parsed_files: parsed,
         deleted_files: deleted,
-        workers: selected.settings.jobs,
+        workers,
         duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
         coverage,
     })

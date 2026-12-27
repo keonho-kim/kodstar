@@ -4,7 +4,7 @@ expression: stdout
 ---
 Show relationships in both directions by default, preserving incoming versus outgoing labels. Default depth is 1. Transitive both-direction queries combine separate incoming and outgoing reachability rather than changing direction at each step.
 
-Current-state queries preserve observed source changes as checkpoints and synchronize analysis before reading. --no-refresh skips those checks. --rev reads preserved source at a checkpoint without switching files or capturing current edits; analysis for that checkpoint may be built unless --no-refresh is used.
+Check for changes and update the index before reading. Use --no-refresh to read the saved index.
 
 Usage: kodstar related [OPTIONS] <file> <name>
 
@@ -16,17 +16,14 @@ Arguments:
           Original symbol name or owner-qualified name in the selected file, for example Service::run. If several definitions match, select a qualified name or its definition position with --at.
 
 Options:
-      --rev <rev>
-          Analyze preserved sources at this checkpoint without changing working files or the current branch. Uses current engine settings, not a historical toolchain. With --no-refresh, compatible cached analysis for this checkpoint must already exist. Conflicts with impact --since.
+      --config <config>
+          Read this TOML file after ~/.kodstar/config.toml; command-line settings override both. Relative paths are resolved from the current directory. This explicitly selected file must exist.
 
       --verbose <true|false>
           Enable or disable routine progress, stage timings and result counts on stderr. Defaults to true; pass --verbose false to suppress them. Errors and analysis warnings remain visible. This option does not change result output or structured stdio progress frames, and may appear before or after a command.
           
           [default: true]
           [possible values: true, false]
-
-      --config <config>
-          Read this TOML file after ~/.kodstar/config.toml; command-line settings override both. Relative paths are resolved from the current directory. This explicitly selected file must exist.
 
       --root <root>
           Select an absolute project directory or a path relative to the current directory. Otherwise project commands discover a registered ancestor root. File arguments remain relative to the current directory, not this option.
@@ -38,13 +35,13 @@ Options:
           Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before native processing. Work limits reset per file. Clang memory is observed, but untracked allocator overhead remains; this is not an OS-enforced RSS limit.
 
       --max-file-bytes <max-file-bytes>
-          Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage; this does not discard preserved source history.
+          Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.
 
       --no-refresh
-          Read saved results without checking source changes, creating automatic checkpoints, or updating analysis. Freshness is reported as not_checked. Analysis queries need a compatible committed cache. Conflicts with --verify.
+          Read saved results without checking source changes or updating analysis. Freshness is reported as not_checked. Analysis queries need a compatible committed cache. Conflicts with --verify.
 
       --verify
-          Check tracked file content hashes during current-state synchronization instead of relying only on metadata. This can capture changes and update analysis before the result is read. Conflicts with --no-refresh. Explicit checkpoint comparisons and --rev queries read stored sources instead of checking working files.
+          Check file content hashes even when metadata matches. This can update analysis before the result is read. Conflicts with --no-refresh.
 
       --limit <limit>
           Positive output row limit. Built-in default: 200; TOML configuration can override it. Reaching a result limit is reported as truncation with exit code 3. This is separate from traversal depth and --max-nodes.

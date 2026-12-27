@@ -82,8 +82,16 @@ pub(crate) fn unavailable(connection: &Connection, file: i64) -> Result<bool> {
     )?)
 }
 
-pub(crate) fn was_partial(connection: &Connection, path: &std::path::Path) -> Result<bool> {
-    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM diagnostics d JOIN files f ON f.id=d.file_id WHERE f.path=?1 AND d.code IN ('source_syntax_partial','source_macro_incomplete'))", [crate::infrastructure::cache::paths::path_bytes(path)], |r| r.get(0))?)
+pub(crate) fn was_partial(
+    connection: &super::cached::Sql<'_>,
+    path: &std::path::Path,
+) -> Result<bool> {
+    Ok(connection.cached_row(
+        "SELECT EXISTS(SELECT 1 FROM files_rows f JOIN diagnostics d ON d.file_id=f.id
+         WHERE f.path=?1 AND d.code IN ('source_syntax_partial','source_macro_incomplete'))",
+        [crate::infrastructure::cache::paths::path_bytes(path)],
+        |r| r.get(0),
+    )?)
 }
 
 pub(crate) fn partial(

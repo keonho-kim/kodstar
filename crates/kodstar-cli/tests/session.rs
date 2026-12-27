@@ -5,7 +5,7 @@
 
 mod support;
 use serde_json::{Value, json};
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::process::Stdio;
 use support::*;
 
@@ -67,46 +67,6 @@ fn sessions_return_versioned_ids_and_reject_invalid_parameters() -> TestResult {
                 .any(|event| event["id"] == id && event["type"] == "error" && event["code"] == 2)
         );
     }
-    Ok(())
-}
-
-#[test]
-fn sessions_share_named_history_and_revision_queries_with_the_cli() -> TestResult {
-    let project = Project::new()?;
-    project.write("fn saved() {}")?;
-    assert!(project.run(&["init"])?.status.success());
-    let mut output = session(
-        &project,
-        &[
-            json!({"protocol_version":1,"id":"old","method":"init"}),
-            json!({"protocol_version":2,"id":"save","method":"history","params":{"request":{"action":"save","name":"saved"}}}),
-        ],
-    )?;
-    // Dependent requests follow save completion; three queued jobs can legitimately exceed the two pending slots.
-    output.extend(session(
-        &project,
-        &[
-            json!({"protocol_version":2,"id":"list","method":"history","params":{"request":{"action":"list","refresh":"none"}}}),
-            json!({"protocol_version":2,"id":"past","method":"query","params":{"query":{"kind":"symbols","file":"main.rs"},"options":{"revision":"saved"}}}),
-        ],
-    )?);
-    assert!(
-        output
-            .iter()
-            .any(|event| event["id"] == "old" && event["type"] == "error" && event["code"] == 2)
-    );
-    assert!(output.iter().any(|event| event["id"] == "list"
-        && event["type"] == "result"
-        && event["data"]["name"] == "saved"));
-    assert!(
-        output.iter().any(|event| event["id"] == "past"
-            && event["type"] == "metadata"
-            && event["data"]["history"]["checkpoint"] == "c1"),
-        "{output:?}"
-    );
-    assert!(output.iter().any(|event| event["id"] == "past"
-        && event["type"] == "result"
-        && event["data"]["name"] == "saved"));
     Ok(())
 }
 
@@ -196,6 +156,28 @@ fn ambiguous_duplicate_fields_are_rejected_and_large_frames_do_not_poison_the_se
             && event["type"] == "error"
             && event["code"] == 2)
     );
+    // Put the CR at the end of a read, just beyond the maximum JSON payload.
+    let mut edge = vec![b' '; 8190];
+    edge.push(b'\n');
+    edge.extend_from_slice(br#"{"protocol_version":2,"id":"edge","method":"shutdown"}"#);
+    edge.resize(8191 + 65536, b' ');
+    edge.extend_from_slice(b"\r\n");
+    let mut input = tempfile::tempfile()?;
+    input.write_all(&edge)?;
+    input.rewind()?;
+    let process = project
+        .command()
+        .args(["serve", "--stdio"])
+        .stdin(input)
+        .output()?;
+    assert!(process.status.success());
+    let output = String::from_utf8(process.stdout)?
+        .lines()
+        .map(serde_json::from_str::<Value>)
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(output.iter().any(|event| event["id"] == "edge"
+        && event["type"] == "complete"
+        && event["exit_code"] == 0));
     let mut large = vec![b'x'; 65537];
     large.push(b'\n');
     large.extend_from_slice(

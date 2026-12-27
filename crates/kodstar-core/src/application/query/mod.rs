@@ -12,7 +12,7 @@ mod relationship_rows;
 mod relationships;
 mod search;
 pub(in crate::application) mod selection;
-mod traversal;
+pub(super) mod traversal;
 
 use rusqlite::Connection;
 
@@ -21,7 +21,6 @@ use crate::domain::diagnostics::Result;
 use crate::domain::query::{Query, QueryOptions, Selector};
 use crate::domain::relations::Direction;
 use crate::domain::results::{MaintenanceReport, QueryRow, QuerySink, QuerySummary};
-use crate::infrastructure::history::Repository;
 use crate::infrastructure::index;
 
 use crate::application::workspace::SelectedProject;
@@ -30,12 +29,9 @@ use relationships::{files, stream_relationships};
 use selection::{prepared_file, select, stream_symbols};
 use traversal::{members, restrict_to_path, setup, traverse};
 
-pub(crate) type Files = (Option<Result<i64>>, Option<Result<i64>>);
 pub(crate) struct ReadScope<'a> {
-    pub files: Option<Files>,
     pub selected: &'a SelectedProject,
     pub maintenance: Option<MaintenanceReport>,
-    pub repository: Option<&'a mut Repository>,
 }
 
 /// The engine validates options before preparing the project or capturing changes.
@@ -54,14 +50,9 @@ pub(super) fn run(
     );
     let _entered = span.enter();
     let selected = scope.selected;
-    let (first, second) = scope
-        .files
-        .unwrap_or_else(|| selection::requested_files(connection, selected, query));
+    let (first, second) = selection::requested_files(connection, selected, query);
     // Reading metadata pins the WAL snapshot before publication by another command.
     let metadata = metadata::read(connection, selected, options.refresh, scope.maintenance)?;
-    if let Some(repository) = scope.repository {
-        repository.release();
-    }
     sink.begin(&metadata)?;
     let mut summary = QuerySummary {
         complete: true,
@@ -119,18 +110,6 @@ pub(super) fn run(
                     memory_bytes: (selected.settings.memory_budget / 64).min(512 * 1024),
                 };
                 match query {
-                    Query::Changes { .. } => {
-                        connection.execute("INSERT INTO q_seeds SELECT s.id FROM symbols s JOIN files f ON f.id=s.file_id JOIN q_changed_inputs c ON c.path=f.path",[])?;
-                        traverse(
-                            connection,
-                            Direction::In,
-                            options.depth_for(query),
-                            limits(),
-                            cancel,
-                            &mut summary,
-                            None,
-                        )?;
-                    }
                     Query::Related { selector }
                     | Query::Deps { selector }
                     | Query::Refs { selector }
@@ -194,14 +173,14 @@ pub(super) fn run(
                                 [file_key],
                             )?;
                         }
-                        traverse(
+                        traversal::impact::run(
                             connection,
-                            Direction::In,
                             options.depth_for(query),
                             limits(),
+                            metadata.coverage.symbols,
+                            limit,
                             cancel,
                             &mut summary,
-                            None,
                         )?;
                     }
                     Query::Path { from, to } => {

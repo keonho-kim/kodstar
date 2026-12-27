@@ -8,6 +8,10 @@ use crate::domain::diagnostics::Result;
 
 impl Lookup<'_, '_> {
     pub(super) fn field_types(&mut self) -> Result<()> {
+        if self.ram.is_some() {
+            self.expand_types(None)?;
+            return Ok(());
+        }
         let present:bool=self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id WHERE s.kind='field')",[],|r|r.get(0))?;
         if !present {
             return Ok(());

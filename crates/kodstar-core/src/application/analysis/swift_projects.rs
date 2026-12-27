@@ -11,10 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 pub(super) fn run(c: &Connection, root: &Path, cancel: &Cancellation) -> Result<()> {
-    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS swift_targets(id INTEGER PRIMARY KEY,manifest INTEGER,name TEXT,path BLOB,explicit_sources INTEGER);
-        CREATE INDEX IF NOT EXISTS swift_target_names ON swift_targets(manifest,name);
-        CREATE TEMP TABLE IF NOT EXISTS swift_membership(file_id INTEGER PRIMARY KEY,manifest INTEGER,target TEXT);
-        DELETE FROM swift_targets; DELETE FROM swift_membership;")?;
+    reset(c)?;
     targets(c, cancel)?;
     let mut statement =
         c.prepare("SELECT id,path FROM files WHERE language='swift' ORDER BY path")?;
@@ -171,4 +168,13 @@ fn membership(
         },
         |name| (name.clone(), Some(name)),
     ))
+}
+
+pub(super) fn reset(c: &Connection) -> Result<()> {
+    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS swift_targets(id INTEGER PRIMARY KEY,manifest INTEGER,name TEXT,path BLOB,explicit_sources INTEGER);
+        CREATE INDEX IF NOT EXISTS swift_target_names ON swift_targets(manifest,name);
+        CREATE TEMP TABLE IF NOT EXISTS swift_membership(file_id INTEGER PRIMARY KEY,manifest INTEGER,target TEXT);
+        CREATE INDEX IF NOT EXISTS swift_membership_target ON swift_membership(manifest,target);
+        DELETE FROM swift_targets; DELETE FROM swift_membership;")?;
+    Ok(())
 }

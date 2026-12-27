@@ -21,9 +21,6 @@ pub(super) fn query(
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
 ) -> Result<QuerySummary> {
-    if let Query::Changes { since } = query {
-        return crate::application::history::impact::run(project, since, options, cancel, sink);
-    }
     index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
     let transaction = project
         .connection
@@ -31,23 +28,11 @@ pub(super) fn query(
         .then(|| project.connection.unchecked_transaction())
         .transpose()?;
     let snapshot = &project.connection;
-    if matches!(query, Query::Explain { .. }) && project.selected.snapshot.is_none() {
-        let checkpoint = index::metadata::checkpoint(snapshot)?;
-        let id = crate::infrastructure::history::checkpoints::resolve(
-            &project.repository.connection,
-            checkpoint
-                .as_deref()
-                .ok_or_else(|| Error::operation("analysis has no checkpoint"))?,
-        )?;
-        project.selected.snapshot = Some(project.repository.snapshot(id));
-    }
     let result = query::run(
         snapshot,
         query::ReadScope {
-            files: project.files.take(),
             selected: &project.selected,
             maintenance: project.maintenance.clone(),
-            repository: Some(&mut project.repository),
         },
         query,
         options,
@@ -87,7 +72,6 @@ pub(super) fn status(
     } = status;
     let coverage = index::statistics::read(snapshot)?;
     let integrity = if doctor {
-        project.repository.verify(cancel)?;
         let check: String = snapshot.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
         if check != "ok" {
             return Err(Error::operation(format!(
@@ -102,13 +86,12 @@ pub(super) fn status(
         index::atoms::verify(snapshot)?;
         index::dependencies::verify(snapshot)?;
         index::relations::verify(snapshot)?;
+        index::links::verify(snapshot)?;
         Some(check)
     } else {
         None
     };
-    project.repository.release();
     sink.begin(&QueryMetadata {
-        history: project.selected.history.clone(),
         maintenance: project.maintenance.clone(),
         schema_version: 2,
         relation_registry_version,
@@ -123,7 +106,6 @@ pub(super) fn status(
     })?;
     let published = generation > 0 && last_error.is_none();
     sink.row(&QueryRow::Status(Status {
-        history: project.selected.history.clone(),
         maintenance: project.maintenance.clone(),
         root: project.selected.root.to_string_lossy().into_owned(),
         cache: project.cache.directory.to_string_lossy().into_owned(),

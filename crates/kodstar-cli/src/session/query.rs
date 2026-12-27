@@ -14,9 +14,6 @@ use std::path::PathBuf;
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum QueryInput {
-    Changes {
-        since: String,
-    },
     Symbols {
         file: PathBuf,
     },
@@ -65,7 +62,6 @@ pub(crate) enum QueryInput {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct OptionsInput {
-    revision: Option<String>,
     refresh: Option<String>,
     direction: Option<String>,
     relations: Vec<String>,
@@ -82,7 +78,6 @@ pub(crate) struct OptionsInput {
 
 pub(crate) fn parse(query: QueryInput, raw: OptionsInput) -> Result<QueryRequest> {
     let query = match query {
-        QueryInput::Changes { since } => Query::Changes { since },
         QueryInput::Symbols { file } => Query::Symbols { file },
         QueryInput::List { file } => Query::Files { file },
         QueryInput::Related { file, name, at } => Query::Related {
@@ -121,7 +116,6 @@ pub(crate) fn parse(query: QueryInput, raw: OptionsInput) -> Result<QueryRequest
         ));
     }
     let options = QueryOptions {
-        revision: raw.revision,
         refresh: parse_refresh(raw.refresh.as_deref())?,
         direction: raw
             .direction

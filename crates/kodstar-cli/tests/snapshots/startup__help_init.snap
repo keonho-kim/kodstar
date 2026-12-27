@@ -2,9 +2,9 @@
 source: crates/kodstar-cli/tests/startup.rs
 expression: stdout
 ---
-Create local source history and an initial analysis index. Later runs preserve observed changes and update the analysis incrementally.
+Create an analysis cache under ~/.kodstar for this directory. Later runs update changed files incrementally.
 
-First initialization asks you to confirm the target directory; non-interactive use requires --yes. The filesystem root is refused. Existing checkpoint history is preserved when rebuilding analysis.
+First initialization asks you to confirm the target directory. Use --yes in non-interactive sessions. The filesystem root is refused.
 
 Usage: kodstar init [OPTIONS] [path]
 
@@ -41,7 +41,7 @@ Options:
           Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before native processing. Work limits reset per file. Clang memory is observed, but untracked allocator overhead remains; this is not an OS-enforced RSS limit.
 
       --max-file-bytes <max-file-bytes>
-          Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage; this does not discard preserved source history.
+          Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.
 
       --format <format>
           Choose text, JSON, newline-delimited JSON, or tab-separated values for results on stdout. Progress and diagnostics go to stderr. The stdio session has its own protocol envelope.

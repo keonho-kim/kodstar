@@ -25,19 +25,22 @@ pub(super) fn run(
     let lisp = lisp::key(name);
     let rust = crate::domain::languages::Language::Rust.lookup_key(name);
     if prefix {
-        let (normal_end, lisp_end) = (upper_bound(name), upper_bound(&lisp));
-        let rust_end = upper_bound(&rust);
-        let ranges = [(1, 4, &normal_end), (2, 5, &lisp_end), (3, 6, &rust_end)]
-            .into_iter()
-            .map(|(start, end, bound)| {
-                if bound.is_some() {
+        let keys = [name, lisp.as_str(), rust.as_ref()];
+        let ends = keys.map(upper_bound);
+        // IN already deduplicates overlapping atom ranges. Keep the language
+        // checks below even when multiple languages share a lookup key.
+        let ranges = (0..keys.len())
+            .filter(|&i| !keys[..i].contains(&keys[i]))
+            .map(|i| {
+                let (start, end) = (i + 1, i + 4);
+                if ends[i].is_some() {
                     format!("SELECT id FROM atoms WHERE value>=?{start} AND value<?{end}")
                 } else {
                     format!("SELECT id FROM atoms WHERE value>=?{start}")
                 }
             })
             .collect::<Vec<_>>()
-            .join(" UNION ");
+            .join(" UNION ALL ");
         let predicate = format!("s.name_key_id IN ({ranges}) AND (
             (s.language NOT IN ('commonlisp','rust') AND s.name_key>=?1 AND (?4 IS NULL OR s.name_key<?4))
             OR (s.language='commonlisp' AND s.name_key>=?2 AND (?5 IS NULL OR s.name_key<?5))
@@ -45,7 +48,7 @@ pub(super) fn run(
         stream_symbols(
             c,
             &predicate,
-            &[&name, &lisp, &rust, &normal_end, &lisp_end, &rust_end],
+            &[&name, &lisp, &rust, &ends[0], &ends[1], &ends[2]],
             limit,
             cancel,
             sink,

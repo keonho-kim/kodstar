@@ -1,6 +1,6 @@
 // Purpose: 변경된 include·누락 입력의 소비 C/C++ 파일을 보존 delta에 추가.
 // Pattern: Incremental Dependency Selection.
-// Usage: 입력 선택이 고정 체크포인트 delta를 준비한 뒤 호출.
+// Usage: 입력 선택이 고정 인벤토리 delta를 준비한 뒤 호출.
 // Related: crates/kodstar-core/src/application/analysis/incremental/inputs.rs, crates/kodstar-core/src/infrastructure/clang/inputs.rs.
 
 use crate::domain::{
@@ -18,14 +18,12 @@ pub(super) fn prepare(
     cancel: &Cancellation,
 ) -> Result<()> {
     snapshot.execute_batch("CREATE TEMP TABLE IF NOT EXISTS analysis_extra_inputs(path BLOB PRIMARY KEY) WITHOUT ROWID;DELETE FROM analysis_extra_inputs;")?;
-    let pending: bool =
-        snapshot.query_row("SELECT EXISTS(SELECT 1 FROM snapshot_changes)", [], |r| {
-            r.get(0)
-        })?;
-    if !pending {
+    if !previous.query_row("SELECT EXISTS(SELECT 1 FROM native_inputs)", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
         return Ok(());
     }
-    let mut q=snapshot.prepare("SELECT path FROM snapshot_changes WHERE before_blob IS NOT after_blob OR before_attributes IS NOT after_attributes")?;
+    let mut q = snapshot.prepare("SELECT path FROM snapshot_changes")?;
     let mut rows = q.query([])?;
     let mut consumers = previous.prepare(
         "SELECT f.path FROM native_inputs n JOIN files f ON f.id=n.file_id WHERE n.path=?1",
@@ -49,7 +47,7 @@ pub(super) fn prepare(
 
 pub(super) fn changed(
     previous: &Connection,
-    snapshot: &Rc<Connection>,
+    snapshot: &Rc<crate::infrastructure::inventory::View>,
     path: &Path,
     cancel: &Cancellation,
 ) -> Result<bool> {

@@ -17,7 +17,7 @@ fn fixture(wide: usize) -> Result<Connection> {
         CREATE TABLE atoms(id INTEGER PRIMARY KEY,value TEXT);
         CREATE TABLE symbols_rows(id INTEGER PRIMARY KEY,file_id INTEGER,line INTEGER,column_byte INTEGER,qualified_id INTEGER);
         CREATE VIEW symbols AS SELECT s.id,s.file_id,s.line,s.column_byte,a.value qualified_name FROM symbols_rows s LEFT JOIN atoms a ON a.id=s.qualified_id;
-        CREATE VIEW symbol_identities AS SELECT id symbol_id,id canonical_id FROM symbols;
+        CREATE TABLE symbol_aliases(symbol_id INTEGER PRIMARY KEY,canonical_id INTEGER NOT NULL);
         CREATE TABLE facts(id INTEGER PRIMARY KEY,relation TEXT,start_byte INTEGER);
         CREATE TABLE relationships(id INTEGER PRIMARY KEY,fact_id INTEGER,source_id INTEGER,target_id INTEGER,external_key TEXT,resolution TEXT);
         CREATE INDEX fixture_source ON relationships(source_id);
@@ -168,6 +168,48 @@ fn bfs_and_disk_keep_order_parents_cycles_external_limits_and_directions() -> Re
             .iter()
             .any(|edge| edge[0] == 6)
     );
+    Ok(())
+}
+
+#[test]
+fn aliased_seeds_converge_before_counting_visits() -> Result<()> {
+    let c = fixture(7)?;
+    c.execute_batch(
+        "INSERT INTO symbol_aliases VALUES(1,2),(7,2);
+         INSERT INTO q_seeds VALUES(7);",
+    )?;
+    let result = collect(&c, 0, Direction::Out, None, Some(1), None)?;
+    assert_eq!(result["summary"]["visited_count"], 2);
+    assert_eq!(result["edges"], serde_json::json!([[3, "out", 1]]));
+    Ok(())
+}
+
+#[test]
+fn final_layer_counts_unique_visits_keeps_duplicate_sites_and_can_end_a_path() -> Result<()> {
+    for bytes in [0, 512 * 1024] {
+        let c = fixture(7)?;
+        c.execute_batch(
+            "INSERT INTO facts VALUES(10,'calls',10);
+             INSERT INTO relationships VALUES(10,10,1,3,NULL,'resolved');",
+        )?;
+        let result = collect(&c, bytes, Direction::Out, None, Some(1), Some(4))?;
+        assert_eq!(result["summary"]["visited_count"], 4);
+        assert_eq!(result["summary"]["complete"], true);
+        assert_eq!(
+            result["edges"],
+            serde_json::json!([[1, "out", 1], [2, "out", 1], [9, "out", 1], [10, "out", 1]])
+        );
+
+        let bounded = run(bytes, Direction::Out, None, Some(1), Some(3), 7)?;
+        assert_eq!(bounded["summary"]["visited_count"], 3);
+        assert_eq!(
+            bounded["summary"]["reasons"],
+            serde_json::json!(["visit_limit"])
+        );
+
+        let path = run(bytes, Direction::Out, Some(3), Some(1), None, 7)?;
+        assert_eq!(path["edges"], serde_json::json!([[2, "out", 1]]));
+    }
     Ok(())
 }
 

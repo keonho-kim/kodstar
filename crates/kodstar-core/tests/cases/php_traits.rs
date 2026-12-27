@@ -10,7 +10,21 @@ use kodstar_core::*;
 fn php_trait_selection_and_alias_keep_the_original_definition() -> TestResult {
     let p = Project::new()?;
     p.write("main.php",r"<?php trait First { public function Run() {} } trait Second { public function Run() {} } class Item { use First, Second { First::Run insteadof Second; Second::Run as Alternate; } } function caller(Item $value) { $value->run(); $value->alternate(); }")?;
-    p.build(false)?;
+    let report = p.build(false)?;
+    let db = rusqlite::Connection::open(std::path::Path::new(&report.cache).join("index.sqlite"))?;
+    postings::register(&db)?;
+    // Preparing the trait rules must not make the first caller a consumer
+    // of every trait name in the project.
+    let owners: Vec<String> = db
+        .prepare(
+            "SELECT DISTINCT f.relation FROM lookup_dependencies d
+         JOIN facts f ON f.id=d.fact_id
+         WHERE d.kind='scope:type' AND d.lookup_key LIKE '%:Second' ORDER BY 1",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(owners, ["mixes_in"]);
+    drop(db);
     let rows = p.query(Query::Explain {
         selector: selector("main.php", "caller"),
     })?;

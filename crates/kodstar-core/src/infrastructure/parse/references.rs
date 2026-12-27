@@ -22,11 +22,11 @@ impl Extractor<'_> {
     pub(super) fn references(
         &mut self,
         node: Node<'_>,
+        node_kind: &str,
         context: &Context,
         parent: Option<Node<'_>>,
     ) -> Result<()> {
-        let node_kind = node.kind();
-        self.documentation_references(node, context)?;
+        self.documentation_references(node, node_kind, context)?;
         let module_call = matches!(self.language, Language::JavaScript | Language::TypeScript)
             && crate::infrastructure::parse::javascript::imports::dynamic_import(node);
         if self.config.imports.contains(&node_kind) || module_call {
@@ -107,11 +107,20 @@ impl Extractor<'_> {
                 }
             }
         }
+        if self.language == Language::Rust {
+            // Rust locals are introduced by let declarations. Calls, imports
+            // and documentation have already been handled in source order.
+            self.type_use(node, node_kind, context, parent)?;
+            if node_kind == "let_declaration" {
+                self.variable(node, context)?;
+            }
+            return Ok(());
+        }
         self.hono(node, context)?;
         self.htmx_jsx(node, context)?;
         self.ejs_include(node, context)?;
         self.jsx_reference(node, context)?;
-        self.type_use(node, context, parent)?;
+        self.type_use(node, node_kind, context, parent)?;
         self.erlang_facts(node, context)?;
         self.elixir_capture(node, context)?;
         self.php_facts(node, context)?;

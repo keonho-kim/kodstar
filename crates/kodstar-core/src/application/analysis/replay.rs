@@ -1,4 +1,4 @@
-// Purpose: 작은 변경 파일의 첫 추출 사실을 한 배치 예산 안에서 재사용.
+// Purpose: 파일의 첫 추출 결과를 한 배치 예산 안에서 재사용.
 // Pattern: Bounded Buffer.
 // Usage: worker가 fingerprint 계산 중 소유하고 판정 뒤 배치로 이전하거나 해제.
 // Related: crates/kodstar-core/src/application/analysis/workers.rs, crates/kodstar-core/src/application/analysis/batches.rs.
@@ -16,7 +16,7 @@ impl Replay {
         Self {
             facts: Some(Vec::new()),
             bytes: 0,
-            limit: limit.min(65536),
+            limit,
         }
     }
 
@@ -26,16 +26,16 @@ impl Replay {
         };
         let extra = fact.owned_bytes() - std::mem::size_of::<Fact>();
         let row = std::mem::size_of::<(Language, Fact)>();
-        if facts.capacity() == 0 {
-            let capacity = (self.limit.saturating_sub(extra) / row).min(128);
-            if capacity == 0 {
+        if facts.len() == facts.capacity() {
+            let remaining = self.limit.saturating_sub(self.bytes).saturating_sub(extra);
+            let add = facts.capacity().clamp(64, 512).min(remaining / row);
+            if add == 0 || facts.try_reserve_exact(add).is_err() {
                 self.facts = None;
                 return;
             }
-            *facts = Vec::with_capacity(capacity);
-            self.bytes = facts.capacity() * row;
+            self.bytes += (facts.capacity() - facts.len()) * row;
         }
-        if facts.len() == facts.capacity() || self.bytes.saturating_add(extra) > self.limit {
+        if self.bytes.saturating_add(extra) > self.limit {
             self.facts = None;
             return;
         }

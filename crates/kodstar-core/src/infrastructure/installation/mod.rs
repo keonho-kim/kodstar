@@ -10,8 +10,11 @@ use crate::domain::{
     diagnostics::{Error, Result},
 };
 use crate::infrastructure::cache::{CacheStore, locks::FileLock, paths};
-use rusqlite::{Connection, OpenFlags, params};
-use std::{fs, path::Path};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub(crate) fn lease(
     store: &CacheStore,
@@ -110,36 +113,48 @@ pub(crate) fn registered(store: &CacheStore, root: &Path, identity: &str) -> Res
     )?)
 }
 
+pub(crate) fn locate(
+    store: &CacheStore,
+    cwd: &Path,
+    cancel: &Cancellation,
+) -> Result<Option<(PathBuf, String)>> {
+    if !store.home.join("projects.sqlite").is_file() {
+        return Ok(None);
+    }
+    let connection = registry(store, None)?;
+    let mut statement = connection.prepare("SELECT identity FROM projects WHERE root=?1")?;
+    for root in cwd.ancestors() {
+        cancel.check()?;
+        if let Some(identity) = statement
+            .query_row([paths::path_bytes(root)], |row| row.get::<_, String>(0))
+            .optional()?
+        {
+            return Ok(Some((root.to_path_buf(), identity)));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn project_identity(root: &Path) -> Result<String> {
+    let metadata =
+        fs::symlink_metadata(root).map_err(|error| Error::io("inspect project", root, error))?;
+    directory_identity(&metadata)
+}
+
+pub(crate) fn directory_identity(metadata: &fs::Metadata) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    if !metadata.is_dir() {
+        return Err(Error::operation("project is no longer a directory"));
+    }
+    Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
+}
+
 pub(crate) fn register(store: &CacheStore, root: &Path, identity: &str) -> Result<()> {
     let connection = registry(store, Some((root, identity)))?;
-    let raw = paths::path_bytes(root);
-    let same: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE root=?1 AND identity=?2)",
-        params![raw, identity],
-        |r| r.get(0),
+    connection.execute(
+        "INSERT INTO projects(root,identity) VALUES(?1,?2)
+         ON CONFLICT(root) DO UPDATE SET identity=excluded.identity WHERE identity<>excluded.identity",
+        params![paths::path_bytes(root),identity],
     )?;
-    if !same {
-        let transaction = rusqlite::Transaction::new_unchecked(
-            &connection,
-            rusqlite::TransactionBehavior::Immediate,
-        )?;
-        // Copies can share an identity. Retain every existing copy and retire only moved paths.
-        let mut statement = transaction.prepare("SELECT root FROM projects WHERE identity=?1")?;
-        let mut rows = statement.query([identity])?;
-        while let Some(row) = rows.next()? {
-            let previous: Vec<u8> = row.get(0)?;
-            let path = paths::path_from_bytes(&previous)?;
-            if !path
-                .try_exists()
-                .map_err(|e| Error::io("inspect previous project location", &path, e))?
-            {
-                transaction.execute("DELETE FROM projects WHERE root=?1", [&previous])?;
-            }
-        }
-        drop(rows);
-        drop(statement);
-        transaction.execute("INSERT INTO projects(root,identity) VALUES(?1,?2) ON CONFLICT(root) DO UPDATE SET identity=excluded.identity", params![raw, identity])?;
-        transaction.commit()?;
-    }
     Ok(())
 }

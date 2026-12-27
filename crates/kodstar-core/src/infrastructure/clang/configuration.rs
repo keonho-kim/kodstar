@@ -1,6 +1,6 @@
 // Purpose: compile_commands의 분석용 arguments를 메모리 VFS 경로와 허용 flag로 파싱.
 // Pattern: Boundary Parser.
-// Usage: native session이 고정 체크포인트의 설정을 전달.
+// Usage: native session이 고정 인벤토리의 설정을 전달.
 // Related: crates/kodstar-core/src/infrastructure/clang/inputs.rs, crates/kodstar-core/src/infrastructure/clang/mod.rs.
 
 use super::inputs::ProjectInputs;

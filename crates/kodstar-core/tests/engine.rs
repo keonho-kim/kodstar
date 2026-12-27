@@ -15,8 +15,6 @@ mod blade;
 mod cache;
 #[path = "cases/callable_values.rs"]
 mod callable_values;
-#[path = "cases/checkpoint_delta.rs"]
-mod checkpoint_delta;
 #[path = "cases/clang.rs"]
 mod clang;
 #[path = "cases/component_links.rs"]
@@ -71,24 +69,6 @@ mod go_incremental;
 mod go_interfaces;
 #[path = "cases/go_paths.rs"]
 mod go_paths;
-#[path = "cases/history_alignment.rs"]
-mod history_alignment;
-#[path = "cases/history_impact.rs"]
-mod history_impact;
-#[path = "cases/history_metadata.rs"]
-mod history_metadata;
-#[path = "cases/history_operations.rs"]
-mod history_operations;
-#[path = "cases/history_paths.rs"]
-mod history_paths;
-#[path = "cases/history_recovery.rs"]
-mod history_recovery;
-#[path = "cases/history_streaming.rs"]
-mod history_streaming;
-#[path = "cases/history_upgrade.rs"]
-mod history_upgrade;
-#[path = "cases/history_watch.rs"]
-mod history_watch;
 #[path = "cases/htmx.rs"]
 mod htmx;
 #[path = "cases/http.rs"]
@@ -113,6 +93,10 @@ mod incremental_statistics;
 mod input_contexts;
 #[path = "cases/input_failures.rs"]
 mod input_failures;
+#[path = "cases/inventory.rs"]
+mod inventory;
+#[path = "cases/inventory_delta.rs"]
+mod inventory_delta;
 #[path = "cases/javascript.rs"]
 mod javascript;
 #[path = "cases/kotlin.rs"]
@@ -127,8 +111,6 @@ mod lisp;
 mod lisp_bindings;
 #[path = "cases/lisp_packages.rs"]
 mod lisp_packages;
-#[path = "cases/local_history.rs"]
-mod local_history;
 #[path = "cases/module_incremental.rs"]
 mod module_incremental;
 #[path = "cases/module_rules.rs"]
@@ -149,6 +131,8 @@ mod optimization;
 mod ownership;
 #[path = "cases/package_paths.rs"]
 mod package_paths;
+#[path = "cases/parallel_resolution.rs"]
+mod parallel_resolution;
 #[path = "cases/parser_input.rs"]
 mod parser_input;
 #[path = "cases/parser_macros.rs"]

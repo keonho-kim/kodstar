@@ -109,10 +109,11 @@ fn explicit_root_queries_never_create_an_initial_index() -> TestResult {
 }
 
 #[test]
-fn initialized_history_recovers_a_failed_file_from_the_first_partial_generation() -> TestResult {
+fn refresh_recovers_a_failed_file_from_the_first_partial_generation() -> TestResult {
     let project = Project::new()?;
     project.write("main.rs", "fn broken( {")?;
-    assert_eq!(project.build(false)?.coverage.partial_files, 1);
+    let initial = project.build(false)?;
+    assert_eq!(initial.coverage.partial_files, 1);
     project.write("main.rs", "fn fixed() {}")?;
     let mut sink = Collected::default();
     project.engine.query(
@@ -129,14 +130,9 @@ fn initialized_history_recovers_a_failed_file_from_the_first_partial_generation(
             .iter()
             .any(|r| matches!(r,QueryRow::Symbol(s) if s.name=="fixed"))
     );
-    assert_eq!(
-        sink.metadata
-            .ok_or("metadata")?
-            .history
-            .ok_or("history")?
-            .checkpoint,
-        "c2"
-    );
+    let metadata = sink.metadata.ok_or("metadata")?;
+    assert_eq!(metadata.generation, Some(initial.generation + 1));
+    assert_eq!(metadata.coverage.partial_files, 0);
     Ok(())
 }
 

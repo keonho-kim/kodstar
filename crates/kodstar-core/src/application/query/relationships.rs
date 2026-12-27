@@ -15,6 +15,7 @@ use crate::infrastructure::cache::paths::{encoding, path_from_bytes};
 use super::{reached, traversal::setup};
 
 const PREFETCH_AFTER: u64 = 128;
+const POINT_LOOKUP_LIMIT: usize = 128;
 
 pub(super) fn stream_relationships(
     connection: &Connection,
@@ -40,11 +41,30 @@ pub(super) fn stream_relationships(
     } else {
         "MIN(f.start_byte)"
     };
-    // Keep the membership check ahead of fact and endpoint lookups, even
-    // when SQLite chooses a sequential scan of the packed relationships.
+    // SQLite has no cardinality estimate for the temporary selection. For a few
+    // edges use the packed ID index. For a large selection let it scan blocks
+    // sequentially instead of repeatedly decoding the same block for each ID.
+    let selected: usize = connection.query_row(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM q_edges LIMIT ?1)",
+        [POINT_LOOKUP_LIMIT + 1],
+        |row| row.get(0),
+    )?;
+    if selected == 0 {
+        return Ok(());
+    }
+    let join = if selected <= POINT_LOOKUP_LIMIT
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relation_blocks LIMIT 1 OFFSET ?1)",
+            [selected],
+            |row| row.get::<_, bool>(0),
+        )? {
+        "CROSS JOIN"
+    } else {
+        "JOIN"
+    };
     let mut statement = connection.prepare(&format!(
         "SELECT {projection} FROM q_edges q
-         JOIN relationships r ON r.id=q.id
+         {join} q_links r ON r.id=q.id
          CROSS JOIN facts f ON f.id=r.fact_id
          CROSS JOIN query_nodes s ON s.id=r.source_id
          LEFT JOIN query_nodes t ON t.id=r.target_id

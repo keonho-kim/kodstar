@@ -6,7 +6,7 @@
 use crate::domain::diagnostics::{Error, Result};
 use rusqlite::Connection;
 
-pub(crate) fn verify(c: &Connection) -> Result<()> {
+pub(super) fn expected(c: &Connection) -> Result<()> {
     let sources = super::super::records::LAYOUTS
         .iter()
         .flat_map(|l| {
@@ -23,6 +23,11 @@ pub(crate) fn verify(c: &Connection) -> Result<()> {
         "CREATE TEMP TABLE atom_expected(id INTEGER PRIMARY KEY,refs INTEGER);
         INSERT INTO atom_expected SELECT id,count(*) FROM ({sources}) GROUP BY id;"
     ))?;
+    Ok(())
+}
+
+pub(crate) fn verify(c: &Connection) -> Result<()> {
+    expected(c)?;
     let invalid: bool = c.query_row(
         "SELECT EXISTS(SELECT id,refs FROM atom_expected EXCEPT SELECT id,refs FROM atoms)
         OR EXISTS(SELECT id,refs FROM atoms EXCEPT SELECT id,refs FROM atom_expected)",

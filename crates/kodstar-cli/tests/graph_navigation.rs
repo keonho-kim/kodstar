@@ -173,7 +173,7 @@ fn overview_identifies_cross_package_dependencies_and_import_cycles() -> TestRes
 }
 
 #[test]
-fn graph_diff_reports_retargeting_in_an_unchanged_caller() -> TestResult {
+fn refresh_retargets_an_unchanged_caller() -> TestResult {
     let project = Project::new()?;
     project.write("mod one; mod two; mod routing; use routing::run; fn caller() { run(); }\n")?;
     fs::write(project.root.join("one.rs"), "pub fn first() {}\n")?;
@@ -183,82 +183,36 @@ fn graph_diff_reports_retargeting_in_an_unchanged_caller() -> TestResult {
         "pub use crate::one::first as run;\n",
     )?;
     json(&project, &["init", "--format", "json"])?;
-    json(&project, &["history", "save", "before", "--format", "json"])?;
+    let target = |report: &Value| -> Option<String> {
+        report["results"]
+            .as_array()?
+            .iter()
+            .find(|row| row["relation"] == "calls")?["target"]["file"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let deps = ["deps", "main.rs", "caller", "--format", "json"];
+    assert_eq!(target(&json(&project, &deps)?).as_deref(), Some("one.rs"));
     fs::write(
         project.root.join("routing.rs"),
         "pub use crate::two::second as run;\n",
     )?;
-    json(&project, &["history", "save", "after", "--format", "json"])?;
-    let report = json(
-        &project,
-        &[
-            "history", "diff", "--graph", "--from", "before", "--to", "after", "--format", "json",
-        ],
-    )?;
-    let comparison = &report["history"]["comparison"];
-    assert_eq!(comparison["from"], "c1");
-    assert_eq!(comparison["to"], "c2");
-    assert!(comparison["before_coverage"].is_object());
-    assert!(comparison["after_coverage"].is_object());
-    let rows = report["results"].as_array().ok_or("graph diff rows")?;
-    assert!(
-        rows.iter().any(|row| {
-            row["kind"] == "graph_change"
-                && row["change"] == "retargeted"
-                && row["before"]["site"]["file"] == "main.rs"
-                && row["before"]["relation"] == "calls"
-                && row["before"]["target"]["file"] == "one.rs"
-                && row["after"]["target"]["file"] == "two.rs"
-        }),
-        "{report:#}"
-    );
-    // An unrelated historical query can replace the analysis slot while the comparison stays reusable.
-    json(
-        &project,
-        &["symbols", "main.rs", "--rev", "before", "--format", "json"],
-    )?;
-    let repeated = json(
-        &project,
-        &[
-            "history", "diff", "--graph", "--from", "before", "--to", "after", "--all", "--format",
-            "json",
-        ],
-    )?;
-    assert_eq!(report["generation"], repeated["generation"]);
-    assert_eq!(report["results"], repeated["results"]);
-
-    let reverse = json(
-        &project,
-        &[
-            "history", "diff", "--graph", "--from", "after", "--to", "before", "--format", "json",
-        ],
-    )?;
-    assert!(
-        reverse["results"]
-            .as_array()
-            .ok_or("reverse changes")?
-            .iter()
-            .any(|row| row["change"] == "retargeted"
-                && row["before"]["target"]["file"] == "two.rs"
-                && row["after"]["target"]["file"] == "one.rs")
-    );
+    assert_eq!(target(&json(&project, &deps)?).as_deref(), Some("two.rs"));
     Ok(())
 }
 
 #[test]
-fn explanation_links_document_evidence_from_the_queried_checkpoint() -> TestResult {
+fn explanation_links_document_evidence_after_edits() -> TestResult {
     let project = Project::new()?;
     project.write("// ADR: docs/design.md#review\nfn decision() {\n    let _ = \"RFC: docs/imagined.md\";\n}\n")?;
     fs::create_dir(project.root.join("docs"))?;
     let path = project.root.join("docs/design.md");
     fs::write(&path, "# Decision\n\n## Review\n")?;
     json(&project, &["init", "--format", "json"])?;
-    fs::write(&path, "# Decision\n\nNotes\n\n## Review\n")?;
-    for (flags, line) in [
-        (&["--no-refresh"][..], 3),
-        (&[][..], 5),
-        (&["--rev", "c1"][..], 3),
-    ] {
+    for (flags, line) in [(&["--no-refresh"][..], 3), (&["--verify"][..], 5)] {
+        if line == 5 {
+            fs::write(&path, "# Decision\n\nNotes\n\n## Review\n")?;
+        }
         let mut args = vec!["explain", "main.rs", "decision", "--format", "json"];
         args.extend(flags);
         let result = json(&project, &args)?;

@@ -1,7 +1,7 @@
-// Purpose: native VFS를 고정 체크포인트·입력 제외 정책에 제한하고 include 해시를 수집.
+// Purpose: native VFS를 고정 인벤토리·입력 제외 정책에 제한하고 include 해시를 수집.
 // Pattern: Input Adapter.
 // Usage: native session이 실행 수명 동안 소유.
-// Related: crates/kodstar-core/src/infrastructure/history/inputs/mod.rs, crates/kodstar-core/src/infrastructure/clang/mod.rs.
+// Related: crates/kodstar-core/src/infrastructure/inventory/inputs/mod.rs, crates/kodstar-core/src/infrastructure/clang/mod.rs.
 
 use crate::domain::{
     cancellation::Cancellation,
@@ -10,7 +10,7 @@ use crate::domain::{
 };
 use crate::infrastructure::{
     cache::paths::path_bytes,
-    history::{Snapshot, content::chunk_read::ReadWorkspace, inputs},
+    inventory::{Snapshot, View, inputs},
 };
 use kodstar_clang::{InputError, Inputs, Source};
 use rusqlite::OptionalExtension;
@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 mod catalog;
 
 pub(super) struct ProjectInputs {
-    pub connection: Rc<rusqlite::Connection>,
+    pub connection: Rc<View>,
     pub dependencies: BTreeMap<String, Observation>,
     pub failure: Option<Error>,
     pub limit_issue: Option<kodstar_clang::Issue>,
@@ -27,7 +27,6 @@ pub(super) struct ProjectInputs {
     max_file: usize,
     bytes: usize,
     budget: usize,
-    workspace: ReadWorkspace,
     catalog: catalog::Catalog,
 }
 
@@ -54,7 +53,6 @@ impl ProjectInputs {
             max_file,
             bytes: 0,
             budget,
-            workspace: ReadWorkspace::default(),
             catalog: catalog::Catalog::new(budget / 16),
         })
     }
@@ -108,7 +106,7 @@ impl ProjectInputs {
             ));
         }
         let bytes = if content {
-            Some(entry.read_in(self.max_file, &self.cancel, &mut self.workspace)?)
+            Some(entry.read(self.max_file, &self.cancel)?)
         } else {
             None
         };
@@ -120,7 +118,7 @@ impl ProjectInputs {
             return Ok(Source::Directory);
         }
         let Some(relative) = path.strip_prefix("/__kodstar_project/") else {
-            return Err(Error::not_found("native path outside checkpoint"));
+            return Err(Error::not_found("native path outside inventory"));
         };
         let mut normalized = std::path::PathBuf::new();
         for part in Path::new(relative).components() {
@@ -128,14 +126,14 @@ impl ProjectInputs {
                 std::path::Component::Normal(name) => normalized.push(name),
                 std::path::Component::CurDir => {}
                 std::path::Component::ParentDir if normalized.pop() => {}
-                _ => return Err(Error::not_found("native path escapes checkpoint")),
+                _ => return Err(Error::not_found("native path escapes inventory")),
             }
         }
         let relative = normalized
             .to_str()
             .ok_or_else(|| Error::not_found("unsupported native path encoding"))?;
         let path = normalized.as_path();
-        crate::infrastructure::history::paths::relative(path)?;
+        crate::infrastructure::inventory::paths::relative(path)?;
         if path
             .ancestors()
             .any(|p| self.exclude.iter().any(|g| g.is_match(p)))
@@ -148,7 +146,7 @@ impl ProjectInputs {
         if self.dependencies.get(relative) == Some(&Observation::Directory) {
             Ok(Source::Directory)
         } else {
-            Err(Error::not_found("native input is absent from checkpoint"))
+            Err(Error::not_found("native input is absent from inventory"))
         }
     }
 }
@@ -157,7 +155,7 @@ fn relative_name(path: &Path) -> String {
     path.to_string_lossy().chars().take(512).collect()
 }
 
-pub(crate) fn observe(connection: &Rc<rusqlite::Connection>, path: &Path) -> Result<Observation> {
+pub(crate) fn observe(connection: &Rc<View>, path: &Path) -> Result<Observation> {
     let mut reader = inputs::Reader::new(connection)?;
     match reader.get(path) {
         Ok(entry) => Ok(Observation::File(entry.content_hash())),

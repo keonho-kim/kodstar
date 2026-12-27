@@ -32,17 +32,18 @@ impl Export {
     }
 }
 
-// Only the spelling filter is shared. The resolver still checks scope and re-exports.
+// Index only export bindings for this resolution pass. Keep every declaration
+// so repeated spellings in different scopes remain independently selectable.
 pub(in crate::application::analysis::resolve) fn prepare_exports(
     c: &rusqlite::Connection,
 ) -> Result<bool> {
     c.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS resolution_exports(
-        file_id INTEGER,name_key INTEGER,PRIMARY KEY(file_id,name_key)) WITHOUT ROWID;
+        file_id INTEGER,name_key INTEGER,binding_id INTEGER,PRIMARY KEY(file_id,name_key,binding_id)) WITHOUT ROWID;
         DELETE FROM resolution_exports;",
     )?;
-    Ok(c.execute("INSERT OR IGNORE INTO resolution_exports
-        SELECT file_id,name_key FROM bindings_rows WHERE kind IN
+    Ok(c.execute("INSERT INTO resolution_exports
+        SELECT file_id,name_key,id FROM bindings_rows WHERE kind IN
         (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports'))",[])? > 0)
 }
 
@@ -70,12 +71,15 @@ impl Lookup<'_, '_> {
             return Ok(None);
         };
         let name_filter = if rust_key.is_some() {
-            "name_key_id IN (SELECT id FROM atoms WHERE value IN (?2,?3)) AND"
+            "e.name_key IN (SELECT id FROM atoms WHERE value IN (?2,?3)) AND"
         } else {
             ""
         };
-        let mut statement=self.connection.cached_prepare(&format!("SELECT file_id,scope_id,module_name,imported_name,start_byte,kind,name,type_name FROM bindings
-            WHERE {name_filter} file_id=?1 AND kind_id IN (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports')) AND (name=?2 OR name_key=?3) ORDER BY id LIMIT 2"))?;
+        let mut statement = self.connection.cached_prepare(&format!(
+            "SELECT b.file_id,b.scope_id,b.module_name,b.imported_name,b.start_byte,b.kind,b.name,b.type_name
+             FROM resolution_exports e CROSS JOIN bindings b ON b.id=e.binding_id
+             WHERE {name_filter} e.file_id=?1 AND (b.name=?2 OR b.name_key=?3) LIMIT 2"
+        ))?;
         let mut records = statement.query_map(params![file, head, rust_key], Export::read)?;
         let first = records.next().transpose()?;
         if records.next().transpose()?.is_some() {

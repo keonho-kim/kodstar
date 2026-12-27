@@ -52,6 +52,29 @@ fn shared_values_and_binary_keys_survive_incremental_collection() -> TestResult 
 }
 
 #[test]
+fn repeated_declarations_keep_distinct_callers_and_stable_logical_keys() -> TestResult {
+    let p = Project::new()?;
+    let source = "def target(): pass\n".to_owned() + &"def caller(): target()\n".repeat(17);
+    p.write("api.py", &source)?;
+    let callers = || -> Result<std::collections::BTreeSet<String>> {
+        let refs = p.query(Query::Refs {
+            selector: selector("api.py", "target"),
+        })?;
+        Ok(relationships(&refs)
+            .into_iter()
+            .filter(|edge| edge.relation == "calls" && edge.source.name == "caller")
+            .map(|edge| edge.source.logical_key.clone())
+            .collect())
+    };
+    p.build(false)?;
+    let keys = callers()?;
+    assert_eq!(keys.len(), 17);
+    p.build(true)?;
+    assert_eq!(callers()?, keys);
+    Ok(())
+}
+
+#[test]
 fn record_changes_are_atomic_and_referenced_atoms_cannot_be_removed() -> TestResult {
     let p = Project::new()?;
     p.write("api.py", "def target(): pass\ndef caller(): target()\n")?;

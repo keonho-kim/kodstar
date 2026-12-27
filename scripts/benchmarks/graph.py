@@ -87,17 +87,11 @@ def compare(arguments, directory, name, nodes, width, query):
     before = {label: {**indexed_results(homes[label]), **source_results(project)} for label in labels}
     if before["baseline"] != before["candidate"]:
         raise RuntimeError(f"{name}: independently built graph inputs differ")
-    storage = {label: measure_storage(project,home) for label,home in homes.items()}
+    storage = {label: measure_storage(home) for label,home in homes.items()}
     rows, warm_storage = [], {}
     for label in labels:
         run(getattr(arguments, label), project, homes[label], query + common)
-        warm_storage[label] = measure_storage(project, homes[label])
-        # A read-only history connection may leave its SQLite WAL index on disk.
-        # Report it separately. measure_storage rejects any non-empty WAL.
-        shm = project / ".kodstar/repository.sqlite-shm"
-        size = shm.stat().st_size if shm.is_file() else 0
-        warm_storage[label]["history_shm_bytes"] = size
-        warm_storage[label]["history_persistent_bytes"] = warm_storage[label]["history_bytes"] - size
+        warm_storage[label] = measure_storage(homes[label])
     for repeat in range(arguments.repeats):
         ordered = labels if repeat % 2 == 0 else tuple(reversed(labels))
         for label in ordered:
@@ -110,16 +104,14 @@ def compare(arguments, directory, name, nodes, width, query):
     after = {label: {**indexed_results(home), **source_results(project)} for label,home in homes.items()}
     if not identical or before != after:
         raise RuntimeError(f"{name}: output/order/summary or stored input mismatch")
-    if not arguments.independent_indexes:
-        for key in ("history_persistent_bytes", "cache_bytes"):
-            if warm_storage["baseline"][key] != warm_storage["candidate"][key]:
-                raise RuntimeError(f"{name}: candidate changed the warmed store footprint")
+    if not arguments.independent_indexes and warm_storage["baseline"]["cache_bytes"] != warm_storage["candidate"]["cache_bytes"]:
+        raise RuntimeError(f"{name}: candidate changed the warmed store footprint")
     medians = {label: {key: statistics.median(row[key] for row in rows if row["label"] == label)
                        for key in ("seconds", "rss_bytes")} for label in labels}
     return {"nodes": nodes, "edges": edges, "rows": rows, "medians": medians,
             "identical_output": identical, "index_unchanged": True, "storage": storage,
             "independent_indexes": arguments.independent_indexes, "warmed_storage": warm_storage,
-            "storage_after": {label: measure_storage(project,home) for label,home in homes.items()},
+            "storage_after": {label: measure_storage(home) for label,home in homes.items()},
             "time_reduction_percent": 100 * (1 - medians["candidate"]["seconds"] / medians["baseline"]["seconds"])}
 
 
@@ -138,6 +130,10 @@ def main():
         label: {"sha256": binary_digest(getattr(args, label)), "bytes": getattr(args, label).stat().st_size}
         for label in ("baseline", "candidate")}, "cases": {}}
     cases = [
+        ("impact_symbol", 1500, 2, ["impact", "part014.go", "n1499", "--depth", "1", "--relation", "calls"]),
+        ("impact_file", 500, 2, ["impact", "part004.go", "--relation", "calls"]),
+        ("short_path", 1500, 2, ["path", "part000.go::n0000", "part000.go::n0004", "--direction", "out"]),
+        ("direct_fanout", 1600, 0, ["related", "part000.go", "n0000", "--direction", "out", "--depth", "1", "--sites"]),
         ("related", 1500, 2, ["related", "part000.go", "n0000", "--direction", "out", "--transitive", "--sites"]),
         ("shared_path", 500, 24, ["path", "part000.go::n0000", "part004.go::n0499", "--direction", "out"]),
         ("bounded", 500, 24, ["related", "part000.go", "n0000", "--direction", "both", "--transitive", "--max-nodes", "83"]),

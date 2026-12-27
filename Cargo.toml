@@ -4,7 +4,7 @@ exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -14,7 +14,7 @@ kodstar-core = { path = "crates/kodstar-core" }
 kodstar-clang = { path = "crates/kodstar-clang" }
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-prost = "=0.14.6"
+prost = { version = "=0.14.6", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 # The SQLite bind-collector extension is version-specific.
 diesel = { version = "=2.4.1", default-features = false, features = ["sqlite", "i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
@@ -29,7 +29,6 @@ smol_str = "=0.3.7"
 string-interner = { version = "=0.20.0", default-features = false, features = ["std", "backends"] }
 roaring = "=0.12.0"
 petgraph = { version = "=0.8.3", default-features = false, features = ["std"] }
-similar = { version = "=3.2.1", default-features = false, features = ["std", "text"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "registry"] }
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
@@ -41,7 +40,6 @@ simdutf8 = "=0.1.5"
 encoding_rs = "=0.8.44"
 roxmltree = { git = "https://github.com/RazrFalcon/roxmltree", rev = "37931a222b691d9b07d0d50a35271443df753ffa" }
 crossbeam-channel = "=0.5.17"
-fastcdc = { version = "=5.0.0", default-features = false }
 tempfile = "=3.27.0"
 ignore = "0.4.33"
 globset = "0.4"

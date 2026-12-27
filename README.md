@@ -8,6 +8,8 @@ Find a definition, trace its callers, and check what a change might affect. KodS
 
 ## Install
 
+**Upgrading from 0.2.x?** Stop KodStar sessions and install over the existing binary. Running the old `uninstall` command can delete checkpoints. Keep any project-local `.kodstar/` directory private. The new version leaves it untouched.
+
 Download the [release archive](https://github.com/keonho-kim/kodstar/releases/latest) for macOS 26+ on Apple Silicon or Linux x86-64. Verify it against `SHA256SUMS`, extract it, and run this from the extracted directory.
 
 ```sh
@@ -15,6 +17,8 @@ Download the [release archive](https://github.com/keonho-kim/kodstar/releases/la
 ```
 
 Open a new terminal or use the PATH command printed by the installer. To build from source, see the [build guide](docs/development.md).
+
+For each project indexed by 0.2.x, run `kodstar cache clean --root .` and then `kodstar init` from its root with the new binary.
 
 ## Quick start
 
@@ -26,7 +30,7 @@ kodstar overview
 kodstar search checkout
 ```
 
-The first `init` asks for confirmation before saving local copies of tracked files in `.kodstar/`. Exclude sensitive files before you start.
+The first `init` asks you to confirm the project directory. KodStar keeps the index and file metadata under `~/.kodstar/`. It leaves your project files untouched. See [cache management](kodstar-spec.md#설정과-데이터-관리) if an existing index is incompatible.
 
 ## Trace a call
 
@@ -42,17 +46,16 @@ Suppose `checkout` calls `subtotal` in `src/cart.py`. Substitute the path and na
 
 Queries check saved files for changes by default. Use `--no-refresh` to read the stored index immediately, or run `kodstar watch` in a separate terminal to keep it up to date.
 
-## Review a change
+## Check the impact of a change
+
+Before editing, use `impact` to find code that depends on the file or a specific symbol. To narrow the results to direct callers, filter by relation and depth.
 
 ```sh
-kodstar history save before-edit
-# Edit subtotal and save the file.
-kodstar history diff
-kodstar impact --since before-edit
-kodstar symbols src/cart.py --rev before-edit
+kodstar impact src/cart.py
+kodstar impact src/cart.py subtotal --relation calls --depth 1
 ```
 
-Use `kodstar history` to list checkpoints. Reading a checkpoint with `--rev` leaves your working files untouched.
+After saving your edit, run the query again. Add `--verify` to check file contents. Impact results follow static relationships and may include code that never runs.
 
 ## Connect a tool
 
@@ -62,13 +65,13 @@ For scripts, run `kodstar refs src/cart.py subtotal --format json`. For an MCP c
 ["serve", "--protocol", "mcp", "--transport", "stdio", "--root", "/path/to/project"]
 ```
 
-The default MCP scope allows source diffs. Use [the integration guide](docs/integrations.md) to choose permissions or connect over HTTP.
+The default MCP scope, `current`, supports code queries and status checks. See [the integration guide](docs/integrations.md) for project management permissions and HTTP setup.
 
 Run `kodstar --help` or `kodstar refs --help` for more examples.
 
 ## Performance vs. Graphify
 
-On [523 Rust files](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fefe1c8a00e938591d0022435d/crates/kodstar-core/src), KodStar was **1.2× to 34.6× faster** than Graphify across four operations. Its peak RSS was **73.5% to 88.1% lower**.
+In an earlier benchmark using a **0.2.2-based build** on [523 Rust files](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fefe1c8a00e938591d0022435d/crates/kodstar-core/src), KodStar was **1.2× to 34.6× faster** than Graphify across four operations. Its peak RSS was **73.5% to 88.1% lower**.
 
 | Operation | KodStar time | Graphify time | Speedup | KodStar peak RSS | Graphify peak RSS | RSS reduction |
 |---|---:|---:|---:|---:|---:|---:|
@@ -77,7 +80,7 @@ On [523 Rust files](https://github.com/keonho-kim/kodstar/tree/8fb5d341e5dc68fef
 | Reindex after changing a constant in the function body | 23.4 ms | 808.5 ms | 34.6× | 20.8 MiB | 127.7 MiB | 83.7% |
 | Find a two-hop call path in the saved graph | 19.1 ms | 244.1 ms | 12.8× | 17.9 MiB | 67.6 MiB | 73.5% |
 
-We tested KodStar (`dist` build based on 0.2.2) and Graphify 0.9.130 (`--no-cluster`) on an Apple M1 Max. Both tools returned matching two-hop paths before and after each edit, though their graphs differ in scope.
+We tested the KodStar `dist` build and Graphify 0.9.130 (`--no-cluster`) on an Apple M1 Max. Both tools returned matching two-hop paths before and after each edit, though their graphs differ in scope.
 
 We measured CLI wall time and peak resident set size (RSS) separately. The table shows medians from six runs per tool, each with a fresh index and three path queries (18 queries total). Peak RSS is the highest sampled sum across the CLI and its workers. Shared pages can count more than once.
 

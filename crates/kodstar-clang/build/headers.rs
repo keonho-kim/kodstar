@@ -46,19 +46,26 @@ pub(super) fn generate(llvm: &Llvm) -> Result<(), Box<dyn std::error::Error>> {
                 notices.push(b'\n');
             }
         }
+        let digest = blake3::hash(&raw);
         identity.update(name.as_bytes());
-        identity.update(&blake3::hash(&raw).as_bytes()[..]);
+        identity.update(digest.as_bytes());
         if name.starts_with("system/") {
             system_identity.update(&(name.len() as u64).to_le_bytes());
             system_identity.update(name.as_bytes());
-            system_identity.update(blake3::hash(&raw).as_bytes());
+            system_identity.update(digest.as_bytes());
         }
         compression.push(&raw)?;
-        entries.push((name, raw.len()));
+        entries.push((name, raw.len(), digest));
     }
     let (dictionary, frames) = compression.finish();
-    std::fs::write(out.join("headers.dict"), dictionary)?;
-    for ((name, raw), compressed) in entries.into_iter().zip(frames) {
+    std::fs::write(out.join("headers.dict"), &dictionary)?;
+    let mut decoder = zstd::bulk::Decompressor::with_dictionary(&dictionary)?;
+    for ((name, raw, digest), compressed) in entries.into_iter().zip(frames) {
+        // Validate the frame with the dictionary that will actually ship.
+        let restored = decoder.decompress(&compressed, raw)?;
+        if restored.len() != raw || blake3::hash(&restored) != digest {
+            return Err(format!("header did not round-trip: {name}").into());
+        }
         index.push_str(&format!(
             "({name:?},{offset},{},{}),\n",
             compressed.len(),
@@ -68,16 +75,14 @@ pub(super) fn generate(llvm: &Llvm) -> Result<(), Box<dyn std::error::Error>> {
         offset += compressed.len();
     }
     index.push_str("]\n");
-    resources::verify_system(system_identity.finalize().to_hex().as_ref())?;
+    let system_id = system_identity.finalize().to_hex();
+    resources::verify_system(system_id.as_ref())?;
     std::fs::write(out.join("headers.rs"), index)?;
     std::fs::write(
         out.join("header-notices.zst"),
         zstd::bulk::compress(&notices, 9)?,
     )?;
-    println!(
-        "cargo:rustc-env=KODSTAR_CLANG_SYSTEM_ID={}",
-        system_identity.finalize().to_hex()
-    );
+    println!("cargo:rustc-env=KODSTAR_CLANG_SYSTEM_ID={system_id}");
     println!(
         "cargo:rustc-env=KODSTAR_CLANG_RESOURCE_ID={}",
         identity.finalize().to_hex()

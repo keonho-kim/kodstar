@@ -17,17 +17,6 @@ pub(super) fn begin(writer: &mut impl Write, metadata: &QueryMetadata) -> io::Re
                 .unwrap_or_else(|| "-".into()),
             metadata.freshness
         )?;
-        if let Some(state) = &metadata.history {
-            writeln!(
-                writer,
-                "branch {} | checkpoint {} | analysis {} | changed {} | tracked {}",
-                state.branch,
-                state.checkpoint,
-                state.analysis_checkpoint.as_deref().unwrap_or("-"),
-                state.changed_files,
-                state.tracked_files
-            )?;
-        }
     }
     let c = &metadata.coverage;
     if c.skipped_files > 0
@@ -54,7 +43,6 @@ pub(super) fn begin(writer: &mut impl Write, metadata: &QueryMetadata) -> io::Re
 
 pub(super) fn row(writer: &mut impl Write, row: &QueryRow) -> io::Result<()> {
     match row {
-        QueryRow::History(row) => super::history::row(writer, row),
         QueryRow::Overview(row) => super::overview::row(writer, row),
         QueryRow::Documentation(reference) => {
             write!(

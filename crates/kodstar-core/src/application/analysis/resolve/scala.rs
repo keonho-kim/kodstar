@@ -13,15 +13,19 @@ impl Lookup<'_, '_> {
         if self.language != Language::Scala || self.namespace == Namespace::Any {
             return Ok(());
         }
-        if self.namespace == Namespace::Types {
-            self.connection.cached_execute("DELETE FROM resolution_candidates WHERE id IN (
-                SELECT s.id FROM symbols s WHERE s.kind NOT IN ('class','trait','type','enum','struct','interface')
-                OR EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.kind IN ('scala_object','scala_given')))",[])?;
-        } else {
-            self.connection.cached_execute("DELETE FROM resolution_candidates WHERE id IN (
-                SELECT s.id FROM symbols s WHERE s.kind IN ('class','trait','type','enum','struct','interface')
-                AND NOT EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.kind IN ('scala_object','scala_given')))",[])?;
-        }
+        // Restrict the test to the current targets. A class and its companion
+        // can share an atom, but only the class belongs to the type namespace.
+        self.connection.cached_execute(
+            "DELETE FROM resolution_candidates WHERE EXISTS (
+               SELECT 1 FROM symbols_rows s WHERE s.id=resolution_candidates.id
+                 AND (s.kind_value IN (SELECT id FROM atoms
+                         WHERE value IN ('class','trait','type','enum','struct','interface'))
+                   AND NOT EXISTS (SELECT 1 FROM bindings_rows b
+                      WHERE b.file_id=s.file_id AND b.target_local=s.local_id
+                        AND b.kind IN (SELECT id FROM atoms WHERE value IN ('scala_object','scala_given'))))
+                 <> ?1)",
+            [self.namespace == Namespace::Types],
+        )?;
         Ok(())
     }
 
@@ -35,8 +39,9 @@ impl Lookup<'_, '_> {
             return Ok(());
         }
         let all_objects:bool=self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM resolution_candidates)
-            AND NOT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id
-              WHERE NOT EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.kind IN ('scala_object','scala_given')))",[],|r|r.get(0))?;
+            AND NOT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols_rows s ON s.id=c.id
+              WHERE NOT EXISTS(SELECT 1 FROM bindings_rows b WHERE b.file_id=s.file_id AND b.target_local=s.local_id
+                AND b.kind IN (SELECT id FROM atoms WHERE value IN ('scala_object','scala_given'))))",[],|r|r.get(0))?;
         if all_objects {
             self.members("apply")?;
             self.rule = "scala_object_apply";

@@ -24,7 +24,7 @@ fn cached_rows_exceeding_the_read_budget_return_a_limit_and_incomplete_summary()
     let read_config = project.directory.join("read.toml");
     fs::write(
         &read_config,
-        // Cover history/snapshot caches while keeping the combined symbol row above the read limit.
+        // Keep the combined symbol row above the read limit.
         "jobs = 1\nmax_file_bytes = 1048576\nmemory_budget = 12582912\nfact_batch_bytes = 512\nqueue_bytes = 1024\ndb_cache_bytes = 1024\n",
     )?;
     options.config = Some(read_config);

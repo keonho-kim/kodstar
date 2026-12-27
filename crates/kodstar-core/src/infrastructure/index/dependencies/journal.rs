@@ -3,8 +3,11 @@
 // Usage: resolve가 한 해석 세대 동안 기록하고 실제 조회에 앞서 필요한 근거만 SQL에 반영.
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/initial.rs, crates/kodstar-core/src/infrastructure/index/dependencies/publication.rs.
 
-use super::initial::Initial;
-use crate::domain::{cancellation::Cancellation, diagnostics::Result};
+use super::initial::{Initial, Ordered};
+use crate::domain::{
+    cancellation::Cancellation,
+    diagnostics::{Error, Result},
+};
 use crate::infrastructure::index::fixed::Budget;
 use rusqlite::{Connection, params};
 
@@ -129,9 +132,40 @@ impl<'conn> Journal<'conn> {
         self.flush()
     }
 
-    pub(crate) fn publish(mut self) -> Result<()> {
+    // Only owned evidence crosses the thread boundary. The writer retains
+    // the connection and joins the sorter before publishing or rolling back.
+    pub(crate) fn publish<T>(
+        mut self,
+        parallel: bool,
+        edges: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         self.flush()?;
-        super::publication::publish(self.connection, self.initial)?;
+        let Some(batch) = self.initial.take() else {
+            self.finish(None)?;
+            return edges();
+        };
+        if !parallel || !batch.worth_parallel() {
+            self.finish(Some(batch.order()?))?;
+            return edges();
+        }
+        let (ordered, result) = std::thread::scope(|scope| -> Result<_> {
+            let sorter = std::thread::Builder::new()
+                .name("kodstar-evidence".into())
+                .spawn_scoped(scope, move || batch.order())
+                .map_err(|e| Error::caused_by("start lookup evidence sorter", e))?;
+            let result = edges();
+            let ordered = sorter
+                .join()
+                .map_err(|_| Error::operation("lookup evidence sorter panicked"))?;
+            Ok((ordered?, result?))
+        })?;
+        self.finish(Some(ordered))?;
+        Ok(result)
+    }
+
+    fn finish(&self, ordered: Option<Ordered>) -> Result<()> {
+        let _span = tracing::info_span!("publish_dependencies").entered();
+        super::publication::publish(self.connection, ordered)?;
         self.connection
             .execute("DELETE FROM resolution_dependencies", [])?;
         Ok(())

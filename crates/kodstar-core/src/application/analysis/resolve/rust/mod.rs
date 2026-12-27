@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/domain/resolve/namespaces.rs, crates/kodstar-core/src/application/analysis/resolve/lexical.rs.
 
 pub(super) mod index;
-pub(super) mod lexical;
+pub(super) mod work;
 
 use crate::application::analysis::resolve::Lookup;
 use crate::domain::diagnostics::Result;
@@ -16,6 +16,16 @@ impl Lookup<'_, '_> {
     pub(in crate::application::analysis::resolve) fn rust_targets(&mut self) -> Result<()> {
         if self.language != Language::Rust || self.namespace == Namespace::Any {
             return Ok(());
+        }
+        if let Some(work) = &mut self.ram {
+            let index = work.catalog;
+            return work.restrict(|id| {
+                index.allows(
+                    id,
+                    self.namespace,
+                    !self.receiver && self.relation == "calls",
+                )
+            });
         }
         self.prepared.rust(params![
             self.namespace.as_str(),
@@ -47,8 +57,17 @@ impl Lookup<'_, '_> {
             return Ok(false);
         };
         let key = context.language.lookup_key(name.trim_end_matches('!'));
-        let count = self.connection.cached_execute(
-            "INSERT
+        let (count, conditional) = if let Some(work) = &mut self.ram {
+            let before = work.ids.len();
+            let mut conditional = false;
+            for (id, guarded) in work.catalog.macros(context.package_id, &key) {
+                work.add(id)?;
+                conditional |= guarded;
+            }
+            (work.ids.len() - before, conditional)
+        } else {
+            let count = self.connection.cached_execute(
+                "INSERT
             OR IGNORE INTO resolution_candidates
             SELECT s.id
             FROM symbols s
@@ -60,8 +79,11 @@ impl Lookup<'_, '_> {
             AND s.name_key=?1
             AND f.package=?2
             AND b.kind='rust_macro_export'",
-            params![key, context.package],
-        )?;
+                params![key, context.package],
+            )?;
+            let conditional: bool = count>0 && self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id JOIN bindings b ON b.file_id=s.file_id AND b.target_local=s.local_id WHERE b.kind='rust_macro_export' AND b.type_name IS NOT NULL)", [], |r| r.get(0))?;
+            (count, conditional)
+        };
         self.dependency(
             "rust_macro_export",
             &format!("{}:{key}", context.package),
@@ -70,7 +92,6 @@ impl Lookup<'_, '_> {
         if count == 0 {
             return Ok(false);
         }
-        let conditional: bool = self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id JOIN bindings b ON b.file_id=s.file_id AND b.target_local=s.local_id WHERE b.kind='rust_macro_export' AND b.type_name IS NOT NULL)", [], |r| r.get(0))?;
         self.candidate_only |= conditional;
         if conditional {
             self.reason = Some("macro_export is conditional and configuration was not evaluated");
@@ -88,12 +109,16 @@ impl Lookup<'_, '_> {
         if self.language != Language::Rust
             || self.namespace != Namespace::Macros
             || context.module != "crate"
-            || crate::application::analysis::resolve::namespaces::nearest_module(
-                self.connection,
-                context.id,
-                scope,
-            )?
-            .is_some()
+            || if let Some(work) = &self.ram {
+                work.catalog.nearest_module(context.id, scope)?.is_some()
+            } else {
+                crate::application::analysis::resolve::namespaces::nearest_module(
+                    self.connection,
+                    context.id,
+                    scope,
+                )?
+                .is_some()
+            }
         {
             return Ok(false);
         }
@@ -108,6 +133,10 @@ impl Lookup<'_, '_> {
     ) -> Result<bool> {
         if self.language != Language::Rust || self.namespace != Namespace::Macros {
             return Ok(false);
+        }
+        if self.ram.is_some() {
+            self.macro_owners(member)?;
+            return Ok(true);
         }
         let Some(saved) = self.save_candidates()? else {
             return Ok(true);

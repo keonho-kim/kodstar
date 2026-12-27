@@ -97,9 +97,9 @@ pub(crate) fn clear_file(connection: &super::cached::Sql<'_>, id: i64) -> Result
         return Ok(());
     }
     super::relations::remove_targets(connection, Some(id))?;
-    connection.cached_execute("DELETE FROM facts WHERE file_id=?1", [id])?;
-    connection.cached_execute("DELETE FROM bindings WHERE file_id=?1", [id])?;
-    connection.cached_execute("DELETE FROM symbols WHERE file_id=?1", [id])?;
+    connection.cached_execute("DELETE FROM facts_rows WHERE file_id=?1", [id])?;
+    connection.cached_execute("DELETE FROM bindings_rows WHERE file_id=?1", [id])?;
+    connection.cached_execute("DELETE FROM symbols_rows WHERE file_id=?1", [id])?;
     connection.cached_execute("DELETE FROM scopes WHERE file_id=?1", [id])?;
     Ok(())
 }

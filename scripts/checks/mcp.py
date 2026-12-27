@@ -4,11 +4,10 @@
 # Related: crates/kodstar-cli/src/mcp/mod.rs, scripts/release/package.py.
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import fcntl
 import json
-import sqlite3
 import os
 from pathlib import Path
 import select
@@ -70,30 +69,45 @@ def stdio(child, root):
     replies = [json.loads(line(child.stdout)) for _ in range(2)]
     results = {r["id"]: r["result"] for r in replies}
     schemas = {t["name"]: t["inputSchema"] for t in results[2]["tools"]}
-    assert len(schemas) == 7
+    assert set(schemas) == {"status", "overview", "search", "inspect", "impact", "trace"}
     assert schemas["status"]["properties"]["refresh"]["default"] == "none"
     inspect = schemas["inspect"]["properties"]
     assert inspect["refresh"]["default"] == "metadata"
     assert "calls" in inspect["relations"]["items"]["enum"]
     assert "undirected" not in inspect["direction"]["enum"]
-    assert "since" in schemas["impact"]["properties"]
+    assert "file" in schemas["impact"]["required"]
     rows = results[3]["structuredContent"]["results"]
     assert {row["name"] for row in rows} == {"one", "two"}
-    # A fresh request must wait. A stored read and cancellation must still get through.
-    with (root / ".kodstar/repository.lock").open("rb") as lock:
+    # Hold publication until we observe backpressure. A saved read still has spare workers.
+    [writer] = (root.parent / ".kodstar").glob("*/writer.lock")
+    with writer.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        send(request("tools/call", {"name": "overview", "arguments": {"refresh": "verify"}}, 4))
+        pending = set(range(10, 30))
+        for number in pending:
+            send(request("tools/call", {"name": "overview", "arguments": {"refresh": "verify"}}, number))
+
+        def expect_busy(reply):
+            pending.remove(reply["id"])
+            error = reply["result"]["structuredContent"]
+            assert error["code"] == "busy" and error["retryable"]
+
+        expect_busy(json.loads(line(child.stdout)))
         send(request("tools/call", INSPECT, 5))
         reply = json.loads(line(child.stdout))
-        assert reply["id"] == 5 and reply["result"]["structuredContent"]["results"] == rows
-        send({"jsonrpc": "2.0", "method": "notifications/cancelled",
-              "params": {"requestId": 4, "reason": "stop"}})
+        while reply["id"] != 5:
+            expect_busy(reply)
+            reply = json.loads(line(child.stdout))
+        assert reply["result"]["structuredContent"].get("results") == rows, reply
+        assert json.loads(reply["result"]["content"][0]["text"]) == reply["result"]["structuredContent"]
+        for number in pending:
+            send({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                  "params": {"requestId": number, "reason": "stop"}})
         send(request("tools/list", {}, 6))
         reply = json.loads(line(child.stdout))
-        if reply.get("id") == 4:
+        while reply.get("id") != 6:
+            pending.remove(reply["id"])
             assert "error" in reply or reply["result"].get("isError")
             reply = json.loads(line(child.stdout))
-        assert reply["id"] == 6
         child.stdin.close()
         assert child.wait(timeout=3) == 0
     return rows
@@ -105,7 +119,8 @@ def http(child, root, reference, admin=False):
     file = Path(path)
     assert file.stat().st_mode & 0o077 == 0
     tokens = json.loads(file.read_text())
-    assert len(set(tokens.values())) == (5 if admin else 3)
+    assert set(tokens) == ({"current", "write", "admin"} if admin else {"current"})
+    assert len(set(tokens.values())) == len(tokens)
 
     def post(method, params, access="current", extra=None, status=200, verb="POST"):
         headers = {"Accept": "application/json, text/event-stream",
@@ -145,13 +160,13 @@ def http(child, root, reference, admin=False):
         assert "uninstall" not in {tool["name"] for tool in post("tools/list", {}, "write")["tools"]}
         assert "uninstall" in {tool["name"] for tool in post("tools/list", {}, "admin")["tools"]}
         cleanup = {"name": "cache", "arguments": {"action": "clean", "all": True, "confirm": True}}
-        uninstall = {"name": "uninstall", "arguments": {"confirm": "remove_all_histories"}}
-        for scope in ("current", "history", "source", "write"):
+        uninstall = {"name": "uninstall", "arguments": {"confirm": "remove_kodstar"}}
+        for scope in ("current", "write"):
             assert post("tools/call", cleanup, scope)["isError"]
             assert post("tools/call", uninstall, scope)["isError"]
         assert post("tools/call", {"name": "uninstall"}, "admin")["isError"]
-        params = {"name": "history", "arguments": {"action": "save", "name": "web"}}
-        assert post("tools/call", params, "source")["isError"]
+        params = {"name": "init", "arguments": {"confirm": True}}
+        assert post("tools/call", params, "current")["isError"]
         assert post("tools/call", params, "write")["structuredContent"]["summary"]["complete"]
         params = {"name": "cache", "arguments": {"action": "list", "all": True}}
         assert post("tools/call", params, "admin")["structuredContent"]["results"]
@@ -164,22 +179,18 @@ def http(child, root, reference, admin=False):
     post("tools/list", {}, verb="GET", status=405)
     post("tools/list", {}, verb="DELETE", status=405)
     post("tools/call", {"name": "search", "arguments": {"name": "a"*65536}}, status=413)
-    current_guide = post("server/discover", {})["instructions"]
-    history_guide = post("server/discover", {}, "history")["instructions"]
-    assert "since" not in current_guide and "since" in history_guide
+    assert post("server/discover", {})["instructions"]
     current = {t["name"]: t["inputSchema"] for t in post("tools/list", {})["tools"]}
     assert len(current) == 6
     assert "file" in current["impact"]["required"]
-    assert "since" not in current["impact"]["properties"]
-    assert len(post("tools/list", {}, "history")["tools"]) == 7
+    assert post("tools/call", {"name": "impact", "arguments": {}})["isError"]
+    impact = post("tools/call", {"name": "impact", "arguments": {"file": "main.rs", "name": "one"}})
+    assert impact["structuredContent"]["summary"]["complete"]
     for args in [{"file": "../secret.rs"}, {"file": "outside.rs"}, {"root": ".."},
-                 {"file": "/etc/passwd"}, {"file": ".kodstar/repository.sqlite"},
-                 {"revision": "c1"}, {"limit": 0}, {"limit": 201}]:
+                 {"file": "/etc/passwd"}, {"file": ".kodstar/notes"},
+                 {"limit": 0}, {"limit": 201}]:
         params = {**INSPECT, "arguments": {**INSPECT["arguments"], **args}}
         assert post("tools/call", params)["isError"]
-    for scope, action in [("current", "list"), ("history", "diff")]:
-        params = {"name": "history", "arguments": {"action": action}}
-        assert post("tools/call", params, scope)["isError"]
     # An agent can correct a rejected request without receiving raw input in the error.
     for arguments, field in [
         ({"kind": "refs", "file": "main.rs"}, "name"),
@@ -218,19 +229,13 @@ def http(child, root, reference, admin=False):
     params = {"name": "overview", "arguments": {"refresh": "verify"},
               "_meta": {"progressToken": 7}}
     assert post("tools/call", params)["structuredContent"]["summary"]["complete"]
-    # Simulate a local checkout interrupted after recording its recovery marker.
-    with closing(sqlite3.connect(root / ".kodstar/repository.sqlite")) as db:
-        with db:
-            db.execute("INSERT INTO checkout(singleton,target) VALUES(1,1)")
-        for params in (INSPECT, {"name": "overview", "arguments": {}}):
-            result = post("tools/call", params)
-            assert result["structuredContent"]["code"] == "recovery_required"
-        assert db.execute("SELECT target FROM checkout").fetchone() == (1,)
-        with db:
-            db.execute("DELETE FROM checkout")
-            db.execute("UPDATE repository SET identity=?", ("a"*64,))
-        result = post("tools/call", INSPECT)
-        assert result["structuredContent"]["code"] == "operation_failed"
+    # A replacement directory at the original path is outside this server's binding.
+    root.rename(root.parent / "original")
+    root.mkdir()
+    (root / "main.rs").write_text("fn private_replacement() {}")
+    for params in (INSPECT, {"name": "overview", "arguments": {}}):
+        result = post("tools/call", params)
+        assert result["isError"] and "private_replacement" not in json.dumps(result)
     return file
 
 

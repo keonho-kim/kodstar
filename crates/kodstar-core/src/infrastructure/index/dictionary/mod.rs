@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/mod.rs.
 
 mod codec;
+pub(super) mod initial;
 mod large;
 pub(crate) mod retirement;
 mod verification;

@@ -27,7 +27,7 @@ fn scope_end_only_changes_preserve_relationships_and_refresh_all_scope_ends() ->
 
     p.write("api.php", &format!("{source}\n"))?;
     let changed = p.build(false)?;
-    assert_eq!(changed.history.as_ref().ok_or("history")?.checkpoint, "c2");
+    assert_eq!(changed.generation, initial.generation + 1);
     let c = Connection::open(Path::new(&changed.cache).join("index.sqlite"))?;
     postings::register(&c)?;
     assert_eq!(ids(&c)?, expected, "scope-only edit rebuilt relationships");

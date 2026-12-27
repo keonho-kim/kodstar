@@ -3,7 +3,8 @@
 // Usage: dictionary 공개·회수·virtual table이 같은 transaction에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/dictionary/routing/codec.rs, crates/kodstar-core/src/infrastructure/index/dictionary/mod.rs.
 
-mod codec;
+mod check;
+pub(super) mod codec;
 #[cfg(test)]
 mod tests;
 use rusqlite::{Connection, OptionalExtension, Result, functions::FunctionFlags, params};
@@ -94,12 +95,7 @@ pub(super) fn update(c: &Connection, block: i64, old: &[i64], new: &[i64]) -> Re
 }
 
 pub(crate) fn collect(c: &Connection) -> Result<()> {
-    let invalid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM dictionary_dirty_routes d JOIN dictionary_routes p ON p.id=d.id CROSS JOIN lookup_rows l ON l.route_group=p.id LEFT JOIN dictionary_blocks b ON b.id=kodstar_route_at(p.payload,(l.key_id-1)%128) WHERE b.id IS NULL)",[],|r|r.get(0))?;
-    if invalid {
-        return Err(rusqlite::Error::ModuleError(
-            "live lookup lost its dictionary route".into(),
-        ));
-    }
+    check::live_keys(c)?;
     c.execute("DELETE FROM dictionary_routes WHERE last_id=0", [])?;
     c.execute("DELETE FROM dictionary_dirty_routes", [])?;
     Ok(())

@@ -35,20 +35,12 @@ impl Lookup<'_, '_> {
             return Ok(Location::Project);
         }
         if let Some(include) = raw.strip_prefix("@erlang-include:") {
-            self.connection.cached_execute(
-                "DELETE FROM resolution_module_owners WHERE depth=?1",
-                [depth],
-            )?;
             if let Some(path) = normalize(parent, include) {
                 self.indexed_path(&path, PathKind::ErlangInclude, depth)?;
             }
             return Ok(Location::Project);
         }
         if let Some(include) = raw.strip_prefix("@include:") {
-            self.connection.cached_execute(
-                "DELETE FROM resolution_module_owners WHERE depth=?1",
-                [depth],
-            )?;
             if let Some(path) = normalize(parent, include) {
                 self.indexed_path(&path, PathKind::Include, depth)?;
             }
@@ -59,10 +51,6 @@ impl Lookup<'_, '_> {
             Language::JavaScript | Language::TypeScript
         );
         if javascript && !raw.starts_with('.') {
-            self.connection.cached_execute(
-                "DELETE FROM resolution_module_owners WHERE depth=?1",
-                [depth],
-            )?;
             if depth >= 32 {
                 self.reason = Some("package import mapping cycle/depth limit");
                 return Ok(Location::Project);

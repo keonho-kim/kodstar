@@ -1,11 +1,10 @@
 // Purpose: 같은 엔진에서 스캔 시작 전 도착한 동일 조건의 갱신을 공유한다.
 // Pattern: Single Flight.
 // Usage: 조회 준비가 등록하고 Context가 수집 직전에 닫고 공개 후 완료한다.
-// Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/execution/cached.rs.
+// Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/execution/commands.rs.
 
 use super::context::ProjectContext;
 use crate::application::workspace::SelectedProject;
-use crate::domain::history::HistoryState;
 use crate::{Cancellation, Error, ErrorKind, Refresh, Result};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -13,14 +12,14 @@ use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub(super) struct Published {
-    pub history: HistoryState,
+    pub token: String,
     pub generation: i64,
 }
 
 #[derive(Debug)]
 struct Entry {
     root: PathBuf,
-    repository: Option<String>,
+    identity: String,
     settings: [u8; 32],
     refresh: Refresh,
     clients: Arc<Mutex<Vec<Cancellation>>>,
@@ -50,7 +49,7 @@ impl Refreshes {
         cancel: &Cancellation,
     ) -> Result<Role> {
         let settings = *blake3::hash(
-            &serde_json::to_vec(&selected.settings)
+            &serde_json::to_vec(&(selected.auto_jobs, &selected.settings))
                 .map_err(|e| Error::caused_by("encode refresh settings", e))?,
         )
         .as_bytes();
@@ -59,7 +58,7 @@ impl Refreshes {
             .iter()
             .find(|e| {
                 e.root == selected.root
-                    && e.repository.as_deref() == cancel.expected_repository()
+                    && e.identity == selected.identity
                     && e.settings == settings
                     && e.refresh == refresh
             })
@@ -68,7 +67,7 @@ impl Refreshes {
             let clients = Arc::new(Mutex::new(vec![cancel.clone()]));
             let entry = Arc::new(Entry {
                 root: selected.root.clone(),
-                repository: cancel.expected_repository().map(str::to_owned),
+                identity: selected.identity.clone(),
                 settings,
                 refresh,
                 clients: clients.clone(),
@@ -132,11 +131,10 @@ impl Leader {
         let outcome = match result {
             Err(error) => Err((error.kind, error.to_string())),
             Ok(()) => project
-                .and_then(|p| p.report.as_ref())
-                .and_then(|report| {
+                .and_then(|p| {
                     Some(Published {
-                        generation: report.generation,
-                        history: report.history.clone()?,
+                        generation: p.report.as_ref()?.generation,
+                        token: p.selected.snapshot.as_ref()?.token().to_owned(),
                     })
                 })
                 .ok_or_else(|| {
@@ -176,10 +174,29 @@ mod tests {
             root: "/project".into(),
             cwd: "/project".into(),
             settings: Default::default(),
+            auto_jobs: false,
             snapshot: None,
-            history: None,
-            historical: false,
+            identity: "test".into(),
         };
+        // The default and an explicit two-worker cap have the same numeric
+        // settings, but only the former may widen a large initial load.
+        let automatic = SelectedProject {
+            auto_jobs: true,
+            ..project.clone()
+        };
+        let lead = table.join(&automatic, Refresh::Metadata, &Cancellation::default())?;
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let table = &table;
+            let fixed = &project;
+            scope.spawn(move || {
+                let role = table.join(fixed, Refresh::Metadata, &Cancellation::default());
+                let _ = send.send(role);
+            });
+            let independent = receive.recv_timeout(Duration::from_secs(5));
+            drop(lead);
+            assert!(matches!(independent, Ok(Ok(Role::Lead(_)))));
+        });
         let first = Cancellation::default();
         let second = Cancellation::default();
         let Role::Lead(leader) = table.join(&project, Refresh::Metadata, &first)? else {

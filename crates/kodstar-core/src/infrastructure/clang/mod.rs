@@ -1,4 +1,4 @@
-// Purpose: 체크포인트 native 입력·한 파일의 의미 결과·재추출 재사용 수명 소유.
+// Purpose: 인벤토리 native 입력·한 파일의 의미 결과·재추출 재사용 수명 소유.
 // Pattern: Native Adapter.
 // Usage: parser worker가 설정하고 C/C++ 파일 추출에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/clang/inputs.rs, crates/kodstar-core/src/infrastructure/clang/projection.rs.
@@ -14,7 +14,7 @@ use crate::domain::{
     languages::Language,
     native::Report,
 };
-use crate::infrastructure::history::Snapshot;
+use crate::infrastructure::inventory::Snapshot;
 use configuration::{context, database::Database};
 use kodstar_clang::{Analysis, Status};
 use std::{
@@ -139,7 +139,7 @@ impl Session {
         if let Some(error) = input.failure.take()
             && !matches!(error.kind, ErrorKind::Limit)
         {
-            return Err(Error::caused_by("read native checkpoint input", error));
+            return Err(Error::caused_by("read native inventory input", error));
         }
         if let Some(issue) = input.limit_issue.take() {
             analysis.issue = Some(issue)

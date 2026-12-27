@@ -131,7 +131,7 @@ pub(crate) fn remove(yes: bool, cancel: &Cancellation) -> Result<()> {
     }
     crate::confirmation::ask(
         &format!(
-            "Remove KodStar installation, managed PATH blocks, settings, caches, and ALL registered project checkpoint histories for {}? Original source files will remain.",
+            "Remove KodStar, managed PATH entries, settings and analysis caches for {}? Project files will remain.",
             home.display()
         ),
         yes,

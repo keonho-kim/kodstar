@@ -3,7 +3,7 @@
 // Usage: index 초기화와 문자열 무결성 검사가 같은 record 목록 사용.
 // Related: crates/kodstar-core/src/infrastructure/index/records/schema.rs, crates/kodstar-core/src/infrastructure/index/records/references.rs.
 
-mod references;
+pub(super) mod references;
 mod schema;
 use rusqlite::{Connection, Result};
 
@@ -76,10 +76,7 @@ END;"#,
  end_line INTEGER NOT NULL CHECK(end_line>0),end_column_byte INTEGER NOT NULL CHECK(end_column_byte>0),
  UNIQUE(file_id,local_id),FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id)
 );
-CREATE INDEX symbols_name ON symbols_rows(name_key,file_id,scope_id);
-CREATE INDEX symbols_qualified ON symbols_rows(qualified_id,file_id);
-CREATE INDEX symbols_owner ON symbols_rows(owner_id);
-CREATE INDEX symbols_identity ON symbols_rows(identity);"#,
+CREATE INDEX symbols_qualified ON symbols_rows(qualified_id,file_id);"#,
         atoms: &[
             "name",
             "name_key",
@@ -114,8 +111,6 @@ CREATE INDEX symbols_identity ON symbols_rows(identity);"#,
  FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id),
  FOREIGN KEY(file_id,target_local) REFERENCES symbols_rows(file_id,local_id)
 );
-CREATE INDEX bindings_lookup ON bindings_rows(file_id,scope_id,name_key,start_byte);
-CREATE INDEX bindings_target ON bindings_rows(file_id,target_local,kind);
 CREATE TRIGGER bindings_rows_namespace_insert BEFORE INSERT ON bindings_rows BEGIN
  SELECT CASE WHEN (SELECT value FROM atoms WHERE id=NEW.namespace) NOT IN ('any','type','value','macro','function','package') THEN RAISE(ABORT,'invalid binding namespace') END;
 END;
@@ -148,9 +143,7 @@ END;"#,
  line INTEGER NOT NULL CHECK(line>0),column_byte INTEGER NOT NULL CHECK(column_byte>0),
  end_line INTEGER NOT NULL CHECK(end_line>0),end_column_byte INTEGER NOT NULL CHECK(end_column_byte>0),
  FOREIGN KEY(file_id,scope_id) REFERENCES scopes(file_id,local_id)
-);
-CREATE INDEX facts_source ON facts_rows(source_id,relation);
-CREATE INDEX facts_file ON facts_rows(file_id,relation);"#,
+);"#,
         atoms: &["expression", "relation", "language", "condition"],
         digests: &[],
         expressions: &[],
@@ -163,9 +156,71 @@ pub(crate) fn create(c: &Connection) -> Result<()> {
     for layout in LAYOUTS {
         c.execute_batch(layout.sql)?;
     }
+    build_indexes(c)?;
     for layout in LAYOUTS {
         schema::create(c, layout)?;
         references::create(c, layout)?;
     }
     Ok(())
+}
+
+// Qualified names support overload numbering during extraction. All other
+// secondary indexes below can wait until the parser has populated the tables.
+const SECONDARY: &[(&str, &str)] = &[
+    ("symbols_name", "symbols_rows(name_key,file_id,scope_id)"),
+    ("symbols_owner", "symbols_rows(owner_id)"),
+    ("symbols_identity", "symbols_rows(identity)"),
+    (
+        "bindings_lookup",
+        "bindings_rows(file_id,scope_id,name_key,start_byte)",
+    ),
+    (
+        "bindings_target",
+        "bindings_rows(file_id,target_local,kind)",
+    ),
+    ("facts_source", "facts_rows(source_id,relation)"),
+    ("facts_file", "facts_rows(file_id,relation)"),
+];
+
+pub(crate) fn build_indexes(c: &Connection) -> Result<()> {
+    for (name, target) in SECONDARY {
+        c.execute_batch(&format!("CREATE INDEX {name} ON {target}"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn begin_load(c: &Connection, cache: usize, deferred: bool) -> Result<()> {
+    // One scanner and one writer share the three cache reservations. Leave
+    // one for the scanner and a quarter of one for temporary pages.
+    let kib = cache.min(8 << 20) * 7 / (4 * 1024);
+    c.pragma_update(Some("main"), "cache_size", -(kib as i64))?;
+    if deferred {
+        if c.is_autocommit() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        for (name, target) in SECONDARY {
+            let expected = format!("CREATE INDEX {name} ON {target}");
+            let valid: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+                 WHERE type='index' AND name=?1 AND sql=?2)",
+                [*name, &expected],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                return Err(rusqlite::Error::ModuleError(format!(
+                    "unexpected index definition for {name}"
+                )));
+            }
+            c.execute_batch(&format!("DROP INDEX main.{name}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn finish_load(c: &Connection, cache: usize) -> Result<()> {
+    // The bulk insert cache is no longer needed. SQLite also uses the main
+    // cache target to size each sorter for secondary indexes and publication.
+    let kib = cache.min(4 << 20) / 1024;
+    c.pragma_update(Some("main"), "cache_size", -(kib as i64))?;
+    c.release_memory()
 }

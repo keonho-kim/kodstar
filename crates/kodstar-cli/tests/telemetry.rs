@@ -52,7 +52,6 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
     let trace = String::from_utf8(init.stderr)?;
     for stage in [
         "prepare",
-        "capture",
         "extract",
         "resolve",
         "analysis",
@@ -62,7 +61,7 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
         assert!(trace.contains(stage), "missing {stage}: {trace}");
     }
     assert!(trace.contains("time.busy="));
-    assert!(trace.contains("Capturing source changes"));
+    assert!(trace.contains("Publishing index"));
     assert!(!trace.contains("PrivateSourceMarker"));
     let source = project.join("main.go");
     let args = [

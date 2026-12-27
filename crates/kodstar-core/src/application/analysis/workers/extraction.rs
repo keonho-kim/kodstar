@@ -50,9 +50,18 @@ pub(super) fn run(
         .map(crate::domain::facts::append::Probe::new);
     let (fingerprints, mut facts, positions) = {
         let mut fingerprint = Fingerprinter::default();
-        let window = fact_limit.min(65536);
-        let mut positions = super::super::positions::ScopeEnds::new(window / 4);
-        let mut replay = super::super::replay::Replay::new(window - window / 4);
+        // Fresh files cannot reuse prior positions. Spend the existing worker
+        // allowance on one transferable batch instead of extracting a second time.
+        let (window, positions_budget) = if work.previous.is_some() {
+            let window = fact_limit.min(65536);
+            (window - window / 4, window / 4)
+        } else {
+            (fact_limit.min(512 * 1024), 0)
+        };
+        let mut positions = super::super::positions::ScopeEnds::new(positions_budget);
+        let mut replay = super::super::replay::Replay::new(
+            window.min(fact_limit.saturating_sub(size_of::<super::super::events::Message>())),
+        );
         super::super::extraction::run(
             parser,
             &path,

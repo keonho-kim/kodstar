@@ -7,7 +7,7 @@ use crate::support::*;
 use kodstar_core::*;
 
 #[test]
-fn failed_file_is_visible_while_valid_results_and_history_remain_usable() -> TestResult {
+fn failed_file_is_visible_while_valid_results_remain_usable() -> TestResult {
     let p = Project::new()?;
     p.write("valid.rs", "fn target() {} fn caller() { target(); }")?;
     p.write("broken.php", "<?php ); // intentionally invalid fixture")?;
@@ -40,7 +40,7 @@ fn failed_file_is_visible_while_valid_results_and_history_remain_usable() -> Tes
     p.write("broken.php", "<?php function recovered() {}")?;
     let recovered = p.build(false)?;
     assert_eq!(recovered.coverage.failed_files, 0);
-    assert!(recovered.history.is_some());
+    assert_eq!(recovered.coverage.partial_files, 0);
     let full = p.build(true)?;
     assert_eq!(recovered.coverage.symbols, full.coverage.symbols);
     Ok(())

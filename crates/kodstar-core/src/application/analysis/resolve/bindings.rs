@@ -1,10 +1,11 @@
 // Purpose: Scope binding and lexical shadowing selection.
 // Pattern: Simple Module.
 // Usage: lexical expressions select their directly visible binding.
-// Related: crates/kodstar-core/src/application/analysis/resolve/lexical.rs, crates/kodstar-core/src/application/analysis/resolve/python/mod.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/scopes.rs, crates/kodstar-core/src/application/analysis/resolve/lexical.rs.
 
+use super::scopes::Lexical;
 use crate::application::analysis::resolve::{Binding, FileContext, Lookup};
-use crate::domain::diagnostics::Result;
+use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
 use rusqlite::params;
 
@@ -27,7 +28,19 @@ impl Binding {
     }
 }
 
-impl Lookup<'_, '_> {
+impl<'operation> Lookup<'_, 'operation> {
+    pub(super) fn preloaded_lexical(&self, file: i64) -> Result<Option<&'operation Lexical>> {
+        let Some(work) = &self.ram else {
+            return Ok(None);
+        };
+        let catalog = work.catalog;
+        catalog
+            .scopes
+            .file(file)
+            .map(Some)
+            .ok_or_else(|| Error::operation("Rust lookup has no file scope"))
+    }
+
     pub(super) fn binding(
         &mut self,
         context: &FileContext,
@@ -47,6 +60,7 @@ impl Lookup<'_, '_> {
         name: &str,
         key: &str,
     ) -> Result<Option<Binding>> {
+        let lexical = self.preloaded_lexical(context.id)?;
         let ruby_method=context.language==Language::Ruby && self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbols s WHERE s.id=?1 AND s.kind IN ('method','function'))",[self.source],|r|r.get::<_,bool>(0))?;
         let module = if context.language == Language::Elixir {
             crate::application::analysis::resolve::namespaces::nearest_module(
@@ -58,6 +72,7 @@ impl Lookup<'_, '_> {
         } else {
             None
         };
+        let kind = smol_str::format_smolstr!("scope:{}", self.namespace.as_str());
         for _ in 0..1025 {
             if let Some(target) = self.python_scope(context, scope, key)? {
                 let Some(target) = target else {
@@ -65,26 +80,26 @@ impl Lookup<'_, '_> {
                 };
                 scope = target;
             }
-            let binding = if let Some(result) = self.prepared.lexical.borrow().binding(
-                context.id,
+            let request = super::reuse::Key {
                 scope,
                 position,
-                key,
-                self.namespace.as_str(),
-            ) {
+                language: context.language.as_str(),
+                namespace: self.namespace.as_str(),
+                ruby_method,
+                name: key,
+            };
+            let binding = if let Some(data) = lexical {
+                data.binding(context.id, &request)
+                    .ok_or_else(|| Error::operation("Rust binding belongs to a different file"))?
+            } else if let Some(result) =
+                self.prepared.lexical.borrow().binding(context.id, &request)
+            {
                 result
             } else {
                 self.prepared.reuse.borrow_mut().binding(
                     self.connection.connection(),
                     context.id,
-                    super::reuse::Key {
-                        scope,
-                        position,
-                        language: context.language.as_str(),
-                        namespace: self.namespace.as_str(),
-                        ruby_method,
-                        name: key,
-                    },
+                    request,
                     || {
                         self.prepared.binding(
                             params![
@@ -103,8 +118,8 @@ impl Lookup<'_, '_> {
                 )?
             };
             self.dependency(
-                &format!("scope:{}", self.namespace.as_str()),
-                &format!("{}:{scope}:{key}", context.id),
+                &kind,
+                &smol_str::format_smolstr!("{}:{scope}:{key}", context.id),
                 binding.is_some(),
             )?;
             if let Some(binding) = binding {
@@ -161,16 +176,18 @@ impl Lookup<'_, '_> {
                     return Ok(Some(binding));
                 }
             }
-            let parent: Option<u32> =
-                if let Some(parent) = self.prepared.lexical.borrow().parent(context.id, scope) {
-                    parent
-                } else {
-                    self.connection.cached_row(
-                        "SELECT parent FROM scopes WHERE file_id=?1 AND local_id=?2",
-                        params![context.id, scope],
-                        |row| row.get(0),
-                    )?
-                };
+            let parent: Option<u32> = if let Some(data) = lexical {
+                data.parent(context.id, scope)
+                    .ok_or_else(|| Error::operation("missing Rust lexical scope"))?
+            } else if let Some(parent) = self.prepared.lexical.borrow().parent(context.id, scope) {
+                parent
+            } else {
+                self.connection.cached_row(
+                    "SELECT parent FROM scopes WHERE file_id=?1 AND local_id=?2",
+                    params![context.id, scope],
+                    |row| row.get(0),
+                )?
+            };
             match parent {
                 Some(parent) => scope = parent,
                 None => break,

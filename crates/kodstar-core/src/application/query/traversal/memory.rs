@@ -73,7 +73,7 @@ pub(super) fn run(
                 sql,
                 current,
                 visited,
-                (limits.maximum, target.is_some()),
+                (limits.maximum, target.is_some(), depth),
                 cancel,
                 summary,
                 |next, _| {

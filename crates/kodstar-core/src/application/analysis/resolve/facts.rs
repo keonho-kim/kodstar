@@ -3,6 +3,7 @@
 // Usage: resolve가 전체 또는 변경 범위를 선택해 한 분석 트랜잭션에서 실행한다.
 // Related: crates/kodstar-core/src/application/analysis/resolve/prepared.rs, crates/kodstar-core/src/application/analysis/resolve/publication.rs.
 
+use super::rust::index::atoms::Atoms;
 use super::{FileContext, Lookup, callable_values, context, inputs, prepared::Prepared};
 use crate::domain::{
     cancellation::Cancellation, diagnostics::Result, languages::Language, relations::RelationKind,
@@ -10,6 +11,10 @@ use crate::domain::{
 };
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::Statement;
+mod ordering;
+mod parallel;
+mod scan;
+use scan::Scan;
 
 struct Input {
     fact: i64,
@@ -29,23 +34,31 @@ enum Phase {
 }
 
 impl Phase {
-    fn query(self, full: bool) -> String {
+    fn query(self, full: bool, raw: bool) -> String {
         let selected = if full {
             ""
         } else {
-            "AND id IN (SELECT id FROM affected_facts)"
+            "AND f.id IN (SELECT id FROM affected_facts)"
         };
         let operator = match self {
             Self::Bases => "IN",
             Self::Remaining => "NOT IN",
         };
-        format!("SELECT id,file_id,scope_id,expression,relation,start_byte,source_id,language
-            FROM facts WHERE id>?1 {selected}
-            AND relation_id {operator} (SELECT id FROM atoms WHERE value IN ('inherits','implements','mixes_in'))
-            AND NOT (language_id IN (SELECT id FROM atoms WHERE value='go')
-                AND relation_id IN (SELECT id FROM atoms WHERE value='implements')
-                AND expression LIKE '@go-interface:%')
-            ORDER BY id LIMIT ?2")
+        let (source, filter) =
+            if raw {
+                // Index::load has proved that every atom-backed fact is Rust.
+                ("SELECT f.id,f.file_id,f.scope_id,f.expression,f.relation,f.start_byte,f.source_id
+              FROM facts_rows f", "")
+            } else {
+                ("SELECT f.id,f.file_id,f.scope_id,e.value,r.value,f.start_byte,f.source_id,l.value
+              FROM facts_rows f LEFT JOIN atoms e ON e.id=f.expression
+              LEFT JOIN atoms r ON r.id=f.relation LEFT JOIN atoms l ON l.id=f.language",
+             "AND NOT (l.value='go' AND r.value='implements' AND e.value LIKE '@go-interface:%')")
+            };
+        format!("{source} WHERE f.id>?1 AND f.id<=?3 {selected}
+            AND f.relation {operator} (SELECT id FROM atoms WHERE value IN ('inherits','implements','mixes_in'))
+            {filter}
+            ORDER BY f.id LIMIT ?2")
     }
 }
 
@@ -55,61 +68,86 @@ pub(super) fn run<'conn>(
     prepared: &mut Prepared<'conn>,
     merged: bool,
     full: bool,
+    jobs: usize,
     progress: &mut dyn FnMut(&Progress) -> Result<()>,
 ) -> Result<()> {
     let _span = tracing::info_span!("resolve_facts").entered();
-    prepared.begin_facts(full, cancel)?;
-    let budget = (connection.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 16)
-        .clamp(1024, 65536);
+    super::namespaces::prepare_jvm(connection)?;
+    prepared.reuse.get_mut().enable();
     let mut processed = 0u64;
-    let mut current: Option<FileContext> = None;
+    let mut memory = 0u64;
+
+    if merged || prepared.partial_sources.get() {
+        prepared.index = None;
+        prepared.buffer = None;
+    }
     for phase in [Phase::Bases, Phase::Remaining] {
-        // Member lookup can use the immutable index only once all bases are visible.
-        if phase == Phase::Remaining && full && !merged {
-            prepared.build_index(connection, cancel)?;
-        }
-        let mut facts = connection.cached_prepare(&phase.query(full))?;
-        let mut after = 0;
-        loop {
-            let batch = read_batch(&mut facts, after, budget)?;
-            if batch.is_empty() {
-                break;
+        if phase == Phase::Remaining {
+            if let Some(buffer) = prepared.buffer.as_mut() {
+                buffer.get_mut().finish_bases();
+            } else {
+                super::php::traits::prepare(connection, prepared, cancel)?;
             }
-            for item in batch {
+        }
+        let mut after = 0;
+        if let Some(index) = &prepared.index {
+            let atoms = index.atoms.as_ref();
+            let mut facts = connection.cached_prepare(&phase.query(full, atoms.is_some()))?;
+            let mut rows = facts.query([0i64, -1, i64::MAX])?;
+            let mut fallback = false;
+            while let Some(row) = rows.next()? {
                 cancel.check()?;
-                processed += 1;
-                after = item.fact;
-                if item.relation == RelationKind::References
-                    && documentation::reference(&item.expression).is_some()
-                {
-                    continue;
-                }
-                if current
-                    .as_ref()
-                    .is_none_or(|c| c.id != item.file || c.language != item.language)
-                {
-                    current = context(connection, item.file, Some(item.language))?;
-                    let lexical = prepared.lexical.get_mut();
-                    if item.language == Language::Rust {
-                        lexical.load(connection, item.file, prepared.lexical_limit)?;
-                    } else {
-                        *lexical = Default::default();
+                let item = Input::read(row, atoms)?;
+                let file = index.context(item.file)?;
+                if !item.documentation() {
+                    match item.resolve(connection, prepared, file, phase, false, true) {
+                        Ok(()) => memory += 1,
+                        Err(e) if super::rust::work::deferred(&e) => {
+                            fallback = true;
+                            break;
+                        }
+                        Err(e) => return Err(e),
                     }
                 }
-                if let Some(file) = &current {
-                    item.resolve(connection, prepared, file, phase, merged)?;
+                processed += 1;
+                after = item.fact;
+                if processed.is_multiple_of(128) {
+                    progress(&Progress::task(
+                        "resolve",
+                        file.path.to_string_lossy().into_owned(),
+                        Some(format!("{processed} facts checked")),
+                    ))?;
                 }
             }
-            if let Some(file) = &current {
-                prepared.journal.get_mut().flush()?;
-                progress(&Progress::task(
-                    "resolve",
-                    file.path.to_string_lossy().into_owned(),
-                    Some(format!("{processed} facts checked")),
-                ))?;
+            drop(rows);
+            if !fallback {
+                continue;
+            }
+            prepared.index = None;
+            if let Some(buffer) = prepared.buffer.take() {
+                buffer.into_inner().resume_sql(connection)?;
             }
         }
+        let scan = Scan {
+            phase,
+            merged,
+            full,
+            after,
+            end: i64::MAX,
+        };
+        let parallel = if phase == Phase::Remaining && full && jobs > 1 && after == 0 {
+            parallel::resolve(
+                connection, prepared, cancel, scan, jobs, processed, progress,
+            )?
+        } else {
+            None
+        };
+        processed = match parallel {
+            Some(n) => n,
+            None => scan.run(connection, prepared, cancel, processed, progress)?,
+        };
     }
+    tracing::info!(processed, memory, "relationship inputs");
     let reuse = prepared.reuse.get_mut();
     tracing::info!(
         binding_hits = reuse.hits,
@@ -120,6 +158,35 @@ pub(super) fn run<'conn>(
 }
 
 impl Input {
+    fn read(row: &rusqlite::Row<'_>, atoms: Option<&Atoms>) -> rusqlite::Result<Self> {
+        let (expression, relation, language) = match atoms {
+            Some(table) => (
+                table.get(row.get(3)?)?,
+                table.get(row.get(4)?)?,
+                Language::Rust,
+            ),
+            None => (
+                row.get_ref(3)?.as_str()?,
+                row.get_ref(4)?.as_str()?,
+                parse(row.get_ref(7)?.as_str()?, 7)?,
+            ),
+        };
+        Ok(Self {
+            fact: row.get(0)?,
+            file: row.get(1)?,
+            scope: row.get(2)?,
+            expression: expression.into(),
+            relation: parse(relation, 4)?,
+            position: row.get(5)?,
+            source: row.get(6)?,
+            language,
+        })
+    }
+
+    fn documentation(&self) -> bool {
+        self.relation == RelationKind::References
+            && documentation::reference(&self.expression).is_some()
+    }
     fn resolve<'conn>(
         &self,
         connection: &Connection<'conn>,
@@ -127,8 +194,11 @@ impl Input {
         file: &FileContext,
         phase: Phase,
         merged: bool,
+        in_memory: bool,
     ) -> Result<()> {
-        prepared.clear()?;
+        if !in_memory {
+            prepared.clear()?;
+        }
         let mut lookup = Lookup::new(
             connection,
             prepared,
@@ -138,6 +208,32 @@ impl Input {
             self.relation.as_str(),
             &self.expression,
         );
+        if in_memory {
+            // Other embedded languages and format-specific markers require
+            // their own SQL adapters. Never partially interpret such an input.
+            if (self.expression.starts_with('@')
+                && ![
+                    "@module:",
+                    "@impl:",
+                    "@local:",
+                    "@constructor:",
+                    "@result:",
+                    "@file:",
+                    "@package:",
+                    "@rootfile:",
+                    "@packagefile:",
+                ]
+                .iter()
+                .any(|prefix| self.expression.starts_with(prefix)))
+                || matches!(
+                    self.relation.as_str(),
+                    "http_request" | "renders" | "handles"
+                )
+            {
+                return Err(super::rust::work::fallback());
+            }
+            lookup.ram = prepared.index.as_ref().map(super::rust::work::Work::new);
+        }
         let scope = self.scope;
         let position = self.position;
         let expression = self.expression.as_str();
@@ -146,7 +242,7 @@ impl Input {
         if origin == callable_values::ValueOrigin::Unproven {
             return Ok(());
         }
-        match lookup.input(file, expression)? {
+        match lookup.input(file, expression, scope, position)? {
             inputs::Disposition::Discarded => return Ok(()),
             inputs::Disposition::Handled => {}
             inputs::Disposition::Unhandled => {
@@ -174,12 +270,13 @@ impl Input {
 fn read_batch(
     statement: &mut Statement<'_>,
     after: i64,
+    end: i64,
     budget: usize,
 ) -> rusqlite::Result<Vec<Input>> {
     let capacity = (budget / std::mem::size_of::<Input>()).clamp(1, 128);
     let mut batch = Vec::with_capacity(capacity);
     let mut bytes = batch.capacity() * std::mem::size_of::<Input>();
-    let mut rows = statement.query(rusqlite::params![after, capacity])?;
+    let mut rows = statement.query(rusqlite::params![after, capacity, end])?;
     while let Some(row) = rows.next()? {
         let expression = row.get_ref(3)?.as_str()?;
         let payload = expression.len();
@@ -187,16 +284,7 @@ fn read_batch(
         if !batch.is_empty() && bytes.saturating_add(payload) > budget {
             break;
         }
-        let item = Input {
-            fact: row.get(0)?,
-            file: row.get(1)?,
-            scope: row.get(2)?,
-            expression: expression.into(),
-            relation: parse(row, 4)?,
-            position: row.get(5)?,
-            source: row.get(6)?,
-            language: parse(row, 7)?,
-        };
+        let item = Input::read(row, None)?;
         bytes = bytes.saturating_add(payload);
         batch.push(item);
     }
@@ -204,10 +292,10 @@ fn read_batch(
 }
 
 fn parse<T: std::str::FromStr<Err = crate::domain::diagnostics::Error>>(
-    row: &rusqlite::Row<'_>,
+    value: &str,
     column: usize,
 ) -> rusqlite::Result<T> {
-    row.get_ref(column)?.as_str()?.parse().map_err(|e| {
+    value.parse().map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e))
     })
 }

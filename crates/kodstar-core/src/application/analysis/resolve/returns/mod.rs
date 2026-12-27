@@ -38,10 +38,20 @@ impl Lookup<'_, '_> {
         let property_only = source == ValueSource::Property;
         let fixture = source == ValueSource::Fixture;
         if depth >= 32 {
-            self.connection
-                .cached_execute("DELETE FROM resolution_candidates", [])?;
+            self.reset_targets()?;
             self.reason = Some("return type lookup depth limit");
             return Ok(());
+        }
+        if self.ram.is_some() {
+            let unknown = self.expand_types(Some(depth))?;
+            return self.finish_returns(unknown);
+        }
+        if !self.connection.cached_row(
+            "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return self.finish_returns(self.has_externals());
         }
         self.connection.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS resolution_returns(
@@ -152,6 +162,10 @@ impl Lookup<'_, '_> {
             "DELETE FROM resolution_return_results WHERE depth=?1",
             [depth],
         )?;
+        self.finish_returns(unknown)
+    }
+
+    fn finish_returns(&mut self, unknown: bool) -> Result<()> {
         self.clear_externals()?;
         self.rule = "explicit_return_or_constructor_type";
         if unknown {

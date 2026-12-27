@@ -86,6 +86,63 @@ fn kotlin_import_aliases_are_ast_names_even_when_they_contain_as() -> TestResult
 }
 
 #[test]
+fn kotlin_wildcards_preserve_external_alternatives_until_the_package_is_indexed() -> TestResult {
+    let p = Project::new()?;
+    p.write("Api.kt", "package api\nfun pick() {}\n")?;
+    p.write(
+        "First.kt",
+        "package app\nimport api.*\nimport remote.sdk.*\nfun first() { pick() }\n",
+    )?;
+    p.write(
+        "Last.kt",
+        "package app\nimport remote.sdk.*\nimport api.*\nfun last() { pick() }\n",
+    )?;
+    let callers = [("First.kt", "first"), ("Last.kt", "last")];
+    p.build(false)?;
+    for (file, caller) in callers {
+        let rows = p.query(Query::Explain {
+            selector: selector(file, caller),
+        })?;
+        let calls: Vec<_> = relationships(&rows)
+            .into_iter()
+            .filter(|e| e.relation == "calls")
+            .collect();
+        assert_eq!(calls.len(), 2, "{:?}", rows.rows);
+        assert!(calls.iter().all(|e| e.resolution == "ambiguous"));
+        assert!(
+            calls
+                .iter()
+                .any(|e| e.target.as_ref().is_some_and(|t| t.file == "Api.kt"))
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|e| e.external.as_deref() == Some("kotlin:module:remote::sdk::pick"))
+        );
+    }
+
+    // Package wildcards do not expose methods of a class inside that package.
+    p.write(
+        "Sdk.kt",
+        "package remote.sdk\nclass Client { fun pick() {} }\n",
+    )?;
+    p.build(false)?;
+    for (file, caller) in callers {
+        let rows = p.query(Query::Explain {
+            selector: selector(file, caller),
+        })?;
+        let calls: Vec<_> = relationships(&rows)
+            .into_iter()
+            .filter(|e| e.relation == "calls")
+            .collect();
+        assert_eq!(calls.len(), 1, "{:?}", rows.rows);
+        assert_eq!(calls[0].resolution, "resolved");
+        assert_eq!(calls[0].target.as_ref().ok_or("target")?.file, "Api.kt");
+    }
+    Ok(())
+}
+
+#[test]
 fn kotlin_escaped_local_bindings_shadow_the_same_unquoted_function_name() -> TestResult {
     let p = Project::new()?;
     p.write(

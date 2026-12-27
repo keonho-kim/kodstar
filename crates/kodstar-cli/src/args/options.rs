@@ -65,8 +65,7 @@ pub(super) fn project(command: Command, analysis: bool) -> Command {
                 .value_parser(positive)
                 .help("Maximum analysis input bytes per file")
                 .long_help(format!("Positive analysis input limit in bytes per file. Built-in default: {}; TOML configuration can \
-                    override it. Larger inputs are reported as skipped in analysis coverage; this does not discard \
-                    preserved source history.", defaults.max_file_bytes)),
+                    override it. Larger inputs are reported as skipped in analysis coverage.", defaults.max_file_bytes)),
         )
 }
 
@@ -104,9 +103,9 @@ pub(super) fn refresh(command: Command) -> Command {
         .arg(
             flag(
                 "no-refresh",
-                "Skip source checks, automatic checkpoints, and analysis refresh",
+                "Skip source checks and analysis refresh",
             )
-            .long_help("Read saved results without checking source changes, creating automatic checkpoints, or updating \
+            .long_help("Read saved results without checking source changes or updating \
                 analysis. Freshness is reported as not_checked. Analysis queries need a compatible committed \
                 cache. Conflicts with --verify.")
             .conflicts_with("verify"),
@@ -114,10 +113,7 @@ pub(super) fn refresh(command: Command) -> Command {
         .arg(flag(
             "verify",
             "Verify source content hashes during synchronization",
-        ).long_help("Check tracked file content hashes during current-state synchronization instead of relying only \
-            on metadata. This can capture changes and update analysis before the result is read. Conflicts \
-            with --no-refresh. Explicit checkpoint comparisons and --rev queries read stored sources instead \
-            of checking working files."))
+        ).long_help("Check file content hashes even when metadata matches. This can update analysis before the result is read. Conflicts with --no-refresh."))
 }
 
 pub(super) fn location(command: Command) -> Command {

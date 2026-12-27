@@ -1,4 +1,4 @@
-// Purpose: 엔진의 Rust 관계 구축·선언 변경과 저장 조회·동기화·이력 diff 측정.
+// Purpose: 엔진의 Rust 관계 구축·선언 변경과 저장 조회·동기화 측정.
 // Pattern: Benchmark Driver.
 // Usage: cargo bench -p kodstar-core --bench engine -- --noplot.
 // Related: crates/kodstar-core/src/application/engine.rs, docs/development.md.
@@ -27,31 +27,9 @@ impl Fixture {
             source.push_str("}\n");
         }
         fs::write(root.join("main.go"), source).unwrap();
-        let lines: Vec<_> = (0..1000)
-            .map(|n| format!("original line {n:04}\n"))
-            .collect();
-        fs::write(root.join("text.txt"), lines.concat()).unwrap();
         let engine = Engine::new(directory.path().join("cache")).unwrap();
         let options = ProjectOptions::new(root.clone());
         let cancel = Cancellation::default();
-        engine
-            .init(&options, InitOptions::default(), &cancel, &mut |_| Ok(()))
-            .unwrap();
-        let mut changed = lines;
-        changed[10] = "first edit\n".into();
-        changed[990] = "last edit\n".into();
-        fs::write(root.join("text.txt"), changed.concat()).unwrap();
-        engine
-            .history(
-                &options,
-                &HistoryRequest::Save {
-                    name: "edited".into(),
-                },
-                &cancel,
-                &mut Count(0),
-            )
-            .unwrap();
-        // Publish this checkpoint before timing unchanged synchronization.
         engine
             .init(&options, InitOptions::default(), &cancel, &mut |_| Ok(()))
             .unwrap();
@@ -120,21 +98,6 @@ fn engine(c: &mut Criterion) {
             );
         })
     });
-    let diff = HistoryRequest::Diff {
-        from: Some("c1".into()),
-        to: Some("c2".into()),
-        refresh: Refresh::None,
-    };
-    group.bench_function("diff_separated_1000", |b| {
-        b.iter(|| {
-            black_box(
-                fixture
-                    .engine
-                    .history(&fixture.options, &diff, &fixture.cancel, &mut Count(0))
-                    .unwrap(),
-            );
-        })
-    });
     group.bench_function("synchronize_unchanged", |b| {
         b.iter(|| {
             black_box(
@@ -190,7 +153,7 @@ fn rust_resolution(c: &mut Criterion) {
         .sample_size(10)
         .warm_up_time(Duration::from_millis(400))
         .measurement_time(Duration::from_secs(2));
-    // Each iteration uses a fresh history. Setup, mutation and cleanup are untimed.
+    // Each iteration uses a fresh index. Setup, mutation and cleanup are untimed.
     group.bench_function("initial", |b| {
         b.iter_batched_ref(
             rust_project,

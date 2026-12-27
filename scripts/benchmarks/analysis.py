@@ -1,4 +1,4 @@
-# Purpose: Compare macOS CLI binaries using isolated histories, caches and identical indexed results.
+# Purpose: Compare macOS CLI binaries using isolated caches and identical source and analysis results.
 # Pattern: Benchmark Driver.
 # Usage: python3 scripts/benchmarks/analysis.py --help; run after release builds without competing builds.
 # Related: crates/kodstar-core/src/infrastructure/index/schema.rs, docs/development.md.
@@ -43,7 +43,7 @@ def indexed_results(home):
     if len(indexes) != 1:
         raise RuntimeError("expected exactly one isolated benchmark index")
     # The owned child has exited and joined all work. No other actor uses this temporary cache.
-    # Immutable avoids creating WAL sidecars for this checkpointed, quiescent snapshot only.
+    # Immutable avoids creating WAL sidecars for this quiescent snapshot only.
     # Never ignore pending WAL pages or use this path against a live application cache.
     wal = indexes[0].with_name(indexes[0].name + "-wal")
     if wal.exists() and wal.stat().st_size:
@@ -113,7 +113,7 @@ def measure(binary, project, home, arguments):
     if resident is None:
         raise RuntimeError("macOS time did not report maximum RSS")
     return {"seconds": elapsed, "rss_bytes": int(resident[1]), "coverage": output["coverage"],
-            **measure_storage(project, home)}
+            **measure_storage(home)}
 
 
 def prepare_mutations(project):
@@ -213,7 +213,7 @@ def main():
     parser.add_argument("--body-replacement", nargs=2, metavar=("OLD", "NEW"), help="replace one source fragment and verify incremental/full equivalence")
     parser.add_argument("--declaration-edit", action="store_true", help="append a function and verify incremental/full equivalence")
     parser.add_argument("--lookup-contract-change", action="store_true",
-                        help="compare nine output/source hashes across binaries; still require all ten for edited incremental/full")
+                        help="omit lookup hashes across binaries, but still check them against a full rebuild after each edit")
     args = parser.parse_args()
     if args.lookup_contract_change and not (args.newline_edit or args.declaration_edit or args.body_replacement):
         parser.error("--lookup-contract-change requires an edit probe to verify the new dependency contract")
@@ -310,20 +310,20 @@ def main():
         runs = [run for run in report["runs"] if run["label"] == label]
         report["medians"][label] = {
             mode: {key: statistics.median(run[mode][key] for run in runs)
-                   for key in ["seconds", "rss_bytes", "history_bytes", "cache_bytes",
-                               "history_allocated_bytes", "cache_allocated_bytes"]}
+                   for key in ["seconds", "rss_bytes", "cache_bytes",
+                               "cache_allocated_bytes"]}
             for mode in ["init", "synchronize", "readonly"]
         }
         if args.mutations:
             report["medians"][label]["mutations"] = {
                 name: {key: statistics.median(run["mutations"][name][key] for run in runs)
-                       for key in ["seconds", "rss_bytes", "history_bytes", "cache_bytes"]}
+                       for key in ["seconds", "rss_bytes", "cache_bytes"]}
                 for name in expected_mutations
             }
         for name in expected_edits:
             report["medians"][label][name] = {
                 mode: {key: statistics.median(run[name][mode][key] for run in runs)
-                       for key in ["seconds", "rss_bytes", "history_bytes", "cache_bytes"]}
+                       for key in ["seconds", "rss_bytes", "cache_bytes"]}
                 for mode in ["incremental", "full"]
             }
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

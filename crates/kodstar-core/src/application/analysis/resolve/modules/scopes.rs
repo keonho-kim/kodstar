@@ -1,10 +1,10 @@
 // Purpose: 재귀 한도와 별개인 lookup 분기의 후보·module snapshot 수명 소유.
-// Pattern: Scoped Disk Staging.
+// Pattern: Scoped Staging.
 // Usage: module·재수출·다중 Python 파일 조회가 고유 scope를 빌리고 복원.
-// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs, crates/kodstar-core/src/application/analysis/resolve/python/exports.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs, crates/kodstar-core/src/application/analysis/resolve/rust/work.rs.
 
 use crate::application::analysis::resolve::Lookup;
-use crate::domain::diagnostics::Result;
+use crate::domain::diagnostics::{Error, Result};
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::params;
 
@@ -20,6 +20,14 @@ impl Lookup<'_, '_> {
         &mut self,
     ) -> Result<Option<usize>> {
         let scope = self.allocate_scope()?;
+        if let Some(work) = &mut self.ram {
+            if work.ids.is_empty() {
+                return Ok(None);
+            }
+            work.charge(4 * size_of::<(usize, Vec<i64>)>())?;
+            work.saved.push((scope, std::mem::take(&mut work.ids)));
+            return Ok(Some(scope));
+        }
         let count = self.connection.cached_execute(
             "INSERT INTO resolution_saved SELECT ?1,id FROM resolution_candidates",
             [scope],
@@ -33,10 +41,24 @@ impl Lookup<'_, '_> {
     }
 
     pub(in crate::application::analysis::resolve) fn restore_candidates(
-        &self,
+        &mut self,
         scope: Option<usize>,
     ) -> Result<()> {
         let Some(scope) = scope else { return Ok(()) };
+        if let Some(work) = &mut self.ram {
+            let (_, mut previous) = work
+                .saved
+                .pop()
+                .filter(|(id, _)| *id == scope)
+                .ok_or_else(|| Error::operation("candidate lookup scope order mismatch"))?;
+            if previous.len() > work.ids.len() {
+                std::mem::swap(&mut work.ids, &mut previous);
+            }
+            for id in previous {
+                work.add(id)?;
+            }
+            return Ok(());
+        }
         self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT id FROM resolution_saved WHERE lookup_scope=?1",[scope])?;
         self.connection.cached_execute(
             "DELETE FROM resolution_saved WHERE lookup_scope=?1",

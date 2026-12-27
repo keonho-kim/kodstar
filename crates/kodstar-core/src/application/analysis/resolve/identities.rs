@@ -38,17 +38,23 @@ pub(super) fn rebuild(c: &Connection) -> Result<()> {
 }
 
 pub(super) fn candidates(c: &Connection) -> Result<()> {
-    c.execute_batch(
-        "DELETE
-        FROM resolution_canonical; INSERT
-        OR IGNORE INTO resolution_canonical
-        SELECT g.canonical_id
-        FROM resolution_candidates r
-        JOIN symbol_identities g ON g.symbol_id=r.id; DELETE
-        FROM resolution_candidates; INSERT INTO resolution_candidates
-        SELECT id
-        FROM resolution_canonical;",
+    // Drive the lookup from this fact's candidates. Joining the UNION view
+    // used to enumerate every unaliased symbol, even for an empty candidate set.
+    c.cached_execute("DELETE FROM resolution_canonical", [])?;
+    let count = c.cached_execute(
+        "INSERT OR IGNORE INTO resolution_canonical
+         SELECT COALESCE(a.canonical_id,s.id)
+         FROM resolution_candidates r CROSS JOIN symbols_rows s ON s.id=r.id
+         LEFT JOIN symbol_aliases a ON a.symbol_id=r.id",
+        [],
     )?;
+    c.cached_execute("DELETE FROM resolution_candidates", [])?;
+    if count > 0 {
+        c.cached_execute(
+            "INSERT INTO resolution_candidates SELECT id FROM resolution_canonical",
+            [],
+        )?;
+    }
     Ok(())
 }
 

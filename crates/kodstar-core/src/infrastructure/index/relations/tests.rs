@@ -282,3 +282,48 @@ fn malformed_interval_ends_cannot_create_unbounded_logical_rows() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn full_graph_counts_external_resolutions_and_deduplicates_ambiguous_facts_across_blocks()
+-> crate::domain::diagnostics::Result<()> {
+    use super::super::{links, packed};
+    use crate::domain::relations::Resolution;
+    let c = Connection::open_in_memory()?;
+    parents(&c)?;
+    packed::register(&c)?;
+    c.execute_batch(SCHEMA)?;
+    c.execute_batch(links::SCHEMA)?;
+    c.execute_batch(
+        "INSERT INTO files_rows VALUES(1);
+         INSERT INTO symbols_rows VALUES(1),(2);
+         INSERT INTO relation_texts VALUES(1,'fixture');
+         WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<36)
+         INSERT INTO facts_rows SELECT n,1 FROM ids;",
+    )?;
+    let mut writer = Writer::new(&c)?;
+    for id in 1..=37 {
+        let edge = Relation {
+            id,
+            fact: id.min(36),
+            source: 1,
+            target: (id != 34 && id != 35).then_some(2),
+            external: (id == 34).then(|| "external".into()),
+            state: match id {
+                35 => Resolution::Unresolved,
+                36 | 37 => Resolution::Ambiguous,
+                _ => Resolution::Resolved,
+            },
+            rule: 1,
+            reason: None,
+        };
+        writer.store(id, 1, 1, &[edge])?;
+    }
+    let cancel = crate::Cancellation::default();
+    let counts = links::publish(&c, true, &cancel)?.ok_or_else(invalid)?;
+    assert_eq!((counts.resolved, counts.unresolved), (34, 2));
+    links::verify(&c)?;
+    // Sparse fact IDs must not require unbounded bitmap allocation.
+    c.execute("INSERT INTO facts_rows VALUES(?1,1)", [i64::MAX])?;
+    assert!(links::publish(&c, true, &cancel)?.is_none());
+    links::verify(&c)
+}

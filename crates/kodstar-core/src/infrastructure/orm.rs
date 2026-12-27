@@ -1,7 +1,7 @@
 // Purpose: Diesel의 SQLite 쿼리와 모델을 기존 트랜잭션의 연결에서 실행한다.
 // Pattern: SQLite Adapter.
-// Usage: 이력과 인덱스 저장소가 같은 연결의 잠금·임시 테이블·취소 훅을 유지한다.
-// Related: crates/kodstar-core/src/infrastructure/history/catalog.rs, crates/kodstar-core/src/infrastructure/index/metadata.rs.
+// Usage: 인덱스 저장소가 같은 연결의 잠금·임시 테이블·취소 훅을 유지한다.
+// Related: crates/kodstar-core/src/infrastructure/index/schema.rs, crates/kodstar-core/src/infrastructure/index/metadata.rs.
 
 use diesel::deserialize::{FromSql, Queryable};
 use diesel::query_builder::{Query, QueryBuilder, QueryFragment};
@@ -82,22 +82,4 @@ where
     let mut stmt = prepare(connection, &query)?;
     let mut rows = stmt.raw_query();
     decode::<T, Q::SqlType>(rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
-}
-
-pub(super) fn each<T, Q>(
-    connection: &Connection,
-    query: Q,
-    mut visit: impl FnMut(T) -> crate::domain::diagnostics::Result<()>,
-) -> crate::domain::diagnostics::Result<()>
-where
-    Q: Query + QueryFragment<Sqlite>,
-    T: Queryable<Q::SqlType, Sqlite>,
-    for<'a> T::Row: TryFrom<&'a Row<'a>, Error = rusqlite::Error>,
-{
-    let mut statement = prepare(connection, &query)?;
-    let mut rows = statement.raw_query();
-    while let Some(row) = rows.next()? {
-        visit(decode::<T, Q::SqlType>(row)?)?;
-    }
-    Ok(())
 }

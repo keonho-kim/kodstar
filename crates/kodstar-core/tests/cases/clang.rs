@@ -101,13 +101,21 @@ fn argument_only_edits_change_native_targets_without_rewriting_other_calls() -> 
 }
 
 #[test]
-fn compile_argument_changes_and_historical_queries_use_the_selected_checkpoint() -> TestResult {
+fn compile_argument_changes_retarget_overloads_and_match_full_analysis() -> TestResult {
     let p = Project::new()?;
     p.write("main.cpp", "int pick(int n){return n;}double pick(double n){return n;}int caller(){return int(pick(ARG));}")?;
     let config = r#"[{"directory":".","file":"main.cpp","arguments":["clang++","-DARG=1","-c","main.cpp"]}]"#;
     p.write("compile_commands.json", config)?;
-    let first = p.build(false)?;
-    let revision = first.history.as_ref().ok_or("history")?.checkpoint.clone();
+    p.build(false)?;
+    let initial = p.query(Query::Deps {
+        selector: selector("main.cpp", "caller"),
+    })?;
+    assert!(relationships(&initial).iter().any(|r| {
+        r.rule == "clang_semantic_call"
+            && r.target
+                .as_ref()
+                .is_some_and(|t| !t.signature.contains("double"))
+    }));
     p.write("compile_commands.json", &config.replace("ARG=1", "ARG=1.5"))?;
     let update = p.build(false)?;
     let rows = p.query(Query::Deps {
@@ -123,25 +131,6 @@ fn compile_argument_changes_and_historical_queries_use_the_selected_checkpoint()
         snapshot::normalized_index(&update)?,
         snapshot::normalized_index(&p.build(true)?)?
     );
-    let mut old = Collected::default();
-    p.engine.query(
-        &p.options(),
-        &Query::Deps {
-            selector: selector("main.cpp", "caller"),
-        },
-        &QueryOptions {
-            revision: Some(revision),
-            ..QueryOptions::default()
-        },
-        &Cancellation::default(),
-        &mut old,
-    )?;
-    assert!(relationships(&old).iter().any(|r| {
-        r.rule == "clang_semantic_call"
-            && r.target
-                .as_ref()
-                .is_some_and(|t| !t.signature.contains("double"))
-    }));
     Ok(())
 }
 

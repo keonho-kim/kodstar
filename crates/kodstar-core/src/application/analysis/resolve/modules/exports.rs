@@ -13,7 +13,15 @@ mod tests;
 
 fn candidate_name_guard(language: crate::domain::languages::Language) -> &'static str {
     use crate::domain::languages::Language;
-    if matches!(language, Language::Rust | Language::C | Language::Cpp) {
+    if matches!(
+        language,
+        Language::Rust
+            | Language::C
+            | Language::Cpp
+            | Language::Java
+            | Language::Kotlin
+            | Language::Swift
+    ) {
         "s.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?4)) AND"
     } else {
         ""
@@ -26,7 +34,7 @@ const EXPORT_SCOPE: &str = "EXISTS (
       SELECT b.scope_id,0 UNION ALL SELECT s.parent,p.depth+1 FROM scopes s JOIN parents p ON s.local_id=p.id
       WHERE s.file_id=b.file_id AND s.parent IS NOT NULL AND p.depth<1024
     ), nearest(id,kind) AS (
-      SELECT s.id,s.kind FROM symbols s JOIN parents p ON s.local_id=p.id
+      SELECT s.id,s.kind FROM parents p CROSS JOIN symbols s ON s.local_id=p.id
       WHERE s.file_id=b.file_id ORDER BY p.depth LIMIT 1
     ) SELECT 1 FROM nearest o WHERE
       (o.kind='file' AND NOT EXISTS(SELECT 1 FROM resolution_owner_snapshots n WHERE n.lookup_scope=m.lookup_scope AND n.file_id=b.file_id))
@@ -106,32 +114,35 @@ impl Lookup<'_, '_> {
             return Ok(());
         }
         let snapshot = self.snapshot_modules(depth)?;
-        let name_filter = if self.language == crate::domain::languages::Language::Rust {
-            "b.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?3)) AND"
+        let name_filter = if rust_key.is_some() {
+            "e.name_key IN (SELECT id FROM atoms WHERE value IN (?1,?3,'*')) AND"
         } else {
             ""
         };
-        let named: bool = self.connection.cached_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM bindings b JOIN resolution_module_snapshots m ON m.id=b.file_id
-             WHERE {name_filter} m.lookup_scope=?2 AND b.kind_id IN (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports')) AND (b.name=?1 OR b.name_key=?3) AND {EXPORT_SCOPE})"),
-            params![head, snapshot,rust_key],
-            |r| r.get(0),
-        )?;
-        let name_filter = if self.language == crate::domain::languages::Language::Rust {
-            "b.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?4,'*')) AND"
-        } else {
-            ""
-        };
+        // Rank *after* the owner check. A hidden named export must not
+        // suppress a visible star export. Preserve declaration order within a rank.
         let mut exports = self.connection.cached_prepare(&format!(
-            "SELECT b.file_id,b.scope_id,b.module_name,b.imported_name,b.start_byte,b.kind,b.name,b.type_name
-             FROM bindings b JOIN resolution_module_snapshots m ON m.id=b.file_id
-             WHERE {name_filter} m.lookup_scope=?2 AND b.kind_id IN (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports'))
-               AND (b.name=?1 OR b.name_key=?4 OR (?3=0 AND ?1<>'default' AND b.name='*')) AND {EXPORT_SCOPE} ORDER BY b.id"
+            "SELECT b.file_id,b.scope_id,b.module_name,b.imported_name,b.start_byte,b.kind,b.name,b.type_name,
+                    CASE WHEN b.name=?1 OR b.name_key=?3 THEN 0 ELSE 1 END AS fallback
+             FROM resolution_module_snapshots m
+             CROSS JOIN resolution_exports e ON e.file_id=m.id
+             CROSS JOIN bindings b ON b.id=e.binding_id
+             WHERE m.lookup_scope=?2 AND {name_filter}
+               (b.name=?1 OR b.name_key=?3 OR (?1<>'default' AND b.name='*'))
+               AND {EXPORT_SCOPE} ORDER BY fallback,b.id"
         ))?;
-        let records = exports.query_map(params![head, snapshot, named, rust_key], Export::read)?;
-        for record in records {
-            self.resolve_export(context, &record?, head, tail, depth)?;
+        let mut records = exports.query(params![head, snapshot, rust_key])?;
+        let mut named = false;
+        while let Some(row) = records.next()? {
+            let fallback: bool = row.get(8)?;
+            if named && fallback {
+                break;
+            }
+            named = !fallback;
+            self.resolve_export(context, &Export::read(row)?, head, tail, depth)?;
         }
+        drop(records);
+        drop(exports);
         self.rule = "explicit_module_export";
         self.release_modules(snapshot)?;
         self.component_default(head, depth)
@@ -162,7 +173,7 @@ impl Lookup<'_, '_> {
         Ok(())
     }
 
-    fn resolve_export(
+    pub(in crate::application::analysis::resolve) fn resolve_export(
         &mut self,
         context: &FileContext,
         record: &Export,
@@ -177,13 +188,20 @@ impl Lookup<'_, '_> {
             self.reason = Some("type-only export cannot establish a runtime value");
             return Ok(());
         }
-        let Some(target_context) = crate::application::analysis::resolve::context(
-            self.connection,
-            record.file,
-            Some(context.language),
-        )?
-        else {
-            return Ok(());
+        let loaded;
+        let target_context = if let Some(work) = &self.ram {
+            work.catalog.context(record.file)?
+        } else {
+            let Some(file) = crate::application::analysis::resolve::context(
+                self.connection,
+                record.file,
+                Some(context.language),
+            )?
+            else {
+                return Ok(());
+            };
+            loaded = file;
+            &loaded
         };
         if matches!(
             record.kind.as_str(),
@@ -195,7 +213,7 @@ impl Lookup<'_, '_> {
                 "exports"
             };
             if self
-                .binding(&target_context, record.scope, record.position, global)?
+                .binding(target_context, record.scope, record.position, global)?
                 .is_some()
             {
                 return Ok(());
@@ -210,7 +228,7 @@ impl Lookup<'_, '_> {
         {
             if let Some(local) = record.imported.as_deref() {
                 self.local_export(
-                    &target_context,
+                    target_context,
                     record.scope,
                     record.position,
                     local,
@@ -230,7 +248,7 @@ impl Lookup<'_, '_> {
                 imported.map_or_else(|| tail.to_owned(), |name| format!("{name}::{tail}"))
             });
             self.module(
-                &target_context,
+                target_context,
                 record.scope,
                 module,
                 qualified.as_deref().or(imported),
@@ -238,7 +256,7 @@ impl Lookup<'_, '_> {
             )?;
         } else if let Some(local) = &record.imported {
             self.local_export(
-                &target_context,
+                target_context,
                 record.scope,
                 record.position,
                 local,

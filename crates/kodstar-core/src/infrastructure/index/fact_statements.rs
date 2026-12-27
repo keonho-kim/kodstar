@@ -5,16 +5,18 @@
 
 use super::fixed::{Budget, Plan};
 use crate::domain::diagnostics::{Error, Result};
-use rusqlite::{Connection, ToSql};
+use crate::domain::facts::Scope;
+use rusqlite::{Connection, ToSql, params};
 use std::rc::Rc;
 
 const BATCH_ROWS: usize = 16;
+const SCOPE: &str = "INSERT INTO scopes(file_id,local_id,parent,start_byte,end_byte)";
 const BIND: &str = "INSERT INTO bindings_rows(file_id,scope_id,name,name_key,target_local,module_name,imported_name,type_name,kind,start_byte,end_byte,namespace)";
 const USAGE: &str = "INSERT INTO facts_rows(file_id,source_id,scope_id,expression,relation,condition,type_only,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)";
 
 pub(super) struct Statements<'conn> {
     budget: Rc<Budget<'conn>>,
-    pub(super) scope: Plan<'conn>,
+    pub(super) scope: Insert<'conn>,
     pub(super) definition: Plan<'conn>,
     pub(super) binding: Insert<'conn>,
     pub(super) usage: Insert<'conn>,
@@ -37,8 +39,7 @@ impl<'conn> Statements<'conn> {
             "prepared fact statements exceed the working-memory read budget",
         )?;
         Ok(Self {
-            scope: budget.prepare("INSERT INTO scopes(file_id,local_id,parent,start_byte,end_byte)
-            VALUES(?1,?2,?3,?4,?5)")?,
+            scope: Insert::new(&budget, SCOPE, 5)?,
             definition: budget.prepare("INSERT INTO symbols_rows(file_id,local_id,scope_id,syntax_key,name,name_key,syntax_qualified_name,syntax_kind,signature,condition,owner_id,exported,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)")?,
             binding: Insert::new(&budget, BIND, 12)?,
@@ -66,17 +67,39 @@ impl<'conn> Statements<'conn> {
         self.budget.remaining()
     }
 
-    pub(super) fn start_batches(&mut self, rows: usize) -> Result<()> {
-        if rows < BATCH_ROWS || self.binding.batch.is_some() || self.remaining() < 1 << 20 {
-            return Ok(());
+    pub(super) fn start_batches(&mut self, rows: usize) -> Result<bool> {
+        if rows < BATCH_ROWS {
+            return Ok(false);
         }
+        if self.scope.batch.is_some() {
+            return Ok(true);
+        }
+        if self.remaining() < 1 << 20 {
+            return Ok(false);
+        }
+        let scope = self.scope.prepare_batch(&self.budget)?;
         let binding = self.binding.prepare_batch(&self.budget)?;
         let usage = self.usage.prepare_batch(&self.budget)?;
         if self.remaining() >= self.budget.limit.div_ceil(2) {
+            self.scope.batch = Some(scope);
             self.binding.batch = Some(binding);
             self.usage.batch = Some(usage);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    pub(super) fn insert_scope(&mut self, file: i64, scope: &Scope, grouped: bool) -> Result<()> {
+        self.scope.push(
+            params![
+                file,
+                scope.local_id,
+                scope.parent,
+                scope.span.start_byte,
+                scope.span.end_byte
+            ],
+            grouped,
+        )
     }
 
     pub(super) fn flush(&mut self) -> Result<()> {
@@ -131,7 +154,7 @@ impl<'conn> Insert<'conn> {
         self.single.execute(row)
     }
 
-    fn flush(&mut self) -> Result<()> {
+    pub(super) fn flush(&mut self) -> Result<()> {
         if self.rows > 0
             && let Some(batch) = &self.batch
         {

@@ -13,9 +13,23 @@ impl Extractor<'_> {
     pub(super) fn type_use(
         &mut self,
         node: Node<'_>,
+        node_kind: &str,
         context: &Context,
         parent: Option<Node<'_>>,
     ) -> Result<()> {
+        let type_path = matches!(
+            node_kind,
+            "scoped_type_identifier" | "qualified_type" | "named_type" | "user_type"
+        );
+        if self.language == Language::Rust
+            && !type_path
+            && !matches!(
+                node_kind,
+                "identifier" | "type_identifier" | "qualified_identifier"
+            )
+        {
+            return Ok(());
+        }
         let declared = context.declaration_name == Some((node.start_byte(), node.end_byte()))
             || parent.is_some_and(|p| {
                 matches!(p.kind(), "type_parameter" | "type_parameter_declaration")
@@ -28,12 +42,10 @@ impl Extractor<'_> {
         if self.scala_type_use(node, context)? {
             return Ok(());
         }
-        let qualified = matches!(
-            node.kind(),
-            "scoped_type_identifier" | "qualified_type" | "named_type" | "user_type"
-        ) || node.kind() == "qualified_identifier"
-            && crate::infrastructure::parse::cxx::declarators::leaf(node).kind()
-                == "type_identifier";
+        let qualified = type_path
+            || node_kind == "qualified_identifier"
+                && crate::infrastructure::parse::cxx::declarators::leaf(node).kind()
+                    == "type_identifier";
         let part_of_type = parent.is_some_and(|p| {
             matches!(
                 p.kind(),
@@ -42,7 +54,7 @@ impl Extractor<'_> {
                 && crate::infrastructure::parse::cxx::declarators::leaf(p).kind()
                     == "type_identifier"
         });
-        let identifier_type = node.kind() == "identifier"
+        let identifier_type = node_kind == "identifier"
             && parent.is_some_and(|p| {
                 p.child_by_field_name("type")
                     .is_some_and(|n| n.id() == node.id())
@@ -51,7 +63,7 @@ impl Extractor<'_> {
                         (Language::Python, "type") | (Language::TypeScript, "type_annotation")
                     )
             });
-        if !part_of_type && (qualified || node.kind() == "type_identifier" || identifier_type) {
+        if !part_of_type && (qualified || node_kind == "type_identifier" || identifier_type) {
             self.usage(
                 context,
                 self.reference_text(node)?,
@@ -59,19 +71,18 @@ impl Extractor<'_> {
                 span(node),
             )?;
         }
-        if matches!(
-            node.kind(),
-            "annotation" | "marker_annotation" | "attribute"
-        ) && matches!(
-            self.language,
-            Language::Java | Language::CSharp | Language::Kotlin
-        ) && let Some(name) = node
-            .child_by_field_name("name")
-            .or_else(|| child_kind(node, &["identifier", "qualified_name", "user_type"]))
-            .or_else(|| {
-                child_kind(node, &["constructor_invocation"])
-                    .and_then(|n| child_kind(n, &["user_type"]))
-            })
+        if matches!(node_kind, "annotation" | "marker_annotation" | "attribute")
+            && matches!(
+                self.language,
+                Language::Java | Language::CSharp | Language::Kotlin
+            )
+            && let Some(name) = node
+                .child_by_field_name("name")
+                .or_else(|| child_kind(node, &["identifier", "qualified_name", "user_type"]))
+                .or_else(|| {
+                    child_kind(node, &["constructor_invocation"])
+                        .and_then(|n| child_kind(n, &["user_type"]))
+                })
         {
             self.usage(
                 context,
@@ -81,7 +92,7 @@ impl Extractor<'_> {
             )?;
         }
         if self.language == Language::Kotlin
-            && node.kind() == "navigation_expression"
+            && node_kind == "navigation_expression"
             && node
                 .named_children(&mut node.walk())
                 .last()

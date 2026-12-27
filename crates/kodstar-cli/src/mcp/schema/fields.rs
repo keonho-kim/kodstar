@@ -21,12 +21,12 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
     if tool == "uninstall" {
         add(
             "confirm",
-            Choice(&["remove_all_histories"]),
-            "Requires explicit approval to remove all registered histories.",
+            Choice(&["remove_kodstar"]),
+            "Requires explicit approval to uninstall KodStar and remove all analysis caches.",
         );
         return fields;
     }
-    if matches!(tool, "init" | "branch" | "cache" | "history") && access >= Access::Write {
+    if matches!(tool, "init" | "cache") {
         add(
             "confirm",
             Flag,
@@ -42,7 +42,7 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
         );
         return fields;
     }
-    if !matches!(tool, "watch" | "branch" | "cache") {
+    if !matches!(tool, "watch" | "cache") {
         add(
             "refresh",
             Choice(&["none", "metadata", "verify"]),
@@ -52,18 +52,12 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
     if tool != "status" {
         add("limit", Number(1, 200), "Row cap. Default 50.");
     }
-    if matches!(
-        tool,
-        "search" | "inspect" | "trace" | "impact" | "overview" | "history"
-    ) {
+    if matches!(tool, "search" | "inspect" | "trace" | "impact" | "overview") {
         add(
             "all",
             Flag,
             "Replaces limit. Still capped at 200 rows / 1 MiB.",
         );
-        if access >= Access::History && tool != "history" {
-            add("revision", Text, "Checkpoint ID or label to read.");
-        }
     }
     match tool {
         "watch" => add(
@@ -71,14 +65,6 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
             Number(1, 60),
             "Stop watching after this many seconds.",
         ),
-        "branch" => {
-            add(
-                "action",
-                Choice(&["list", "create", "switch", "delete"]),
-                "Only list omits name.",
-            );
-            add("name", Text, "KodStar branch name. Avoid checkpoint IDs.");
-        }
         "cache" => {
             let actions: &[_] = if access == Access::Admin {
                 add("all", Flag, "Apply list or clean to all projects.");
@@ -94,42 +80,7 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
             add(
                 "action",
                 Choice(actions),
-                "Clean preserves checkpoint history.",
-            );
-        }
-        "history" => {
-            let actions: &[_] = match access {
-                Access::Write | Access::Admin => {
-                    add(
-                        "name",
-                        Text,
-                        "Label for save. Use 1–128 ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit and avoid checkpoint IDs.",
-                    );
-                    add("revision", Text, "Checkpoint ID or label to restore.");
-                    add(
-                        "path",
-                        Text,
-                        "Limit restore to one project-relative path. Omitting it restores the whole checkpoint.",
-                    );
-                    &["list", "graph_diff", "diff", "save", "restore", "upgrade"]
-                }
-                Access::Source => &["list", "graph_diff", "diff"],
-                _ => &["list", "graph_diff"],
-            };
-            add(
-                "action",
-                Choice(actions),
-                "Only reads accept refresh (default metadata).",
-            );
-            add(
-                "from",
-                Text,
-                "Earlier checkpoint for a comparison. Supply both endpoints or neither.",
-            );
-            add(
-                "to",
-                Text,
-                "Later checkpoint. Omit refresh=verify for a fixed pair.",
+                "Clean removes inactive analysis caches and leaves project files untouched.",
             );
         }
         "search" => {
@@ -169,13 +120,6 @@ pub(super) fn for_tool(tool: &str, access: Access) -> Vec<Field> {
                 add("members", Flag, "Include members of the selected symbol.");
             } else {
                 add("name", Text, "Narrow file impact to one symbol.");
-                if access >= Access::History {
-                    add(
-                        "since",
-                        Text,
-                        "Changes since a checkpoint. Omit file, name, at and revision.",
-                    );
-                }
             }
         }
         _ => {}

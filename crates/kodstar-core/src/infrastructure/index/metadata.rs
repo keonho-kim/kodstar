@@ -10,7 +10,7 @@ use crate::domain::{
 };
 use crate::infrastructure::orm;
 use diesel::prelude::*;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 fn version(value: i64) -> Result<u32> {
     u32::try_from(value).map_err(|_| Error::operation("invalid index version"))
@@ -36,37 +36,9 @@ pub(super) fn initialize(c: &Connection, root: &[u8]) -> Result<()> {
 pub(crate) fn root(c: &Connection) -> Result<Vec<u8>> {
     Ok(orm::scalar(c, m::table.find(1).select(m::root))?)
 }
-pub(crate) fn generation(c: &Connection) -> Result<i64> {
-    Ok(orm::scalar(c, m::table.find(1).select(m::generation))?)
+pub(crate) fn source_token(c: &Connection) -> Result<Option<String>> {
+    Ok(orm::scalar(c, m::table.find(1).select(m::source_token))?)
 }
-pub(crate) fn checkpoint(c: &Connection) -> Result<Option<String>> {
-    Ok(orm::scalar(c, m::table.find(1).select(m::checkpoint))?)
-}
-pub(super) fn source(c: &Connection) -> Result<(Option<String>, Option<String>)> {
-    Ok(orm::one(
-        c,
-        m::table.find(1).select((m::repository, m::checkpoint)),
-    )?)
-}
-pub(crate) fn outcome(c: &Connection) -> Result<(Option<String>, Option<String>)> {
-    Ok(orm::one(
-        c,
-        m::table.find(1).select((m::checkpoint, m::last_error)),
-    )?)
-}
-
-pub(crate) fn environment(c: &Connection) -> Result<(String, u32, u32)> {
-    let (config, extraction, registry): (String, i64, i64) = orm::one(
-        c,
-        m::table.find(1).select((
-            m::config_hash,
-            m::extraction_version,
-            m::relation_registry_version,
-        )),
-    )?;
-    Ok((config, version(extraction)?, version(registry)?))
-}
-
 pub(crate) fn revision(c: &Connection) -> Result<(i64, u64, u32)> {
     let (generation, at, registry): (i64, i64, i64) = orm::one(
         c,
@@ -77,47 +49,24 @@ pub(crate) fn revision(c: &Connection) -> Result<(i64, u64, u32)> {
     Ok((generation, timestamp(at)?, version(registry)?))
 }
 
-// Read all the fields used to accept a stored project in one SQLite snapshot.
-pub(super) fn committed_source(c: &Connection) -> Result<(Option<String>, Option<String>)> {
-    let (generation, at, registry, repository, checkpoint): (
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-    ) = orm::one(
-        c,
-        m::table.find(1).select((
-            m::generation,
-            m::indexed_at,
-            m::relation_registry_version,
-            m::repository,
-            m::checkpoint,
-        )),
-    )?;
-    timestamp(at)?;
-    version(registry)?;
-    super::check_generation(generation)?;
-    Ok((repository, checkpoint))
+#[derive(Queryable)]
+pub(crate) struct Binding {
+    pub root_identity: Option<String>,
+    pub source_token: Option<String>,
+    pub generation: i64,
+    pub config: String,
+    pub error: Option<String>,
 }
 
-#[derive(Queryable)]
-pub(crate) struct Cached {
-    pub repository: Option<String>,
-    pub generation: i64,
-    pub checkpoint: Option<String>,
-    pub error: Option<String>,
-    pub config: String,
-}
-pub(crate) fn cached(c: &Connection) -> Result<Cached> {
+pub(crate) fn binding(c: &Connection) -> Result<Binding> {
     Ok(orm::one(
         c,
         m::table.find(1).select((
-            m::repository,
+            m::root_identity,
+            m::source_token,
             m::generation,
-            m::checkpoint,
-            m::last_error,
             m::config_hash,
+            m::last_error,
         )),
     )?)
 }
@@ -153,7 +102,8 @@ pub(crate) fn status(c: &Connection) -> Result<Status> {
 
 #[derive(Queryable)]
 pub(crate) struct Previous {
-    pub repository: Option<String>,
+    pub root_identity: Option<String>,
+    pub source_token: Option<String>,
     pub generation: i64,
     pub config: String,
     extraction: i64,
@@ -172,15 +122,16 @@ impl Previous {
     }
 }
 
-pub(crate) fn previous(c: &Connection, checkpoint: Option<&str>) -> Result<Previous> {
-    let current = m::checkpoint
-        .is(checkpoint)
+pub(crate) fn previous(c: &Connection, source_token: &str) -> Result<Previous> {
+    let current = m::source_token
+        .is(source_token)
         .and(m::last_update.eq("complete"))
         .and(m::last_error.is_null());
     Ok(orm::one(
         c,
         m::table.find(1).select((
-            m::repository,
+            m::root_identity,
+            m::source_token,
             m::generation,
             m::config_hash,
             m::extraction_version,
@@ -191,35 +142,21 @@ pub(crate) fn previous(c: &Connection, checkpoint: Option<&str>) -> Result<Previ
     )?)
 }
 
-pub(crate) fn matching(
+pub(crate) fn complete(
     c: &Connection,
-    repository: &str,
+    generation: i64,
     config: &str,
-    from: Option<String>,
-    to: String,
-) -> Result<Option<String>> {
-    let query = m::table
-        .find(1)
-        .filter(m::generation.gt(0))
-        .filter(m::last_update.eq("complete"))
-        .filter(m::last_error.is_null())
-        .filter(m::repository.eq(repository))
-        .filter(m::config_hash.eq(config))
-        .filter(m::extraction_version.eq(i64::from(super::EXTRACTION_VERSION)))
-        .filter(m::relation_registry_version.eq(i64::from(RELATION_REGISTRY_VERSION)))
-        .filter(m::checkpoint.eq_any([from, Some(to)]))
-        .select(m::checkpoint);
-    Ok(orm::scalar::<Option<String>, _>(c, query)
-        .optional()?
-        .flatten())
-}
-
-pub(crate) fn complete(c: &Connection, generation: i64, config: &str, at: u64) -> Result<()> {
+    at: u64,
+    token: &str,
+    root_identity: &str,
+) -> Result<()> {
     let time = i64::try_from(at).map_err(|_| Error::operation("index timestamp overflow"))?;
     orm::execute(
         c,
         diesel::update(m::table.find(1)).set((
             m::generation.eq(generation),
+            m::source_token.eq(token),
+            m::root_identity.eq(root_identity),
             m::config_hash.eq(config),
             m::indexed_at.eq(time),
             m::last_update.eq("complete"),
@@ -244,18 +181,6 @@ pub(crate) fn clear_error(c: &Connection) -> Result<()> {
             m::last_update.eq("complete"),
             m::last_error.eq(None::<&str>),
         )),
-    )?;
-    Ok(())
-}
-pub(crate) fn bind_source(
-    c: &Connection,
-    checkpoint: Option<&str>,
-    repository: Option<&str>,
-) -> Result<()> {
-    orm::execute(
-        c,
-        diesel::update(m::table.find(1))
-            .set((m::checkpoint.eq(checkpoint), m::repository.eq(repository))),
     )?;
     Ok(())
 }

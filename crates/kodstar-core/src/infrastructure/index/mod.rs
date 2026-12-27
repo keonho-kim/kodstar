@@ -18,8 +18,10 @@ mod fact_statements;
 mod facts;
 pub(crate) mod failures;
 pub(crate) mod fixed;
+pub(crate) mod idle;
 pub(crate) mod inert_inputs;
 pub(crate) mod invalidation;
+pub(crate) mod links;
 mod lisp_metadata;
 pub(crate) mod metadata;
 pub(crate) mod native;
@@ -27,10 +29,11 @@ mod packed;
 pub(crate) mod previous;
 pub(crate) mod ranked_terms;
 pub(crate) mod reader;
-mod records;
+pub(crate) mod records;
 pub(crate) mod relations;
 mod runtime;
 mod schema;
+pub(crate) mod snapshot;
 pub(crate) mod statistics;
 mod write;
 
@@ -47,44 +50,8 @@ pub(crate) use facts::{FactWriter, FileFacts};
 pub(crate) use runtime::{BusyScope, bind_wait, limit_reads};
 pub(crate) use write::{FileRecord, clear_file};
 
-pub(crate) const STORAGE_VERSION: u32 = 19;
+pub(crate) const STORAGE_VERSION: u32 = 20;
 pub(crate) const EXTRACTION_VERSION: u32 = 61;
-pub(crate) fn require_history(
-    connection: &Connection,
-    repository: &str,
-    checkpoint: Option<&str>,
-) -> Result<()> {
-    let (stored, source) = metadata::source(connection)?;
-    check_source(stored.as_deref(), source.as_deref(), repository, checkpoint)
-}
-
-pub(crate) fn check_source(
-    stored: Option<&str>,
-    source: Option<&str>,
-    repository: &str,
-    checkpoint: Option<&str>,
-) -> Result<()> {
-    if stored != Some(repository) || checkpoint.is_some_and(|id| source != Some(id)) {
-        return Err(Error::not_found(
-            "no matching analysis for this repository/checkpoint; retry without --no-refresh",
-        ));
-    }
-    Ok(())
-}
-pub(crate) fn require_stored(
-    c: &Connection,
-    repository: &str,
-    revision: Option<&str>,
-) -> Result<()> {
-    let (stored, source) = metadata::committed_source(c)?;
-    if revision.is_some() && source.as_deref() != revision {
-        return Err(Error::not_found(
-            "no cached analysis for this checkpoint; retry without --no-refresh",
-        ));
-    }
-    check_source(stored.as_deref(), source.as_deref(), repository, None)
-}
-
 const APPLICATION_ID: u32 = 0x4b535441;
 
 pub(crate) const SYMBOL_COLUMNS: &str = "
@@ -119,31 +86,7 @@ pub(crate) fn open(
     } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let mut connection = Connection::open_with_flags(path, flags)
         .map_err(|error| Error::caused_by(format!("open index {}", path.display()), error))?;
-    crate::infrastructure::index::bind_wait(&mut connection)?;
-    // Indexed lookups change keys on every row. Keep their plans stable across
-    // rebindings, including SQL run by virtual-table cursors on this handle.
-    connection.set_db_config(
-        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
-        true,
-    )?;
-    connection.pragma_update(None, "foreign_keys", true)?;
-    connection.pragma_update(None, "trusted_schema", false)?;
-    connection.pragma_update(None, "temp_store", "FILE")?;
-    display_path::register(&connection)?;
-    atoms::register(&connection)?;
-    dependencies::register(&connection)?;
-    packed::register_modules(&connection)?;
-    // Compact rows and disk staging share the budget with prepared lookups and block codecs.
-    let page_cache_bytes = if writable {
-        cache_bytes.div_ceil(4)
-    } else {
-        cache_bytes
-    };
-    let cache_kib = i64::try_from(page_cache_bytes.div_ceil(1024))
-        .map_err(|_| Error::argument("DB cache budget is too large"))?;
-    let temporary_kib = cache_kib / 4;
-    connection.pragma_update(Some("main"), "cache_size", -(cache_kib - temporary_kib))?;
-    connection.pragma_update(Some("temp"), "cache_size", -temporary_kib)?;
+    configure(&mut connection, writable, cache_bytes)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let application: u32 =
         connection.pragma_query_value(None, "application_id", |row| row.get(0))?;
@@ -158,6 +101,10 @@ pub(crate) fn open(
                 "unrecognized database in cache; refusing to modify it",
             ));
         }
+        // Larger pages reduce seeks and WAL frame overhead on fresh indexes.
+        // Existing databases retain their page size.
+        connection.pragma_update(None, "page_size", 8192)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
         let transaction = connection.transaction()?;
         schema::create(&transaction)?;
         metadata::initialize(&transaction, &path_bytes(root))?;
@@ -184,10 +131,13 @@ pub(crate) fn open(
 
 /// Install tracking before the first mutation. Repeated watch scans share the connection.
 pub(crate) fn prepare_write(connection: &Connection) -> Result<()> {
+    // A group cursor advances by page ID, independently of the file. The
+    // (group, file, id) index otherwise sorts all remaining files on every step.
+    connection
+        .execute_batch("CREATE INDEX IF NOT EXISTS lookup_pages_seek ON lookup_pages(group_id)")?;
     packed::prepare_changes(connection)?;
     connection.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS dictionary_retirements(id INTEGER PRIMARY KEY);
-            CREATE TEMP TRIGGER IF NOT EXISTS dictionary_retire_lookup BEFORE DELETE ON main.lookup_pages BEGIN
+            "CREATE TEMP TRIGGER IF NOT EXISTS dictionary_retire_lookup BEFORE DELETE ON main.lookup_pages BEGIN
                 INSERT OR IGNORE INTO dictionary_retirements SELECT first FROM kodstar_lookup_page_keys(OLD.payload,OLD.group_id*128+OLD.count-1);
             END;
             CREATE TEMP TRIGGER IF NOT EXISTS dictionary_retire_lookup_update BEFORE UPDATE OF payload ON main.lookup_pages WHEN OLD.payload<>NEW.payload BEGIN
@@ -260,4 +210,35 @@ pub(crate) fn hash_bytes(hash: &str) -> Result<[u8; 32]> {
     blake3::Hash::from_hex(hash)
         .map(|hash| *hash.as_bytes())
         .map_err(|e| Error::caused_by("invalid stored analysis digest", e))
+}
+
+fn configure(connection: &mut Connection, writable: bool, cache_bytes: usize) -> Result<()> {
+    bind_wait(connection)?;
+    // The snapshot reader needs sqlite_dbpage SELECT, never page writes.
+    connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    // Indexed lookups change keys on every row. Keep their plans stable across
+    // rebindings, including SQL run by virtual-table cursors on this handle.
+    connection.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG,
+        true,
+    )?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    connection.pragma_update(None, "trusted_schema", false)?;
+    connection.pragma_update(None, "temp_store", "FILE")?;
+    display_path::register(connection)?;
+    atoms::register(connection)?;
+    dependencies::register(connection)?;
+    packed::register_modules(connection)?;
+    // Compact rows and disk staging share the budget with prepared lookups and block codecs.
+    let page_cache_bytes = if writable {
+        cache_bytes.div_ceil(4)
+    } else {
+        cache_bytes
+    };
+    let cache_kib = i64::try_from(page_cache_bytes.div_ceil(1024))
+        .map_err(|_| Error::argument("DB cache budget is too large"))?;
+    let temporary_kib = cache_kib / 4;
+    connection.pragma_update(Some("main"), "cache_size", -(cache_kib - temporary_kib))?;
+    connection.pragma_update(Some("temp"), "cache_size", -temporary_kib)?;
+    Ok(())
 }

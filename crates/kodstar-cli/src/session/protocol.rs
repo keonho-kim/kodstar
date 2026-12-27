@@ -38,12 +38,12 @@ pub(super) struct Rejected {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WireRequest {
+struct WireRequest<'a> {
     protocol_version: u32,
     id: Id,
     method: String,
-    #[serde(default)]
-    params: Option<Box<RawValue>>,
+    #[serde(default, borrow)]
+    params: Option<&'a RawValue>,
 }
 
 #[derive(Default, Deserialize)]
@@ -87,13 +87,6 @@ struct QueryParameters {
     options: OptionsInput,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HistoryParameters {
-    #[serde(default)]
-    project: ProjectInput,
-    request: kodstar_core::HistoryRequest,
-}
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ProjectParameters {
@@ -133,42 +126,44 @@ struct RequestId {
 }
 
 pub(super) fn decode(frame: &[u8], cwd: &Path) -> std::result::Result<Request, Rejected> {
-    // Recovery reads only the bounded ID. The full typed parse still rejects duplicate and unknown fields.
-    let id = serde_json::from_slice::<RequestId>(frame)
-        .ok()
-        .map(|header| header.id)
-        .filter(|id| match id {
-            Id::Text(text) => !text.is_empty() && text.len() <= 256,
-            Id::Number(_) => true,
-        });
-    let wire: WireRequest = serde_json::from_slice(frame).map_err(|error| Rejected {
-        id: id.clone(),
+    let valid_id = |id: &Id| match id {
+        Id::Text(text) => !text.is_empty() && text.len() <= 256,
+        Id::Number(_) => true,
+    };
+    // A malformed envelope can still carry a unique ID for the error reply.
+    let wire: WireRequest<'_> = serde_json::from_slice(frame).map_err(|error| Rejected {
+        id: serde_json::from_slice::<RequestId>(frame)
+            .ok()
+            .map(|header| header.id)
+            .filter(valid_id),
         error: argument("invalid request fields", error),
     })?;
-    if wire.protocol_version != 2 || id.is_none() {
+    if wire.protocol_version != 2 || !valid_id(&wire.id) {
         return Err(Rejected {
-            id,
+            id: Some(wire.id).filter(valid_id),
             error: Error::argument(
                 "expected protocol_version 2 and an integer or 1..256-byte string id",
             ),
         });
     }
-    let operation = operation(&wire.method, wire.params, cwd).map_err(|error| Rejected {
-        id: id.clone(),
-        error,
-    })?;
-    Ok(Request {
-        id: wire.id,
-        operation,
-    })
+    match operation(&wire.method, wire.params, cwd) {
+        Ok(operation) => Ok(Request {
+            id: wire.id,
+            operation,
+        }),
+        Err(error) => Err(Rejected {
+            id: Some(wire.id),
+            error,
+        }),
+    }
 }
 
-fn parameters<T: serde::de::DeserializeOwned>(value: Option<Box<RawValue>>) -> Result<T> {
-    serde_json::from_str(value.as_deref().map_or("{}", RawValue::get))
+fn parameters<T: serde::de::DeserializeOwned>(value: Option<&RawValue>) -> Result<T> {
+    serde_json::from_str(value.map_or("{}", RawValue::get))
         .map_err(|error| argument("invalid method parameters", error))
 }
 
-fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<Operation> {
+fn operation(method: &str, params: Option<&RawValue>, cwd: &Path) -> Result<Operation> {
     let (project, command) = match method {
         "cancel" => return Ok(Operation::Cancel(parameters::<Cancel>(params)?.request_id)),
         "shutdown" => {
@@ -196,13 +191,6 @@ fn operation(method: &str, params: Option<Box<RawValue>>, cwd: &Path) -> Result<
             (
                 params.project.options(cwd),
                 Command::Query(Box::new(query::parse(params.query, params.options)?)),
-            )
-        }
-        "history" => {
-            let params: HistoryParameters = parameters(params)?;
-            (
-                params.project.options(cwd),
-                Command::History(params.request),
             )
         }
         "status" | "doctor" => {

@@ -20,7 +20,8 @@ pub(in crate::application::analysis::resolve) fn validate(
         [],
     )?;
     let present: bool = c.cached_row(
-        "SELECT EXISTS(SELECT 1 FROM bindings WHERE kind='native_macro_requirement')",
+        "SELECT EXISTS(SELECT 1 FROM atoms a CROSS JOIN bindings_rows b ON b.kind=a.id
+                 WHERE a.value='native_macro_requirement')",
         [],
         |row| row.get(0),
     )?;

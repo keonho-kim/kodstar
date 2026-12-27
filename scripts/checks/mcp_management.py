@@ -1,10 +1,9 @@
 # Purpose: Verify project writes and administrative MCP calls only in a disposable installation.
 # Pattern: Protocol Integration Test.
-# Usage: python3 -B scripts/checks/mcp_management.py path/to/kodstar
-# Related: scripts/checks/mcp.py, crates/kodstar-cli/src/mcp/tools.rs.
+# Usage: package.py supplies an isolated install or run this file with a binary path.
+# Related: scripts/checks/mcp.py, scripts/release/package.py, crates/kodstar-cli/src/mcp/tools.rs.
 
-from contextlib import closing, contextmanager
-import sqlite3
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -48,52 +47,33 @@ def check(binary, root, home, env):
     with session(binary, root, env, "write") as call:
         assert "confirm" in call("init", fail=True)["message"]
         assert not (root / ".kodstar").exists()
-        assert call("init", confirm=True)["metadata"]["history"]["checkpoint"] == "c1"
+        assert call("init", confirm=True)["metadata"]["generation"] == 1
+        assert not (root / ".kodstar").exists()
         call("inspect", kind="symbols", file="main.rs", all=True, limit=1, fail=True)
         assert call("inspect", kind="symbols", file="main.rs", all=True)["results"]
-        assert "name" in call("history", action="save", fail=True)["message"]
-        call("history", action="save", name="stable")
-        assert "to" in call("history", action="graph_diff", fail=True, **{"from": "stable"})["message"]
-        assert "revision" in call("impact", since="stable", revision="c1", fail=True)["message"]
-        assert "name" in call("branch", action="create", fail=True)["message"]
-        call("branch", action="create", name="feature")
-        assert len(call("branch", action="list")["results"]) == 2
-        source.write_text("pub fn unsaved() {}\n")
-        call("branch", action="switch", name="feature", fail=True)
-        assert "unsaved" in source.read_text()
-        call("branch", action="switch", name="feature", confirm=True)
-        assert "main_version" in source.read_text()
         source.write_text("pub fn changed() {}\n")
-        call("history", action="save", name="after")
-        call("history", action="graph_diff", **{"from": "stable", "to": "after"})
-        call("history", action="restore", revision="stable", path="../bad.rs", confirm=True, fail=True)
-        assert "changed" in source.read_text()
-        call("history", action="restore", revision="stable", path="main.rs", confirm=True)
-        assert "main_version" in source.read_text()
-        call("history", action="restore", revision="after", confirm=True)
-        assert "changed" in source.read_text()
-        call("branch", action="delete", name="feature", confirm=True, fail=True)
-        call("branch", action="switch", name="main", confirm=True)
-        assert "unsaved" in source.read_text()
-        call("branch", action="delete", name="feature", confirm=True)
-        assert len(call("branch", action="list")["results"]) == 1
+        result = call("inspect", kind="symbols", file="main.rs", refresh="verify")
+        assert [row["name"] for row in result["results"]] == ["changed"]
         call("init", full=True, verify=True, confirm=True)
         assert call("doctor")["results"]
         assert call("languages")["results"]
-        assert call("watch", seconds=1)["results"]
+        broken = root / "broken.php"
+        broken.write_text("<?php );")
+        watched = call("watch", seconds=1)
+        assert watched["results"] and not watched["summary"]["complete"]
+        assert "source_syntax_partial" in watched["summary"]["reasons"]
+        broken.unlink()
         assert len(call("cache", action="list")["results"]) == 1
         call("cache", action="clean", all=True, confirm=True, fail=True)
-        call("uninstall", confirm="remove_all_histories", fail=True)
+        call("uninstall", confirm="remove_kodstar", fail=True)
         call("cache", action="clean", confirm=True)
         call("init", confirm=True)
-    with session(binary, root, env, "source") as call:
-        call("history", action="save", name="denied", fail=True)
-        call("branch", action="create", name="denied", fail=True)
-        call("history", action="restore", revision="stable", confirm=True, fail=True)
-        call("init", confirm=True, fail=True)
-    with session(binary, root, env, "source") as reader:
+    with session(binary, root, env, "current") as reader:
+        reader("cache", action="clean", confirm=True, fail=True)
+        reader("watch", seconds=1, fail=True)
+        reader("init", confirm=True, fail=True)
         with session(binary, root, env, "admin") as blocked:
-            blocked("uninstall", confirm="remove_all_histories", fail=True)
+            blocked("uninstall", confirm="remove_kodstar", fail=True)
         assert binary.exists() and reader("status")["results"]
     with session(binary, root, env, "admin") as call:
         assert len(call("cache", action="list", all=True)["results"]) == 2
@@ -105,12 +85,13 @@ def check(binary, root, home, env):
         call("uninstall", fail=True)
         call("uninstall", confirm=True, fail=True)
         assert binary.exists()
-        result = call("uninstall", confirm="remove_all_histories")
+        result = call("uninstall", confirm="remove_kodstar")
         assert result["uninstalled"]
         call("status", fail=True)
     assert not binary.exists() and not (root / ".kodstar").exists()
     assert not (home / ".kodstar").exists()
-    assert "unsaved" in source.read_text()
+    assert source.read_text() == "pub fn changed() {}\n"
+    print("MCP project writes, protected administrative actions and uninstall passed.")
 
 
 def main(binary):
@@ -128,33 +109,8 @@ def main(binary):
         (other / "main.rs").write_text("pub fn other() {}\n")
         subprocess.run([installed, "init", "--yes", "--verbose", "false"], env=env,
                        cwd=other, check=True, stdout=subprocess.PIPE, timeout=30)
-        # Exercise a real format upgrade without changing the registered identity.
-        with closing(sqlite3.connect(other / ".kodstar/repository.sqlite")) as db:
-            db.executescript("""
-                PRAGMA foreign_keys=OFF;
-                CREATE TEMP TABLE saved_entries AS SELECT * FROM entries;
-                DROP TRIGGER entries_insert;
-                DROP VIEW entries;
-                DROP TABLE entry_rows;
-                DROP TABLE paths;
-                CREATE TABLE entries(checkpoint INTEGER NOT NULL REFERENCES checkpoints(id),path BLOB NOT NULL,blob INTEGER REFERENCES blobs(id),mode INTEGER NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(checkpoint,path)) WITHOUT ROWID;
-                INSERT INTO entries SELECT * FROM saved_entries;
-                DROP TABLE saved_entries;
-                CREATE INDEX entries_path ON entries(path,checkpoint);
-                CREATE TABLE saved_blobs(id INTEGER PRIMARY KEY,hash TEXT UNIQUE,size INTEGER NOT NULL DEFAULT 0);
-                INSERT INTO saved_blobs SELECT id,lower(hex(hash)),size FROM blobs;
-                DROP TABLE blobs;
-                ALTER TABLE saved_blobs RENAME TO blobs;
-                PRAGMA foreign_keys=ON;
-            """)
-            db.execute("PRAGMA user_version=5")
-        with session(installed, other, env, "write") as call:
-            call("history", action="upgrade", fail=True)
-            upgraded = call("history", action="upgrade", confirm=True)
-            assert upgraded["results"][0]["checkpoint"] == "c1"
         check(installed, root, home, env)
         assert not (other / ".kodstar").exists() and (other / "main.rs").is_file()
-    print("MCP project writes, protected administrative actions and uninstall passed.")
 
 
 if __name__ == "__main__":

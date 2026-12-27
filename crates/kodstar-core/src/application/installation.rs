@@ -12,7 +12,7 @@ use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
-use crate::infrastructure::{cache::locks::FileLock, history::Repository, installation};
+use crate::infrastructure::{cache::locks::FileLock, installation};
 use std::{fs, path::PathBuf};
 
 /// Canonical initialization target; inspecting it does not create application data.
@@ -52,13 +52,12 @@ impl Engine {
             &Cancellation::default(),
         )?;
         Ok(InitializationTarget {
-            initialized: Repository::exists(&selected.root),
+            initialized: installation::registered(&self.cache, &selected.root, &selected.identity)?,
             root: selected.root,
         })
     }
 
-    /// Validate every owned data location before removing any source history.
-    /// Caller must explicitly authorize removal of all registered checkpoint histories.
+    /// Validate the managed application home before removal. Never visit project files.
     pub fn remove_local_data(&self, cancel: &Cancellation) -> Result<LocalDataRemoval> {
         if !self
             .cache

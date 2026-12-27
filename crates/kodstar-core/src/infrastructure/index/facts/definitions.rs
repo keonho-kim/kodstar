@@ -4,10 +4,64 @@
 // Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/fact_statements.rs.
 
 use super::{FactWriter, FileFacts};
-use crate::domain::{diagnostics::Result, facts::Definition, languages::Language};
+use crate::domain::{
+    diagnostics::{Error, Result},
+    facts::Definition,
+    languages::Language,
+};
 use rusqlite::params;
 
+impl FileFacts {
+    // Only replacement files start empty. A set bit might be a collision or
+    // an overload, so the database still decides the exact ordinal then.
+    fn first_name(&mut self, qualified: i64) -> bool {
+        if !self.can_batch() {
+            return false;
+        }
+        let slot = qualified as u8;
+        let word = &mut self.seen_names[usize::from(slot / 64)];
+        let bit = 1u64 << (slot % 64);
+        let first = *word & bit == 0;
+        *word |= bit;
+        first
+    }
+
+    // Different files can interleave on the same writer.
+    fn remember(&mut self, local: u32, id: i64) {
+        if local == 0 {
+            self.root_symbol = Some(id);
+        } else {
+            self.last_source = Some((local, id));
+        }
+    }
+}
+
 impl FactWriter<'_> {
+    pub(super) fn local_symbol(&self, context: &mut FileFacts, local: u32) -> Result<i64> {
+        if local == 0
+            && let Some(root) = context.root_symbol
+        {
+            return Ok(root);
+        }
+        if let Some((previous, id)) = context.last_source
+            && previous == local
+        {
+            return Ok(id);
+        }
+        let id = self
+            .statements
+            .local_symbol
+            .integer(params![context.id, local])
+            .map_err(|error| {
+                let kind = error.kind;
+                let mut wrapped = Error::caused_by("read file-local symbol for syntax fact", error);
+                wrapped.kind = kind;
+                wrapped
+            })?;
+        context.remember(local, id);
+        Ok(id)
+    }
+
     pub(super) fn definition(
         &mut self,
         context: &mut FileFacts,
@@ -30,7 +84,7 @@ impl FactWriter<'_> {
         }
         let owner = definition
             .owner
-            .map(|owner| self.local_symbol(file, owner))
+            .map(|owner| self.local_symbol(context, owner))
             .transpose()?;
         let (name, name_key) = self.name_ids(language, &definition.name)?;
         let qualified = self.atoms.intern(&definition.qualified_name)?;
@@ -38,10 +92,13 @@ impl FactWriter<'_> {
         let signature = self.atoms.intern(&definition.signature)?;
         let condition = self.atoms.optional(definition.condition.as_deref())?;
         let language_id = self.atoms.intern(language.as_str())?;
-        let ordinal = self
-            .statements
-            .ordinal
-            .integer(params![file, qualified, kind, signature, condition])?;
+        let ordinal = if context.first_name(qualified) {
+            0
+        } else {
+            self.statements
+                .ordinal
+                .integer(params![file, qualified, kind, signature, condition])?
+        };
         let mut hasher = blake3::Hasher::new();
         for part in [
             language.as_str().as_bytes(),
@@ -81,11 +138,11 @@ impl FactWriter<'_> {
             language_id
         ])?;
 
+        let id = self.connection.last_insert_rowid();
+        context.remember(definition.local_id, id);
         if context.addition.is_some() {
-            self.connection.execute(
-                "INSERT OR IGNORE INTO append_symbols VALUES(?1)",
-                [self.connection.last_insert_rowid()],
-            )?;
+            self.connection
+                .execute("INSERT OR IGNORE INTO append_symbols VALUES(?1)", [id])?;
         }
         Ok(())
     }

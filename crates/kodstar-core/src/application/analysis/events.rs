@@ -68,10 +68,7 @@ pub(super) enum Event {
         fragments: Vec<usize>,
         partial: Option<SourceSpan>,
     },
-    Reuse {
-        record: FileRecord,
-        update: bool,
-    },
+    Reuse(PathBuf),
     Skip {
         record: FileRecord,
         reason: &'static str,
@@ -138,7 +135,8 @@ impl Events {
                         _ => 0,
                     }
             }
-            Event::Reuse { record, .. } | Event::Skip { record, .. } => record.owned_bytes(),
+            Event::Reuse(path) => path.capacity(),
+            Event::Skip { record, .. } => record.owned_bytes(),
             Event::Failed {
                 record, message, ..
             } => record.owned_bytes() + message.capacity(),

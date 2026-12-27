@@ -15,7 +15,7 @@ const MAX_REPLY: usize = 1024 * 1024;
 const BODY: usize = (MAX_REPLY - 8192) / 3;
 
 pub(super) struct Sink {
-    progress: watch::Sender<&'static str>,
+    progress: Option<watch::Sender<&'static str>>,
     metadata: Value,
     rows: Vec<Value>,
     limit: usize,
@@ -25,13 +25,14 @@ pub(super) struct Sink {
     summary: Option<QuerySummary>,
 }
 
-struct Bounded(Vec<u8>, usize);
-impl std::io::Write for Bounded {
+// Count escaped JSON bytes before allocating an owned row, including for long paths.
+struct Budget(usize);
+impl std::io::Write for Budget {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > self.1 - self.0.len() {
-            return Err(std::io::Error::other("MCP byte limit"));
-        }
-        self.0.extend_from_slice(bytes);
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("MCP byte limit"))?;
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -50,19 +51,17 @@ fn public_metadata(value: &mut Value) {
         ] {
             object.remove(key);
         }
-        for key in ["analysis_error", "last_error"] {
-            if object.get(key).is_some_and(|v| !v.is_null()) {
-                object.insert(key.into(), json!("analysis failed; inspect local status"));
-            }
-        }
-        if let Some(history) = object.get_mut("history") {
-            public_metadata(history);
+        if object.get("last_error").is_some_and(|v| !v.is_null()) {
+            object.insert(
+                "last_error".into(),
+                json!("analysis failed; inspect local status"),
+            );
         }
     }
 }
 
 impl Sink {
-    pub(super) fn new(limit: usize, progress: watch::Sender<&'static str>) -> Self {
+    pub(super) fn new(limit: usize, progress: Option<watch::Sender<&'static str>>) -> Self {
         Self {
             progress,
             metadata: Value::Null,
@@ -118,10 +117,13 @@ impl Sink {
             }
             Err(e) => return failure(e),
         };
-        let result = CallToolResult::structured(
-            json!({"metadata":self.metadata,"results":self.rows,"summary":summary}),
-        );
-        if serde_json::to_writer(Bounded(Vec::new(), MAX_REPLY - 4096), &result).is_err() {
+        let body = serde_json::Map::from_iter([
+            ("metadata".into(), self.metadata),
+            ("results".into(), Value::Array(self.rows)),
+            ("summary".into(), summary),
+        ]);
+        let result = CallToolResult::structured(Value::Object(body));
+        if serde_json::to_writer(Budget(MAX_REPLY - 4096), &result).is_err() {
             return error("response_limit", "narrow the query", false);
         }
         result
@@ -148,12 +150,9 @@ pub(super) fn failure(e: Error) -> CallToolResult {
         ),
         ErrorKind::NotFound => error(
             "not_found",
-            "Check status and the requested revision. Use search or inspect with kind=symbols to get a qualified name or definition position for at.",
+            "Check status and the selected file. Use search or inspect with kind=symbols to get a qualified name or definition position for at.",
             false,
         ),
-        ErrorKind::Operation if detail.starts_with("recovery_required") => {
-            error("recovery_required", "finish checkout locally", false)
-        }
         ErrorKind::Operation
             if detail.starts_with("lock timeout") || detail.starts_with("SQLite contention") =>
         {
@@ -175,10 +174,10 @@ impl QuerySink for Sink {
     fn begin(&mut self, metadata: &QueryMetadata) -> Result<()> {
         self.metadata = json!(metadata);
         public_metadata(&mut self.metadata);
-        self.remaining = self
-            .remaining
-            .checked_sub(self.metadata.to_string().len())
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "metadata exceeds MCP budget"))?;
+        let mut budget = Budget(self.remaining);
+        serde_json::to_writer(&mut budget, &self.metadata)
+            .map_err(|_| Error::new(ErrorKind::Limit, "metadata exceeds MCP budget"))?;
+        self.remaining = budget.0;
         Ok(())
     }
     fn row(&mut self, row: &QueryRow) -> Result<()> {
@@ -189,8 +188,8 @@ impl QuerySink for Sink {
             }
             return Err(self.stop("result_limit"));
         }
-        let mut bytes = Bounded(Vec::new(), self.remaining);
-        if let Err(e) = serde_json::to_writer(&mut bytes, row) {
+        let mut budget = Budget(self.remaining);
+        if let Err(e) = serde_json::to_writer(&mut budget, row) {
             if e.is_io() {
                 if self.finish_cleanup {
                     self.stopped = Some("response_byte_limit");
@@ -200,9 +199,9 @@ impl QuerySink for Sink {
             }
             return Err(Error::caused_by("encode tool row", e));
         }
-        self.remaining = self.remaining.saturating_sub(bytes.0.len() + 1);
-        let mut value: Value =
-            serde_json::from_slice(&bytes.0).map_err(|e| Error::caused_by("read tool row", e))?;
+        self.remaining = budget.0.saturating_sub(1);
+        let mut value =
+            serde_json::to_value(row).map_err(|e| Error::caused_by("encode tool row", e))?;
         if matches!(row, QueryRow::Diagnostic(_)) {
             value["message"] = json!("inspect local diagnostics for details");
         }
@@ -219,11 +218,42 @@ impl QuerySink for Sink {
         Ok(())
     }
     fn progress(&mut self, progress: &Progress) -> Result<()> {
-        self.progress.send_replace(progress.phase);
+        if let Some(sender) = &self.progress {
+            sender.send_replace(progress.phase);
+        }
         Ok(())
     }
     fn finish(&mut self, summary: &QuerySummary) -> Result<()> {
         self.summary = Some(summary.clone());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kodstar_core::OverviewRow;
+
+    #[test]
+    fn escaped_paths_obey_the_byte_limit_without_losing_prior_rows() -> Result<()> {
+        let module = |path| {
+            QueryRow::Overview(Box::new(OverviewRow::Module {
+                path,
+                path_encoding: None,
+                files: 1,
+            }))
+        };
+        let mut sink = Sink::new(2, None);
+        sink.row(&module("kept".into()))?;
+        let error = sink.row(&module("\0".repeat(60_000))).unwrap_err();
+        let reply = sink.result(Err(error));
+        assert!(serde_json::to_vec(&reply).unwrap().len() < MAX_REPLY);
+        let body = reply.structured_content.unwrap();
+        assert_eq!(body["results"][0]["path"], "kept");
+        assert_eq!(body["summary"]["result_count"], 1);
+        assert_eq!(body["summary"]["complete"], false);
+        assert_eq!(body["summary"]["truncated"], true);
+        assert_eq!(body["summary"]["reasons"], json!(["response_byte_limit"]));
         Ok(())
     }
 }

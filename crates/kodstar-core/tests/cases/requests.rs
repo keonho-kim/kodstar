@@ -138,3 +138,66 @@ fn ambiguous_selection_respects_the_result_limit() -> TestResult {
     assert!(sink.summary.ok_or("summary")?.truncated);
     Ok(())
 }
+
+#[test]
+fn impact_preserves_order_counts_and_visits_beyond_output_limit() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "main.rs",
+        "fn root() { last(); }
+        fn b() { root(); root(); }
+        fn a() { root(); }
+        fn both() { a(); b(); }
+        fn last() { both(); }
+        fn other() {}",
+    )?;
+    p.build(false)?;
+    for sites in [false, true] {
+        for depth in [
+            Depth::Default,
+            Depth::Bounded(NonZeroUsize::new(2).unwrap()),
+        ] {
+            for limit in [Limit::Count(NonZeroUsize::MIN), Limit::Unlimited] {
+                let inspect = |max_nodes| {
+                    p.run(Command::Query(Box::new(QueryRequest {
+                        query: Query::Impact {
+                            file: "main.rs".into(),
+                            name: Some("root".into()),
+                            at: None,
+                        },
+                        options: QueryOptions {
+                            sites,
+                            depth,
+                            limit,
+                            max_nodes,
+                            refresh: Refresh::None,
+                            relations: vec![RelationKind::Calls],
+                            ..QueryOptions::default()
+                        },
+                    })))
+                };
+                let ordered = inspect(Limit::Count(NonZeroUsize::new(5).unwrap()))?;
+                let complete = inspect(Limit::Unlimited)?;
+                assert_eq!(
+                    serde_json::to_value(&complete.rows)?,
+                    serde_json::to_value(&ordered.rows)?
+                );
+                assert_eq!(
+                    serde_json::to_value(&complete.summary)?,
+                    serde_json::to_value(&ordered.summary)?
+                );
+                let summary = complete.summary.ok_or("missing summary")?;
+                assert_eq!(
+                    summary.visited_count,
+                    if matches!(depth, Depth::Default) {
+                        5
+                    } else {
+                        4
+                    }
+                );
+                assert_eq!(summary.truncated, matches!(limit, Limit::Count(_)));
+            }
+        }
+    }
+    Ok(())
+}

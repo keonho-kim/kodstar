@@ -2,7 +2,7 @@
 source: crates/kodstar-cli/tests/startup.rs
 expression: stdout
 ---
-Explore code relationships and preserve observed source changes as local checkpoints.
+Explore code relationships using a local analysis index.
 
 Run init in a project first. Regular project queries synchronize changes before reading the index; --no-refresh skips that synchronization. Help and version output do not initialize a project or create application data.
 
@@ -11,8 +11,8 @@ Use -h for a summary and --help for detailed behavior, options, and examples. Pr
 Usage: kodstar [OPTIONS] [COMMAND]
 
 Commands:
-  init       Initialize local history and analyze the captured source state
-  uninstall  Remove installation, settings, caches and registered project histories
+  init       Build or update a local code analysis index
+  uninstall  Remove KodStar, managed PATH entries, settings and analysis caches
   serve      Serve JSONL over stdio or MCP over stdio and HTTP
   watch      Watch saved files and publish successful updates until interrupted
   cache      Inspect and manage project caches
@@ -26,11 +26,9 @@ Commands:
   explain    Explain definitions and relationship evidence
   impact     Find incoming static impact candidates
   path       Find a shortest directed relationship path
-  history    List local source checkpoints
-  branch     List local branches
   languages  Show actual language capabilities and limitations
-  status     Show project history, analysis state, and freshness
-  doctor     Check history and analysis integrity and report diagnostics
+  status     Show analysis state, coverage and freshness
+  doctor     Check analysis integrity and report diagnostics
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -53,4 +51,4 @@ Examples:
   kodstar init .
   kodstar deps src/api.rs caller --sites
   kodstar --verbose false symbols src/api.rs
-  kodstar history --help
+  kodstar impact src/api.rs

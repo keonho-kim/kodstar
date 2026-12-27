@@ -12,7 +12,7 @@ pub(super) fn commands() -> Vec<Command> {
         Command::new("symbols")
             .about("List definitions in a file")
             .long_about("List definitions with original names, kinds, scopes, and definition locations in an indexed source file.")
-            .after_long_help("Examples:\n  kodstar symbols src/api.rs\n  kodstar symbols src/api.rs --rev baseline --format json")
+            .after_long_help("Examples:\n  kodstar symbols src/api.rs\n  kodstar symbols src/api.rs --no-refresh --format json")
             .arg(options::path("file", true)),
     );
     let list = relations(
@@ -48,7 +48,7 @@ pub(super) fn commands() -> Vec<Command> {
             .long_about("List source directories, connections across directories and package boundaries, objects with many \
                 distinct users, and groups of files that participate in import cycles. Use a single index generation and resolved \
                 internal relationships. File, relationship and output bounds can produce a partial report.")
-            .after_long_help("Examples:\n  kodstar overview\n  kodstar overview --rev baseline --format jsonl")
+            .after_long_help("Examples:\n  kodstar overview\n  kodstar overview --no-refresh --format jsonl")
             .arg(visited_limit().help("Maximum indexed files examined; 0 removes this bound")
                 .long_help("Limit the indexed files included in the report. The memory budget can further limit files and relationships.")),
     );
@@ -114,20 +114,10 @@ pub(super) fn commands() -> Vec<Command> {
             options::location(base(
                 Command::new("impact")
                     .about("Find incoming static impact candidates")
-                    .long_about("Find upstream static impact candidates from a file or selected symbol, or from changes since \
-                        --since. Direction is in and traversal has no default depth bound, while output and visited-node \
-                        limits still apply.\n\n--since compares saved source states and uses changed definitions and \
-                        relationships from both sides, including deleted definitions. It conflicts with file/name seeds, \
-                        --at, and --rev. Results describe static candidates rather than guaranteed runtime effects.")
-                    .after_long_help("Examples:\n  kodstar impact src/api.rs target --depth 3\n  kodstar impact --since baseline --format json")
-                    .arg(options::path("file", false).required_unless_present("since"))
-                    .arg(symbol(false))
-                    .arg(
-                        Arg::new("since")
-                            .long("since")
-                            .help("Use changes since this checkpoint ID or saved name as impact seeds")
-                            .conflicts_with_all(["file", "name", "at", "rev"]),
-                    ),
+                    .long_about("Find upstream static impact candidates for a file or a selected definition. Traversal follows incoming relationships without a default depth bound. Output and visited-node limits still apply.")
+                    .after_long_help("Examples:\n  kodstar impact src/api.rs target --depth 3\n  kodstar impact src/api.rs --format json")
+                    .arg(options::path("file", true))
+                    .arg(symbol(false)),
             )),
             "impact",
         ))
@@ -161,20 +151,9 @@ fn base(command: Command) -> Command {
         .get_long_about()
         .map(ToString::to_string)
         .unwrap_or_default();
-    let command = command.long_about(format!("{details}\n\nCurrent-state queries preserve observed source changes as checkpoints and \
-        synchronize analysis before reading. --no-refresh skips those checks. --rev reads preserved \
-        source at a checkpoint without switching files or capturing current edits; analysis for that \
-        checkpoint may be built unless --no-refresh is used."));
+    let command = command.long_about(format!("{details}\n\nCheck for changes and update the index before reading. Use --no-refresh to read the saved index."));
     options::format(options::limits(options::refresh(options::project(
-        command.arg(
-            Arg::new("rev")
-                .long("rev")
-                .help("Read analysis at a checkpoint ID or saved name")
-                .long_help("Analyze preserved sources at this checkpoint without changing working files or the current \
-                    branch. Uses current engine settings, not a historical toolchain. With --no-refresh, compatible \
-                    cached analysis for this checkpoint must already exist. Conflicts with impact --since."),
-        ),
-        true,
+        command, true,
     ))))
 }
 

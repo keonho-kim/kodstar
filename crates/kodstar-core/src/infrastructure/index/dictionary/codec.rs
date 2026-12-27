@@ -10,20 +10,24 @@ pub(super) fn encode(rows: &[(i64, String)]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut previous = "";
     for (id, key) in rows {
-        let mut shared = previous
-            .bytes()
-            .zip(key.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        while !key.is_char_boundary(shared) {
-            shared -= 1;
-        }
-        codec::integer(&mut bytes, *id as u64);
-        codec::integer(&mut bytes, shared as u64);
-        codec::text(&mut bytes, &key[shared..]);
+        append(&mut bytes, *id, previous, key);
         previous = key;
     }
     bytes
+}
+
+pub(super) fn append(bytes: &mut Vec<u8>, id: i64, previous: &str, key: &str) {
+    let mut shared = previous
+        .bytes()
+        .zip(key.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !key.is_char_boundary(shared) {
+        shared -= 1;
+    }
+    codec::integer(bytes, id as u64);
+    codec::integer(bytes, shared as u64);
+    codec::text(bytes, &key[shared..]);
 }
 
 pub(super) fn decode(bytes: &[u8], count: usize) -> Result<Vec<(i64, String)>> {

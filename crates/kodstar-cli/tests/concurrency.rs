@@ -1,7 +1,7 @@
-// Purpose: 다중 프로세스 초기화와 배타 잠금 중 저장 조회를 검증.
+// Purpose: 동시 초기화·병렬 분석의 자원 부족과 배타 잠금 중 저장 조회를 검증.
 // Pattern: Integration Test.
 // Usage: cargo test -p kodstar-cli --test concurrency.
-// Related: crates/kodstar-cli/tests/support/mod.rs, crates/kodstar-core/src/infrastructure/history/mod.rs.
+// Related: crates/kodstar-cli/tests/support/mod.rs, crates/kodstar-core/src/infrastructure/cache/mod.rs.
 
 mod support;
 use serde_json::Value;
@@ -9,7 +9,38 @@ use std::{fs::File, sync::Barrier, thread};
 use support::{Project, TestResult};
 
 #[test]
-fn concurrent_initialization_publishes_one_identity() -> TestResult {
+fn unavailable_worker_storage_preserves_the_complete_graph() -> TestResult {
+    let project = Project::new()?;
+    project.write("fn target() {} fn caller() { target(); }")?;
+    let body = "    run()\n".repeat(4200);
+    std::fs::write(
+        project.root.join("worker.py"),
+        format!("def run(): pass\ndef caller():\n{body}"),
+    )?;
+    let serial = project.run(&["init", "--jobs", "1", "--format", "json"])?;
+    assert!(serial.status.success());
+    let expected: Value = serde_json::from_slice(&serial.stdout)?;
+    let output = project
+        .command()
+        .env("TMPDIR", project.home.join("missing"))
+        .env("SQLITE_TMPDIR", &project.home)
+        .args(["init", "--yes", "--full", "--jobs", "4", "--format", "json"])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(actual["complete"], true);
+    assert_eq!(actual["generation"], 2);
+    assert_eq!(actual["coverage"], expected["coverage"]);
+    assert!(project.run(&["doctor", "--no-refresh"])?.status.success());
+    Ok(())
+}
+
+#[test]
+fn concurrent_initialization_publishes_one_generation() -> TestResult {
     let project = Project::new()?;
     project.write("fn caller() {}")?;
     let barrier = Barrier::new(8);
@@ -27,7 +58,7 @@ fn concurrent_initialization_publishes_one_identity() -> TestResult {
             .map(|worker| worker.join().expect("init worker"))
             .collect::<std::io::Result<Vec<_>>>()
     })?;
-    let mut identities = std::collections::HashSet::new();
+    let mut publications = 0;
     for output in reports {
         assert!(
             output.status.success(),
@@ -35,15 +66,22 @@ fn concurrent_initialization_publishes_one_identity() -> TestResult {
             String::from_utf8_lossy(&output.stderr)
         );
         let result: Value = serde_json::from_slice(&output.stdout)?;
-        assert_eq!(result["history"]["checkpoint"], "c1");
-        identities.insert(result["history"]["repository"].as_str().unwrap().to_owned());
+        assert_eq!(result["generation"], 1);
+        publications += usize::from(result["results"][0]["changed"] == true);
     }
-    assert_eq!(identities.len(), 1);
+    assert_eq!(publications, 1);
+    let saved = project.run(&["search", "caller", "--no-refresh", "--format", "json"])?;
+    assert!(saved.status.success());
+    let rows: Value = serde_json::from_slice(&saved.stdout)?;
+    assert_eq!(rows["results"][0]["name"], "caller");
+    let list = project.run(&["cache", "list", "--no-refresh", "--format", "json"])?;
+    let listed: Value = serde_json::from_slice(&list.stdout)?;
+    assert_eq!(listed["results"].as_array().unwrap().len(), 1);
     Ok(())
 }
 
 #[test]
-fn cached_queries_skip_writer_and_repository_locks() -> TestResult {
+fn cached_queries_skip_the_writer_lock() -> TestResult {
     let project = Project::new()?;
     project.write("pub fn original() {}")?;
     assert!(project.run(&["init"])?.status.success());
@@ -55,21 +93,16 @@ fn cached_queries_skip_writer_and_repository_locks() -> TestResult {
         .into_iter()
         .find(|path| path.join("index.sqlite").is_file())
         .expect("project cache");
-    assert!(project.run(&["impact", "--since", "c1"])?.status.success());
     std::fs::write(
         project.home.join(".kodstar/config.toml"),
         "lock_timeout_ms = 100\n",
     )?;
     let writer = File::open(directory.join("writer.lock"))?;
     writer.lock()?;
-    let lock = File::open(project.root.join(".kodstar/repository.lock"))?;
-    lock.lock()?;
     for args in [
         &["symbols", "main.rs", "--no-refresh"][..],
         &["status", "--no-refresh"],
-        &["impact", "--since", "c1", "--no-refresh"],
-        &["impact", "--since", "c2", "--no-refresh"],
-        &["symbols", "main.rs", "--rev", "c1", "--no-refresh"],
+        &["impact", "main.rs", "--no-refresh"],
     ] {
         let mut command = project.command();
         let mut child = command
@@ -85,7 +118,7 @@ fn cached_queries_skip_writer_and_repository_locks() -> TestResult {
             if std::time::Instant::now() >= deadline {
                 child.kill()?;
                 child.wait()?;
-                panic!("cached query waited for repository.lock");
+                panic!("cached query waited for writer.lock");
             }
             thread::park_timeout(std::time::Duration::from_millis(5));
         }
@@ -94,10 +127,9 @@ fn cached_queries_skip_writer_and_repository_locks() -> TestResult {
     assert_eq!(fresh.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&fresh.stderr);
     assert!(
-        stderr.contains("lock timeout") && stderr.contains("repository.lock"),
+        stderr.contains("lock timeout") && stderr.contains("writer.lock"),
         "{stderr}"
     );
-    drop(lock);
     drop(writer);
     assert!(project.run(&["symbols", "main.rs"])?.status.success());
     Ok(())

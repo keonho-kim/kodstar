@@ -63,7 +63,10 @@ impl Extractor<'_> {
     pub(super) fn walk(&mut self, tree: &tree_sitter::Tree, cancel: &Cancellation) -> Result<()> {
         let initial = Context::default();
         let mut contexts = vec![(None, initial, false)];
-        let mut cursor = tree.root_node().walk();
+        let root = tree.root_node();
+        let clean = !root.has_error();
+        let plain_rust = clean && self.language == Language::Rust && self.projection.is_none();
+        let mut cursor = root.walk();
         let mut steps = 0usize;
         loop {
             if contexts.len() > 1024 {
@@ -76,43 +79,60 @@ impl Extractor<'_> {
                 cancel.check()?;
             }
             steps += 1;
-            let (parent_node, parent, opaque) = contexts
-                .last()
-                .ok_or_else(|| Error::operation("missing extraction context"))?
-                .clone();
             let node = cursor.node();
-            let special = (node.has_error() || opaque) && self.special_definition(node)?.is_some();
-            let action = recovery::action(node, &self.config, opaque, special);
-            let (current, parent_node, opaque) = match action {
-                recovery::Action::Enter | recovery::Action::HeaderOnly => (
-                    self.enter(
-                        node,
-                        parent,
-                        parent_node,
-                        contexts.len() == 2 || parent_node.is_none(),
-                    )?,
-                    Some(node),
-                    false,
-                ),
-                recovery::Action::Transparent => (parent, parent_node, true),
-                recovery::Action::Skip => (parent, parent_node, true),
-            };
-            contexts.push((parent_node, current, opaque));
-            if !matches!(
-                action,
-                recovery::Action::Skip | recovery::Action::HeaderOnly
-            ) && cursor.goto_first_child()
-            {
-                continue;
+            // Unnamed leaves cannot add facts or pass context to a child.
+            // Damaged trees still apply the recovery policy to every node.
+            if plain_rust && node.is_named() && node.child_count() == 0 {
+                // Rust declarations and scopes have children. Leaf references
+                // (including type identifiers and comments) borrow their parent.
+                let (parent, context, _) = contexts
+                    .last()
+                    .ok_or_else(|| Error::operation("missing extraction context"))?;
+                self.references(node, node.kind(), context, *parent)?;
+            } else if !clean || node.is_named() || node.child_count() != 0 {
+                let (parent_node, parent, opaque) = contexts
+                    .last()
+                    .ok_or_else(|| Error::operation("missing extraction context"))?
+                    .clone();
+                let action = if clean {
+                    recovery::Action::Enter
+                } else {
+                    let special =
+                        (node.has_error() || opaque) && self.special_definition(node)?.is_some();
+                    recovery::action(node, &self.config, opaque, special)
+                };
+                let (current, parent_node, opaque) = match action {
+                    recovery::Action::Enter | recovery::Action::HeaderOnly => (
+                        self.enter(
+                            node,
+                            parent,
+                            parent_node,
+                            contexts.len() == 2 || parent_node.is_none(),
+                        )?,
+                        Some(node),
+                        false,
+                    ),
+                    recovery::Action::Transparent | recovery::Action::Skip => {
+                        (parent, parent_node, true)
+                    }
+                };
+                if !matches!(
+                    action,
+                    recovery::Action::Skip | recovery::Action::HeaderOnly
+                ) && cursor.goto_first_child()
+                {
+                    contexts.push((parent_node, current, opaque));
+                    continue;
+                }
             }
             loop {
-                contexts.pop();
                 if cursor.goto_next_sibling() {
                     break;
                 }
                 if !cursor.goto_parent() {
                     return Ok(());
                 }
+                contexts.pop();
             }
         }
     }

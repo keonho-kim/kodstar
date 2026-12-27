@@ -162,30 +162,36 @@ fn unchanged_facts_preserve_rows_for_non_rust_and_refresh_root_ranges() -> TestR
 }
 
 #[test]
-fn cancellation_before_extraction_preserves_the_committed_generation() -> TestResult {
+fn cancellation_before_extraction_or_during_rebuild_preserves_the_committed_generation()
+-> TestResult {
     let p = Project::new()?;
     let source = "fn first() {} fn second() {} fn caller() { first(); }";
     p.write("main.rs", source)?;
     let first = p.build(false)?;
     let expected = normalized_index(&first)?;
     p.write("main.rs", &source.replace("{ first(); }", "{ second(); }"))?;
-    let cancel = Cancellation::default();
-    let result = p.engine.init(
-        &p.options(),
-        InitOptions::default(),
-        &cancel,
-        &mut |event| {
-            if event.phase == "parse" {
-                cancel.cancel();
-            }
-            Ok(())
-        },
-    );
-    assert_eq!(
-        result.expect_err("cancelled extraction").kind,
-        ErrorKind::Cancelled
-    );
-    assert_eq!(expected, normalized_index(&first)?);
+    for (phase, full) in [("parse", false), ("resolve", true)] {
+        let cancel = Cancellation::default();
+        let result = p.engine.init(
+            &p.options(),
+            InitOptions {
+                full,
+                ..InitOptions::default()
+            },
+            &cancel,
+            &mut |event| {
+                if event.phase == phase {
+                    cancel.cancel();
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(
+            result.expect_err("cancelled update").kind,
+            ErrorKind::Cancelled
+        );
+        assert_eq!(expected, normalized_index(&first)?);
+    }
     let metadata = p
         .query(Query::Symbols {
             file: "main.rs".into(),
@@ -193,6 +199,13 @@ fn cancellation_before_extraction_preserves_the_committed_generation() -> TestRe
         .metadata
         .ok_or("metadata")?;
     assert_eq!(metadata.generation, Some(first.generation));
+    let retry = p.build(false)?;
+    assert_ne!(expected, normalized_index(&retry)?);
+    assert_eq!(
+        normalized_index(&retry)?,
+        normalized_index(&p.build(true)?)?
+    );
+    p.doctor()?;
     Ok(())
 }
 
@@ -222,5 +235,97 @@ fn cached_header_language_is_reused_and_changed_content_is_reclassified() -> Tes
     p.write("api.h", &format!("{license}struct Target {{}};"))?;
     p.build(false)?;
     assert_eq!(language(&p)?, "c");
+    Ok(())
+}
+
+#[test]
+fn cargo_paths_and_reexported_owners_survive_full_and_incremental_analysis() -> TestResult {
+    let project = Project::new()?;
+    project.write(
+        "Cargo.toml",
+        "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nlocal={path='lib'}\nremote='1'\n",
+    )?;
+    project.write(
+        "lib/Cargo.toml",
+        "[package]\nname='local'\nversion='0.1.0'\n",
+    )?;
+    project.write(
+        "src/api.rs",
+        "pub trait Act { fn work(&self); }
+        pub struct Unit;
+        impl Act for Unit { fn work(&self) {} }",
+    )?;
+    project.write(
+        "src/lib.rs",
+        "pub mod api; pub use api::Unit;
+        pub fn run(x: Unit) { x.work(); missing(); }",
+    )?;
+    let initial = project.build(false)?;
+    let files = project.query(Query::Files {
+        file: "Cargo.toml".into(),
+    })?;
+    assert!(files.rows.iter().any(|row|
+        matches!(row, QueryRow::File(file) if file.file=="lib/Cargo.toml" && file.direction=="out")));
+    let before = normalized_index(&initial)?;
+    assert_eq!(before, normalized_index(&project.build(true)?)?);
+    project.write(
+        "src/api.rs",
+        "pub trait Act { fn work(&self); }
+        pub struct Unit;
+        impl Act for Unit { fn work(&self) { run_local(); } }
+        fn run_local() {}",
+    )?;
+    let edited = project.build(false)?;
+    assert_ne!(before, normalized_index(&edited)?);
+    assert_eq!(
+        normalized_index(&edited)?,
+        normalized_index(&project.build(true)?)?
+    );
+    project.doctor()?;
+    Ok(())
+}
+
+#[test]
+fn cancelled_bulk_load_retries_and_matches_a_single_worker_index() -> TestResult {
+    let p = Project::new()?;
+    for n in 0..130 {
+        p.write(&format!("part{n}.rs"), "fn a() {} fn b() { a(); }")?;
+    }
+    let mut opts = p.options();
+    opts.overrides.jobs = Some(4);
+    let cancel = Cancellation::default();
+    let interrupted = p
+        .engine
+        .init(&opts, InitOptions::default(), &cancel, &mut |event| {
+            if event.phase == "parse" && event.completed_files > 0 {
+                cancel.cancel();
+            }
+            Ok(())
+        });
+    assert_eq!(
+        interrupted.expect_err("cancelled index").kind,
+        ErrorKind::Cancelled
+    );
+    let first = p.engine.init(
+        &opts,
+        InitOptions::default(),
+        &Cancellation::default(),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!((first.generation, first.workers), (1, 4));
+    p.doctor()?;
+    let expected = normalized_index(&first)?;
+    opts.overrides.jobs = Some(1);
+    let serial = p.engine.init(
+        &opts,
+        InitOptions {
+            full: true,
+            ..InitOptions::default()
+        },
+        &Cancellation::default(),
+        &mut |_| Ok(()),
+    )?;
+    assert_eq!(serial.workers, 1);
+    assert_eq!(normalized_index(&serial)?, expected);
     Ok(())
 }

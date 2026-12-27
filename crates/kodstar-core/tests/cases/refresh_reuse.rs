@@ -1,6 +1,6 @@
-// Purpose: 동일 체크포인트 분석 재사용의 무효화·검증·보고 계약 확인.
+// Purpose: 저장된 분석 재사용의 무효화·검증·보고 계약 확인.
 // Pattern: Integration Test.
-// Usage: engine 테스트가 독립 저장소에서 일반·verify·full 갱신을 비교.
+// Usage: engine 테스트가 독립 프로젝트에서 일반·verify·full 갱신을 비교.
 // Related: crates/kodstar-core/src/application/analysis/mod.rs, crates/kodstar-core/tests/support/mod.rs.
 
 use crate::support::{snapshot::normalized_index, *};
@@ -56,7 +56,6 @@ fn metadata_reuse_preserves_coverage_and_still_captures_source_changes() -> Test
     assert_eq!(changed.generation, initial.generation + 1);
     assert_eq!(changed.parsed_files, 1);
     assert_eq!(changed.deleted_files, 1);
-    assert_eq!(changed.history.as_ref().ok_or("history")?.checkpoint, "c2");
     assert_eq!(
         normalized_index(&changed)?,
         normalized_index(&p.build(true)?)?
@@ -87,7 +86,6 @@ fn incomplete_metadata_and_environment_changes_cannot_reuse_a_generation() -> Te
     for assignment in [
         "extraction_version=0",
         "relation_registry_version=0",
-        "repository='other'",
         "config_hash='other'",
     ] {
         connection.execute(&format!("UPDATE metadata SET {assignment}"), [])?;
@@ -110,30 +108,18 @@ fn incomplete_metadata_and_environment_changes_cannot_reuse_a_generation() -> Te
 }
 
 #[test]
-fn explicit_verification_does_not_skip_stored_content_integrity_checks() -> TestResult {
+fn corrupt_inventory_is_not_overwritten_and_preserves_the_published_analysis() -> TestResult {
     let p = Project::new()?;
     p.write("main.rs", "fn preserved() {}")?;
     let initial = p.build(false)?;
     let before = normalized_index(&initial)?;
-    let source = rusqlite::Connection::open(p.root.join(".kodstar/repository.sqlite"))?;
-    source.execute(
-        "UPDATE chunk_data SET content=zeroblob(length(content))",
-        [],
-    )?;
-    drop(source);
-    for options in [
-        InitOptions {
-            verify: true,
-            ..InitOptions::default()
-        },
-        InitOptions {
-            full: true,
-            ..InitOptions::default()
-        },
-    ] {
-        let error = refresh(&p, options).expect_err("corrupt snapshot accepted");
-        assert!(error.to_string().contains("checksum mismatch"), "{error}");
-        assert_eq!(before, normalized_index(&initial)?);
-    }
+    let inventory = Path::new(&initial.cache).join("inventory.sqlite");
+    assert!(inventory.is_file());
+    let damaged = b"invalid inventory";
+    fs::write(&inventory, damaged)?;
+    p.write("main.rs", "fn replaced() {}")?;
+    assert!(refresh(&p, InitOptions::default()).is_err());
+    assert_eq!(fs::read(&inventory)?, damaged);
+    assert_eq!(before, normalized_index(&initial)?);
     Ok(())
 }

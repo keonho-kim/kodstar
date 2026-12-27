@@ -36,3 +36,17 @@ impl Resources {
         })
     }
 }
+
+// The writer needs its own CPU. With the default budgets the initial load
+// becomes write-bound by four parsers. Keep the configured allocation if
+// reserving more input buffers and stacks would exceed the memory budget.
+pub(super) fn parallel(project: &SelectedProject) -> SelectedProject {
+    let mut adjusted = project.clone();
+    let slots = std::thread::available_parallelism().map_or(1, usize::from);
+    let jobs = slots.saturating_sub(1).min(4).max(project.settings.jobs);
+    adjusted.settings.jobs = jobs;
+    if adjusted.settings.native_phase_bytes().is_err() {
+        adjusted.settings.jobs = project.settings.jobs;
+    }
+    adjusted
+}

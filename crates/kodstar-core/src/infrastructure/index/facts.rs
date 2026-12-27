@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/index/fact_statements.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
 use super::{FileRecord, body_reuse::matcher::Matcher, fact_statements::Statements};
-use crate::domain::diagnostics::{Error, Result};
+use crate::domain::diagnostics::Result;
 use crate::domain::facts::Fact;
 use crate::domain::languages::Language;
 use crate::infrastructure::cache::paths::path_bytes;
@@ -19,7 +19,9 @@ pub(crate) struct FileFacts {
     package: String,
     pub(super) module: String,
     preserve: bool,
+    root_symbol: Option<i64>,
     last_source: Option<(u32, i64)>,
+    seen_names: [u64; 4],
     pub(crate) call_reuse: bool,
     pub(crate) addition: Option<super::append_reuse::RetainedRows>,
 }
@@ -39,7 +41,9 @@ impl FileFacts {
             package: record.package.clone(),
             module: record.module.clone(),
             preserve,
+            root_symbol: None,
             last_source: None,
+            seen_names: [0; 4],
             call_reuse: false,
             addition: None,
         }
@@ -73,27 +77,28 @@ impl<'conn> FactWriter<'conn> {
         Ok((name, key_id))
     }
 
-    fn local_symbol(&mut self, file: i64, local: u32) -> Result<i64> {
-        self.statements
-            .local_symbol
-            .integer(params![file, local])
-            .map_err(|error| {
-                let kind = error.kind;
-                let mut wrapped = Error::caused_by("read file-local symbol for syntax fact", error);
-                wrapped.kind = kind;
-                wrapped
-            })
-    }
     pub(crate) fn persist_group(
         &mut self,
         context: &mut FileFacts,
         facts: Vec<(Language, Fact)>,
         cancel: &crate::domain::cancellation::Cancellation,
     ) -> Result<()> {
-        if context.can_batch() {
-            self.statements.start_batches(facts.len())?;
+        let grouped = context.can_batch() && self.statements.start_batches(facts.len())?;
+        if grouped {
+            // Scopes depend only on earlier scopes. Write them in input order
+            // before any symbol, binding or use checks its scope foreign key.
+            for (_, fact) in &facts {
+                if let Fact::Scope(scope) = fact {
+                    cancel.check()?;
+                    self.statements.insert_scope(context.id, scope, true)?;
+                }
+            }
+            self.statements.scope.flush()?;
         }
         for (language, fact) in facts {
+            if grouped && matches!(fact, Fact::Scope(_)) {
+                continue;
+            }
             cancel.check()?;
             self.persist(context, language, fact)?;
         }
@@ -122,13 +127,7 @@ impl<'conn> FactWriter<'conn> {
                         scope.local_id
                     ]);
                 }
-                self.statements.scope.execute(params![
-                    file,
-                    scope.local_id,
-                    scope.parent,
-                    scope.span.start_byte,
-                    scope.span.end_byte
-                ])?;
+                self.statements.insert_scope(file, &scope, false)?;
             }
             Fact::Definition(definition) => self.definition(context, language, definition)?,
             Fact::Binding(binding) => {
@@ -184,15 +183,7 @@ impl<'conn> FactWriter<'conn> {
                 {
                     return Ok(());
                 }
-                // Files can interleave. A local ID stays stable only within its file's write.
-                let source = match context.last_source {
-                    Some((local, id)) if local == usage.source => id,
-                    _ => {
-                        let id = self.local_symbol(file, usage.source)?;
-                        context.last_source = Some((usage.source, id));
-                        id
-                    }
-                };
+                let source = self.local_symbol(context, usage.source)?;
                 let span = usage.span;
                 let expression = self.atoms.intern(&usage.expression)?;
                 let relation = self.atoms.intern(usage.relation.as_str())?;

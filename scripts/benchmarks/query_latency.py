@@ -35,7 +35,7 @@ def cli(binary, root, env, common, wrapped):
               "visited_count", "unresolved_count", "truncated", "reasons")
     digest = hashlib.sha256(json.dumps([data[k] for k in fields], sort_keys=True).encode())
     units = {"s": 1000, "ms": 1, "µs": .001, "ns": .000001}
-    for phase in ("prepare", "capture", "analysis", "synchronize", "query", "command"):
+    for phase in ("prepare", "analysis", "synchronize", "query", "command"):
         match = re.search(r"(?: |:)" + phase + r"(?:\{[^}]+\})?: close time.busy=([0-9.]+)(\S+)",
                           process.stderr.decode())
         if not match:
@@ -55,10 +55,15 @@ def fresh(binaries, order, count):
         for index in range(50):
             (source / f"module{index}.rs").write_text(f"pub fn call{index}() {{}}\n")
         prepare_mutations(root)
-        env = dict(os.environ, HOME=name, TMPDIR=name)
         common = ["--root", root, "--jobs", "1", "--memory-budget", "128MiB", "--format", "json"]
-        subprocess.run([binaries["baseline"], "init", "--yes", *common], cwd=root, env=env,
-                       capture_output=True, check=True, timeout=60)
+        # Keep identities stable while each build owns its own cache format.
+        environments = {}
+        for label, binary in binaries.items():
+            home = Path(name) / label
+            home.mkdir()
+            environments[label] = dict(os.environ, HOME=str(home), TMPDIR=name)
+            subprocess.run([binary, "init", "--yes", *common], cwd=root, env=environments[label],
+                           capture_output=True, check=True, timeout=60)
         mac = platform.system() == "Darwin"
         runs = {"runs_ms": []}
         if mac:
@@ -73,7 +78,7 @@ def fresh(binaries, order, count):
             for mode in modes:
                 pair = {}
                 for label in order[i % len(order)]:
-                    digest, pair[label] = cli(binaries[label], root, env, common,
+                    digest, pair[label] = cli(binaries[label], root, environments[label], common,
                                               wrapped=mac and mode == "runs_ms")
                     if reference is None:
                         reference = digest

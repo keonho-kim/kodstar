@@ -83,7 +83,7 @@ impl<'conn> SymbolReader<'conn> {
         }
     }
 
-    fn load(&mut self, id: i64) -> Result<Symbol> {
+    pub(crate) fn load(&mut self, id: i64) -> Result<Symbol> {
         let (mut value, definitions) = self
             .statement
             .query_row([id], |row| Ok((symbol_from_row(row)?, row.get(20)?)))?;

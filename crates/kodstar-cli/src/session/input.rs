@@ -3,15 +3,16 @@
 // Usage: 세션 dispatcher만 stdin을 읽고 완성된 프레임을 소비.
 // Related: crates/kodstar-cli/src/session/mod.rs, crates/kodstar-cli/src/signals.rs.
 
-use kodstar_core::{Cancellation, Error, ErrorKind, Result};
+use kodstar_core::{Cancellation, Error, Result};
 const MAX_FRAME: usize = 64 * 1024;
 const CHUNK: usize = 8192;
-pub(super) enum Frame {
-    Data(Vec<u8>),
+pub(super) enum Frame<'a> {
+    Data(&'a [u8]),
     TooLong,
 }
 pub(super) struct Input {
     buffer: Vec<u8>,
+    start: usize,
     discarding: bool,
 }
 pub(crate) enum Read {
@@ -23,47 +24,59 @@ pub(crate) enum Read {
 impl Input {
     pub(super) fn new() -> Self {
         Self {
-            buffer: Vec::with_capacity(MAX_FRAME + CHUNK),
+            buffer: Vec::with_capacity(MAX_FRAME + 1 + CHUNK),
+            start: 0,
             discarding: false,
         }
     }
-    pub(super) fn next(&mut self, cancel: &Cancellation) -> Result<Option<Frame>> {
+    pub(super) fn next(&mut self, cancel: &Cancellation) -> Result<Option<Frame<'_>>> {
+        let mut scanned = self.start;
         loop {
-            if cancel.is_cancelled() {
-                return Err(Error::new(ErrorKind::Cancelled, "session cancelled"));
-            }
-            if let Some(end) = self.buffer.iter().position(|&byte| byte == b'\n') {
-                let mut frame: Vec<_> = self.buffer.drain(..=end).collect();
+            super::check(cancel)?;
+            if let Some(offset) = self.buffer[scanned..].iter().position(|&b| b == b'\n') {
+                let end = scanned + offset;
+                let start = self.start;
+                self.start = end + 1;
                 if self.discarding {
                     self.discarding = false;
+                    scanned = self.start;
                     continue;
                 }
-                frame.pop();
-                if frame.last() == Some(&b'\r') {
-                    frame.pop();
-                }
+                let frame = &self.buffer[start..end];
+                let frame = frame.strip_suffix(b"\r").unwrap_or(frame);
                 return Ok(Some(if frame.len() > MAX_FRAME {
                     Frame::TooLong
                 } else {
                     Frame::Data(frame)
                 }));
             }
-            if self.buffer.len() > MAX_FRAME {
+            // Retain only the unfinished tail when another read is needed.
+            if self.start != 0 {
+                self.buffer.drain(..self.start);
+                self.start = 0;
+            }
+            // CR may be the first byte of a split CRLF terminator.
+            let pending_cr = self.buffer.len() == MAX_FRAME + 1 && self.buffer.ends_with(b"\r");
+            if self.discarding || (self.buffer.len() > MAX_FRAME && !pending_cr) {
                 self.buffer.clear();
                 if !self.discarding {
                     self.discarding = true;
                     return Ok(Some(Frame::TooLong));
                 }
             }
+            scanned = self.buffer.len();
             let mut chunk = [0; CHUNK];
             match read(&mut chunk)? {
                 Read::Bytes(count) => self.buffer.extend_from_slice(&chunk[..count]),
                 Read::Pending => continue,
                 Read::Eof => {
+                    self.start = self.buffer.len();
                     return Ok(if self.buffer.is_empty() || self.discarding {
                         None
+                    } else if self.buffer.len() > MAX_FRAME {
+                        Some(Frame::TooLong)
                     } else {
-                        Some(Frame::Data(std::mem::take(&mut self.buffer)))
+                        Some(Frame::Data(&self.buffer))
                     });
                 }
             }

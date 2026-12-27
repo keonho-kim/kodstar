@@ -10,12 +10,7 @@ use crate::domain::languages::Language;
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::params;
 
-pub(super) fn run<'conn>(
-    connection: &Connection<'conn>,
-    cancel: &Cancellation,
-    prepared: &crate::application::analysis::resolve::prepared::Prepared<'conn>,
-    added: bool,
-) -> Result<()> {
+pub(super) fn reset(connection: &Connection<'_>, added: bool) -> Result<()> {
     let subset = if added {
         " AND symbols.id IN (SELECT id FROM append_symbols)"
     } else {
@@ -35,6 +30,26 @@ pub(super) fn run<'conn>(
         [],
     )?;
     connection.cached_execute(&format!("UPDATE symbols SET resolved_kind=NULLIF('function',syntax_kind) WHERE language='cpp' AND EXISTS(SELECT 1 FROM bindings b WHERE b.kind='owner_hint' AND b.file_id=symbols.file_id AND b.target_local=symbols.local_id){subset}"),[])?;
+    Ok(())
+}
+
+pub(super) fn run<'conn>(
+    connection: &Connection<'conn>,
+    cancel: &Cancellation,
+    prepared: &mut crate::application::analysis::resolve::prepared::Prepared<'conn>,
+    added: bool,
+) -> Result<()> {
+    if prepared.index.is_some() {
+        match resolve_owners(connection, prepared, cancel) {
+            Ok(()) => return Ok(()),
+            Err(e) if super::rust::work::deferred(&e) => {
+                // No owner was published. Restart from the reset state.
+                prepared.index = None;
+                prepared.buffer = None;
+            }
+            Err(e) => return Err(e),
+        }
+    }
     let hints_subset = if added {
         " AND m.id IN (SELECT id FROM append_symbols)"
     } else {
@@ -45,11 +60,7 @@ pub(super) fn run<'conn>(
         connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbol_aliases)", [], |r| {
             r.get(0)
         })?;
-    let mut hints = connection.cached_prepare(&format!(
-        "SELECT b.file_id,b.scope_id,b.imported_name,m.id,b.start_byte
-         FROM bindings b JOIN symbols m ON m.file_id=b.file_id AND m.local_id=b.target_local
-         WHERE b.kind_id=(SELECT id FROM atoms WHERE value='owner_hint'){hints_subset} ORDER BY b.id"
-    ))?;
+    let mut hints = connection.cached_prepare(&hints_sql(hints_subset))?;
     let mut hints = hints.query([])?;
     while let Some(hint) = hints.next()? {
         cancel.check()?;
@@ -104,6 +115,54 @@ pub(super) fn run<'conn>(
             connection.cached_execute("UPDATE symbols SET resolved_kind=NULLIF(CASE WHEN syntax_kind='constructor' THEN 'constructor' ELSE 'method' END,syntax_kind),resolved_qualified_name=NULLIF((SELECT qualified_name FROM symbols WHERE id=?1)||'::'||name,syntax_qualified_name) WHERE id=?2",params![owner,method])?;
             connection.cached_execute("UPDATE bindings SET type_name=(SELECT qualified_name FROM symbols WHERE id=?1) WHERE file_id=?2 AND scope_id=(SELECT local_id FROM symbols WHERE id=?3) AND lower(name)='self' AND kind='parameter'",params![owner,file,method])?;
         }
+    }
+    Ok(())
+}
+
+fn hints_sql(hints_subset: &str) -> String {
+    format!(
+        "SELECT b.file_id,b.scope_id,b.imported_name,m.id,b.start_byte
+         FROM bindings b JOIN symbols m ON m.file_id=b.file_id AND m.local_id=b.target_local
+         WHERE b.kind_id=(SELECT id FROM atoms WHERE value='owner_hint'){hints_subset} ORDER BY b.id"
+    )
+}
+
+fn resolve_owners<'conn>(
+    c: &Connection<'conn>,
+    prepared: &mut super::prepared::Prepared<'conn>,
+    cancel: &Cancellation,
+) -> Result<()> {
+    let mut statement = c.cached_prepare(&hints_sql(""))?;
+    let mut hints = statement.query([])?;
+    while let Some(row) = hints.next()? {
+        cancel.check()?;
+        let file: i64 = row.get(0)?;
+        let name: String = row.get(2)?;
+        let method: i64 = row.get(3)?;
+        let index = prepared
+            .index
+            .as_ref()
+            .ok_or_else(super::rust::work::fallback)?;
+        let context = index.context(file)?;
+        let mut lookup = Lookup::new(c, prepared, context, None, None, "uses_type", &name);
+        lookup.ram = Some(super::rust::work::Work::new(index));
+        lookup.rule = "explicit_impl_owner";
+        lookup.expression(context, row.get(1)?, row.get(4)?, &name, 0)?;
+        let mut work = lookup.ram.take().ok_or_else(super::rust::work::fallback)?;
+        work.restrict(|id| index.is_type(id, false))?;
+        if let [owner] = work.ids.as_slice() {
+            let owner = *owner;
+            prepared
+                .index
+                .as_mut()
+                .ok_or_else(super::rust::work::fallback)?
+                .assign_owner(method, owner)?;
+        }
+    }
+    drop(hints);
+    drop(statement);
+    if let Some(index) = &prepared.index {
+        index.write_owners(c, cancel)?;
     }
     Ok(())
 }

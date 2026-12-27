@@ -138,11 +138,24 @@ fn parameter_shadowing_does_not_bind_to_a_same_named_global() -> TestResult {
 }
 
 #[test]
-fn failed_file_uses_a_partial_generation_and_older_source_remains_queryable() -> TestResult {
+fn saved_queries_pin_the_published_generation_until_the_next_refresh() -> TestResult {
     let project = Project::new()?;
     project.write("src/main.rs", "pub fn stable() {}\n")?;
     let before = project.build(false)?;
     project.write("src/main.rs", "pub fn broken( {\n")?;
+    let stable = project.query(Query::Symbols {
+        file: "src/main.rs".into(),
+    })?;
+    assert_eq!(
+        stable.metadata.ok_or("metadata")?.generation,
+        Some(before.generation)
+    );
+    assert!(
+        stable
+            .rows
+            .iter()
+            .any(|r| matches!(r, QueryRow::Symbol(s) if s.name == "stable"))
+    );
     let partial = project.build(false)?;
     assert_eq!(partial.coverage.partial_files, 1);
     assert_eq!(partial.generation, before.generation + 1);
@@ -151,25 +164,6 @@ fn failed_file_uses_a_partial_generation_and_older_source_remains_queryable() ->
     })?;
     assert!(cached.rows.is_empty());
     assert!(!cached.summary.ok_or("partial summary")?.complete);
-    let mut historical = Collected::default();
-    project.engine.query(
-        &project.options(),
-        &Query::Symbols {
-            file: "src/main.rs".into(),
-        },
-        &QueryOptions {
-            revision: Some("c1".into()),
-            ..QueryOptions::default()
-        },
-        &Cancellation::default(),
-        &mut historical,
-    )?;
-    assert!(
-        historical
-            .rows
-            .iter()
-            .any(|r| matches!(r, QueryRow::Symbol(s) if s.name == "stable"))
-    );
     Ok(())
 }
 

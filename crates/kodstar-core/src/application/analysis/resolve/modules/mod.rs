@@ -6,6 +6,8 @@
 pub(super) mod export_records;
 pub(super) mod exports;
 mod files;
+pub(super) mod jvm;
+mod named;
 pub(super) mod paths;
 pub(super) mod scopes;
 
@@ -78,11 +80,15 @@ impl Lookup<'_, '_> {
         {
             self.cxx_include_condition(context, scope, module)?;
         }
-        let (location, found, normalized) =
-            match self.indexed_module(context, scope, module, imported)? {
-                ModuleSearch::Resolved => return Ok(()),
-                ModuleSearch::MissingProvider(path) => (Location::Unmapped, false, Some(path)),
-                ModuleSearch::UseSql => {
+        let (location, found, normalized) = match self
+            .indexed_module(context, scope, module, imported, depth)?
+        {
+            ModuleSearch::Resolved => return Ok(()),
+            ModuleSearch::MissingProvider(path) => (Location::Unmapped, false, Some(path)),
+            ModuleSearch::UseSql => match self.named_package(context, scope, module, imported)? {
+                named::Named::Complete => return Ok(()),
+                named::Named::Missing(location) => (location, false, None),
+                named::Named::Generic => {
                     let location = self.module_files(context, scope, module, depth)?;
                     if self.rust_exported_macro(context, scope, module, imported)? {
                         return Ok(());
@@ -94,7 +100,8 @@ impl Lookup<'_, '_> {
                     )?;
                     (location, found, None)
                 }
-            };
+            },
+        };
         if !matches!(
             context.language,
             Language::Go
@@ -127,11 +134,7 @@ impl Lookup<'_, '_> {
                     let result = self.module(context, scope, parent, Some(&path), depth + 1);
                     self.namespace = previous;
                     result?;
-                    let identified: bool = self.connection.cached_row(
-                        "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
-                        [],
-                        |r| r.get(0),
-                    )?;
+                    let identified = self.has_candidates()?;
                     if identified {
                         return Ok(());
                     }

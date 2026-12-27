@@ -8,9 +8,9 @@ use crate::domain::diagnostics::Result;
 use crate::infrastructure::index::cached::Sql;
 use rusqlite::OptionalExtension;
 
-pub(super) fn prepare(sql: &Sql<'_>) -> Result<()> {
+pub(super) fn prepare(sql: &rusqlite::Connection) -> Result<()> {
     sql.execute_batch(
-        "CREATE TEMP TABLE q_path_neighbors(node INTEGER, external TEXT, edge INTEGER,
+        "CREATE TEMP TABLE IF NOT EXISTS q_path_neighbors(node INTEGER, external TEXT, edge INTEGER,
              relation TEXT,start INTEGER,PRIMARY KEY(node,external)) WITHOUT ROWID;",
     )?;
     Ok(())

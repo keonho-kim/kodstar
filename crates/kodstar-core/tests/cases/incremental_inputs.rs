@@ -1,4 +1,4 @@
-// Purpose: 이력 전용 입력 변경이 분석 해석과 정상 세대를 불필요하게 다시 만들지 않는지 검증.
+// Purpose: 문서 파일 변경이 분석 해석과 정상 세대를 불필요하게 다시 만들지 않는지 검증.
 // Pattern: Integration Test.
 // Usage: engine 테스트가 언어별 소형 프로젝트의 변경과 full 결과를 비교.
 // Related: crates/kodstar-core/src/application/analysis/mod.rs, crates/kodstar-core/tests/support/snapshot.rs.
@@ -7,7 +7,7 @@ use crate::support::{snapshot::normalized_index, *};
 use kodstar_core::*;
 
 #[test]
-fn history_only_edits_and_deletions_reuse_relationships_across_languages() -> TestResult {
+fn documentation_edits_and_deletions_reuse_relationships_across_languages() -> TestResult {
     for (path, source) in [
         ("main.py", "def target(): pass\ndef caller(): target()\n"),
         (
@@ -42,7 +42,6 @@ fn history_only_edits_and_deletions_reuse_relationships_across_languages() -> Te
             )?;
             assert!(!phases.contains(&"resolve"), "{path}: {phases:?}");
             assert_eq!(updated.parsed_files, 0);
-            assert!(updated.history.as_ref().ok_or("history")?.created);
             assert_eq!(
                 normalized_index(&updated)?,
                 normalized_index(&p.build(true)?)?

@@ -29,15 +29,6 @@ const COMMANDS: &[&[&str]] = &[
     &["cache", "list"],
     &["cache", "clean"],
     &["cache", "gc"],
-    &["history"],
-    &["history", "save"],
-    &["history", "diff"],
-    &["history", "restore"],
-    &["history", "upgrade"],
-    &["branch"],
-    &["branch", "create"],
-    &["branch", "switch"],
-    &["branch", "delete"],
 ];
 
 #[test]

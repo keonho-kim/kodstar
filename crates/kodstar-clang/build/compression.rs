@@ -9,11 +9,16 @@ type Failure = Box<dyn std::error::Error>;
 
 pub(super) struct Compression {
     dictionary: Vec<u8>,
+    independent: zstd::bulk::Compressor<'static>,
     encoder: zstd::bulk::Compressor<'static>,
-    decoder: zstd::bulk::Decompressor<'static>,
-    frames: Vec<(Vec<u8>, Vec<u8>)>,
+    frames: Vec<Frame>,
     independent_bytes: usize,
     dictionary_bytes: usize,
+}
+
+struct Frame {
+    plain: Box<[u8]>,
+    smaller: Option<Box<[u8]>>,
 }
 
 impl Compression {
@@ -31,8 +36,8 @@ impl Compression {
         }
         let dictionary = zstd::dict::from_samples(&samples, 32768)?;
         Ok(Self {
+            independent: zstd::bulk::Compressor::new(9)?,
             encoder: zstd::bulk::Compressor::with_dictionary(9, &dictionary)?,
-            decoder: zstd::bulk::Decompressor::with_dictionary(&dictionary)?,
             dictionary,
             frames: Vec::new(),
             independent_bytes: 0,
@@ -41,29 +46,26 @@ impl Compression {
     }
 
     pub fn push(&mut self, source: &[u8]) -> Result<(), Failure> {
-        let independent = zstd::bulk::compress(source, 9)?;
+        let plain = self.independent.compress(source)?.into_boxed_slice();
         let trained = self.encoder.compress(source)?;
-        if self.decoder.decompress(&trained, source.len())? != source
-            || self.decoder.decompress(&independent, source.len())? != source
-        {
-            return Err("trained header frame changed the original source".into());
-        }
-        self.independent_bytes += independent.len();
-        self.dictionary_bytes += independent.len().min(trained.len());
-        self.frames.push((independent, trained));
+        self.independent_bytes += plain.len();
+        self.dictionary_bytes += plain.len().min(trained.len());
+        // A larger dictionary frame can never win, even if other headers benefit.
+        let smaller = (trained.len() < plain.len()).then(|| trained.into_boxed_slice());
+        self.frames.push(Frame { plain, smaller });
         Ok(())
     }
 
-    pub fn finish(self) -> (Vec<u8>, Vec<Vec<u8>>) {
+    pub fn finish(self) -> (Vec<u8>, Vec<Box<[u8]>>) {
         let trained = self.dictionary_bytes + self.dictionary.len() < self.independent_bytes;
         let frames = self
             .frames
             .into_iter()
-            .map(|(independent, dictionary)| {
-                if trained && dictionary.len() < independent.len() {
-                    dictionary
+            .map(|frame| {
+                if trained {
+                    frame.smaller.unwrap_or(frame.plain)
                 } else {
-                    independent
+                    frame.plain
                 }
             })
             .collect();

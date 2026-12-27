@@ -33,12 +33,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
-name = "anyhow"
-version = "1.0.105"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -536,12 +530,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
-name = "fastcdc"
-version = "5.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0431c3132902a1bed6fe77dcfa5d03844e083f263b81288246a2d43dd7d4b2ad"
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,7 +928,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
 dependencies = [
  "once_cell",
- "similar 2.7.0",
+ "similar",
  "tempfile",
 ]
 
@@ -1017,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "kodstar-clang"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "cc",
@@ -1028,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "kodstar-cli"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "clap",
@@ -1052,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "kodstar-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "config",
@@ -1060,13 +1048,13 @@ dependencies = [
  "crossbeam-channel",
  "diesel",
  "encoding_rs",
- "fastcdc",
  "globset",
  "html-escape",
  "ignore",
  "kodstar-clang",
  "loom",
  "memchr",
+ "nix",
  "notify",
  "petgraph",
  "proptest",
@@ -1078,7 +1066,6 @@ dependencies = [
  "serde_json",
  "shlex",
  "simdutf8",
- "similar 3.2.1",
  "smallvec",
  "smol_str",
  "tempfile",
@@ -1104,7 +1091,6 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "tree-sitter-zig",
- "zstd",
 ]
 
 [[package]]
@@ -1393,20 +1379,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
 dependencies = [
  "bytes",
- "prost-derive",
-]
-
-[[package]]
-name = "prost-derive"
-version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
-dependencies = [
- "anyhow",
- "itertools",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -1802,15 +1774,6 @@ name = "similar"
 version = "2.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
-
-[[package]]
-name = "similar"
-version = "3.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
-dependencies = [
- "bstr",
-]
 
 [[package]]
 name = "slab"

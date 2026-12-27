@@ -49,6 +49,12 @@ impl<'conn> Reader<'conn> {
             relations: crate::infrastructure::index::relations::Reader::new(connection)?,
         })
     }
+    // Overview needs just the witness location, without endpoint symbols or rule text.
+    pub(super) fn site(&mut self, id: i64) -> Result<UseSite> {
+        let fact = self.relations.read(id)?.fact;
+        Ok(self.fact(fact)?.site())
+    }
+
     pub(super) fn read(
         &mut self,
         id: i64,
@@ -93,11 +99,7 @@ impl<'conn> Reader<'conn> {
                 .reason
                 .map(|id| self.relations.text(id))
                 .transpose()?,
-            site: UseSite {
-                file: stored.file.clone(),
-                span: stored.span,
-                path_encoding: stored.path_encoding.clone(),
-            },
+            site: stored.site(),
             count,
             depth,
             condition: stored.condition.clone(),
@@ -125,6 +127,14 @@ impl<'conn> Reader<'conn> {
 }
 
 impl StoredRelationship {
+    fn site(&self) -> UseSite {
+        UseSite {
+            file: self.file.clone(),
+            span: self.span,
+            path_encoding: self.path_encoding.clone(),
+        }
+    }
+
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Self, Vec<u8>)> {
         Ok((
             Self {

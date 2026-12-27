@@ -1,10 +1,10 @@
 // Purpose: scope에서 명시한 wildcard import의 이름 해석.
 // Pattern: Simple Module.
 // Usage: lexical lookup이 직접 binding을 찾지 못한 경우 호출.
-// Related: crates/kodstar-core/src/application/analysis/resolve/lexical.rs, crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/scopes.rs, crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs.
 
 use crate::application::analysis::resolve::{FileContext, Lookup};
-use crate::domain::diagnostics::Result;
+use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
 use rusqlite::params;
 
@@ -16,8 +16,37 @@ impl Lookup<'_, '_> {
         name: &str,
         depth: usize,
     ) -> Result<bool> {
-        if self.prepared.lexical.borrow().no_wildcard(context.id) {
-            return Ok(false);
+        // Go's implicit package names are go_import bindings, not stars.
+        if context.language != Language::Go {
+            let loaded = self.preloaded_lexical(context.id)?;
+            let prepared = self.prepared;
+            let cache = prepared.lexical.borrow();
+            let data = loaded.unwrap_or(&cache);
+            let Some(start) = data.wildcard_scope(context.id, scope) else {
+                return Ok(false);
+            };
+            scope = start;
+            if self.jvm_lookup(context) && self.jvm_stars(context, scope, name, depth)? {
+                return Ok(true);
+            }
+            // Python and Elixir can continue to an outer scope when a
+            // wildcard is filtered. Keep their language-specific search below.
+            if loaded.is_some()
+                || (matches!(
+                    context.language,
+                    Language::Kotlin | Language::Java | Language::Swift
+                ) && data.parent(context.id, scope).is_some())
+            {
+                let mut present = false;
+                for (module, prefix) in data.stars(scope) {
+                    self.star_target(context, scope, module, prefix, name, depth)?;
+                    present = true;
+                }
+                if !present {
+                    return Err(Error::operation("missing wildcard scope"));
+                }
+                return Ok(true);
+            }
         }
         for _ in 0..1025 {
             if context.language == Language::Go {
@@ -38,7 +67,10 @@ impl Lookup<'_, '_> {
                     return Ok(true);
                 }
             }
-            let mut imports = self.connection.cached_prepare("SELECT module_name,imported_name FROM bindings WHERE file_id=?1 AND scope_id=?2 AND name='*' AND kind IN ('import','export','include') AND module_name IS NOT NULL ORDER BY id")?;
+            let mut imports = self.connection.cached_prepare("SELECT m.value,i.value FROM bindings_rows b
+                JOIN atoms m ON m.id=b.module_name LEFT JOIN atoms i ON i.id=b.imported_name
+                WHERE b.file_id=?1 AND b.scope_id=?2 AND b.name=(SELECT id FROM atoms WHERE value='*')
+                AND b.kind IN (SELECT id FROM atoms WHERE value IN ('import','export','include')) ORDER BY b.id")?;
             let records = imports.query_map(params![context.id, scope], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
             })?;
@@ -52,17 +84,7 @@ impl Lookup<'_, '_> {
                     }
                 }
                 present = true;
-                let imported = prefix
-                    .filter(|p| p != "*")
-                    .map_or_else(|| name.to_owned(), |prefix| format!("{prefix}::{name}"));
-                self.module_mode(
-                    context,
-                    scope,
-                    &module,
-                    Some(&imported),
-                    depth + 1,
-                    context.language == Language::Python,
-                )?;
+                self.star_target(context, scope, &module, prefix.as_deref(), name, depth)?;
             }
             if present
                 && (context.language != Language::Python
@@ -85,6 +107,28 @@ impl Lookup<'_, '_> {
             scope = parent;
         }
         Ok(false)
+    }
+
+    pub(super) fn star_target(
+        &mut self,
+        context: &FileContext,
+        scope: u32,
+        module: &str,
+        prefix: Option<&str>,
+        name: &str,
+        depth: usize,
+    ) -> Result<()> {
+        let qualified = prefix
+            .filter(|p| *p != "*")
+            .map(|prefix| format!("{prefix}::{name}"));
+        self.module_mode(
+            context,
+            scope,
+            module,
+            Some(qualified.as_deref().unwrap_or(name)),
+            depth + 1,
+            context.language == Language::Python,
+        )
     }
 
     pub(super) fn go_import_matches(

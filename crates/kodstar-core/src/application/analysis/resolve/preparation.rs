@@ -10,7 +10,7 @@ use crate::infrastructure::index::cached::Sql;
 pub(super) fn run<'conn>(
     c: &Sql<'conn>,
     cancel: &Cancellation,
-    prepared: &Prepared<'conn>,
+    prepared: &mut Prepared<'conn>,
     all: bool,
 ) -> Result<()> {
     if all {
@@ -29,6 +29,7 @@ pub(super) fn run<'conn>(
             identities::added::run(c, cancel)?;
             let owners: bool = c.cached_row("SELECT EXISTS(SELECT 1 FROM bindings b JOIN symbol_additions s ON s.file_id=b.file_id AND s.local_id=b.target_local WHERE b.kind='owner_hint')", [], |r| r.get(0))?;
             if owners {
+                owners::reset(c, true)?;
                 owners::run(c, cancel, prepared, true)?;
                 identities::added::rebuild(c)?;
             }
@@ -41,13 +42,19 @@ pub(super) fn run<'conn>(
     }
     let owners: bool = c.cached_row("SELECT EXISTS(SELECT 1 FROM bindings_rows WHERE kind IN (SELECT id FROM atoms WHERE value='owner_hint'))", [], |r| r.get(0))?;
     if owners {
+        owners::reset(c, false)?;
+    }
+    prepared.prepare_full(c, cancel)?;
+    if owners {
         owners::run(c, cancel, prepared, false)?;
     }
     if cxx {
         cxx::declarations::run(c, cancel)?;
         cxx::functions::run(c, cancel)?;
     }
-    if cxx || owners {
+    // An in-memory Rust owner update only changes owner_id. Identity is
+    // derived from the syntax and resolved keys, neither of which changed.
+    if cxx || (owners && prepared.index.is_none()) {
         identities::rebuild(c)?;
     }
     Ok(())
@@ -61,7 +68,7 @@ CREATE TEMP TABLE IF NOT EXISTS resolution_externals(scope INTEGER,key TEXT,PRIM
 DELETE FROM resolution_externals;
 CREATE TEMP TABLE IF NOT EXISTS resolution_module_owners(depth INTEGER,file_id INTEGER,owner_id INTEGER,PRIMARY KEY(depth,file_id,owner_id));
 CREATE TEMP TABLE IF NOT EXISTS namespace_paths(language INTEGER,package INTEGER,name TEXT,file_id INTEGER,owner_id INTEGER,
-    PRIMARY KEY(language,package,name,owner_id)) WITHOUT ROWID;
+    analyzed INTEGER NOT NULL,PRIMARY KEY(language,package,name,owner_id)) WITHOUT ROWID;
 CREATE TEMP TABLE IF NOT EXISTS resolution_canonical(id INTEGER PRIMARY KEY);
 
 CREATE TEMP TABLE IF NOT EXISTS resolution_dependencies(
@@ -97,3 +104,11 @@ DELETE FROM resolution_package_entries;
 DELETE FROM go_workspace_selection;
 DELETE FROM go_workspace_members;
 DELETE FROM go_workspace_ready;"#;
+
+pub(super) fn scratch(c: &Sql<'_>) -> Result<()> {
+    c.execute_batch(STAGING)?;
+    super::modules::scopes::reset(c)?;
+    c.execute_batch(PATH_CACHES)?;
+    super::python::mro::reset(c)?;
+    super::php::members::reset(c)
+}

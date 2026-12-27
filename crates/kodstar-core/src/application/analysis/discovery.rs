@@ -1,16 +1,18 @@
 // Purpose: 파일 발견·변경 판정과 제한된 입력 전달.
 // Pattern: Producer.
-// Usage: pipeline이 소유한 scanner thread에서 호출.
+// Usage: pipeline이 단일 변경은 쓰기 연결에서, 병렬 탐색은 전용 reader에서 호출.
 // Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/application/analysis/events.rs.
 
 use super::budget::ByteBudget;
 use super::events::{Event, Events, InputKind, Work};
-use super::module_identity::{module_identity, package_path};
+use super::incremental::inputs::Selection;
+use super::module_identity::{LastPackage, module_identity};
 use crate::application::workspace::SelectedProject;
+use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
 use crate::infrastructure::index::{self, FileRecord};
-use crate::infrastructure::{formats::auxiliary, history::inputs, languages};
+use crate::infrastructure::{formats::auxiliary, inventory::inputs, languages};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +21,6 @@ pub(super) struct Pipeline<'a> {
     pub(super) selected: &'a SelectedProject,
     pub(super) database: &'a Path,
     pub(super) full: bool,
-    pub(super) verify: bool,
     pub(super) inputs: Arc<ByteBudget>,
     pub(super) events: Events,
 }
@@ -30,8 +31,13 @@ pub(super) struct Inventory {
 }
 
 impl Pipeline<'_> {
-    pub(super) fn produce(&self, sender: super::routing::Router) -> Result<Inventory> {
+    pub(super) fn produce(
+        &self,
+        sender: super::routing::Router,
+        mut selection: Selection,
+    ) -> Result<Inventory> {
         let _scope = index::BusyScope::enter(&self.events.cancel);
+        selection.connection.bind_scanner()?;
         let reader = index::open(
             self.database,
             &self.selected.root,
@@ -40,13 +46,17 @@ impl Pipeline<'_> {
         )?;
         index::limit_reads(&reader, self.selected.settings.memory_budget)?;
 
-        let selection = super::incremental::inputs::prepare(
-            self.selected,
-            &reader,
-            self.full,
-            self.verify,
-            &self.events.cancel,
-        )?;
+        self.scan(&reader, sender, selection, &self.events.cancel)
+    }
+
+    pub(super) fn scan(
+        &self,
+        reader: &rusqlite::Connection,
+        sender: super::routing::Router,
+        selection: Selection,
+        cancel: &Cancellation,
+    ) -> Result<Inventory> {
+        let view = Rc::new(selection.connection);
         let overrides: Vec<_> = self
             .selected
             .settings
@@ -57,19 +67,15 @@ impl Pipeline<'_> {
             })
             .collect::<std::result::Result<_, _>>()
             .map_err(|error| Error::caused_by("compile language overrides", error))?;
-        let mut previous_query = index::previous::PreviousFiles::new(&reader)?;
+        let mut previous_query = index::previous::PreviousFiles::new(reader)?;
         let mut touched = 0u64;
+        let mut packages = LastPackage::default();
         let mut emit = |mut entry: inputs::Entry| {
             let previous = previous_query.get(&entry.relative)?;
             let native_changed = !self.full
                 && previous.is_some()
                 && matches!(entry.language, Some(Language::C | Language::Cpp))
-                && super::native_inputs::changed(
-                    &reader,
-                    &selection.connection,
-                    &entry.relative,
-                    &self.events.cancel,
-                )?;
+                && super::native_inputs::changed(reader, &view, &entry.relative, cancel)?;
             touched += u64::from(previous.is_some());
             let unchanged = !self.full
                 && previous.as_ref().is_some_and(|old| {
@@ -77,7 +83,7 @@ impl Pipeline<'_> {
                 });
             let mut detected_input = None;
             if entry.detect_prefix {
-                entry.language = if unchanged && !self.verify {
+                entry.language = if unchanged {
                     previous.as_ref().and_then(|old| old.language.parse().ok())
                 } else if entry
                     .relative
@@ -85,17 +91,15 @@ impl Pipeline<'_> {
                     .is_some_and(|extension| extension == "h")
                     && entry.size() <= self.selected.settings.max_file_bytes as u64
                 {
-                    let input = self.inputs.reserve(
-                        self.selected.settings.input_per_worker()?,
-                        &self.events.cancel,
-                    )?;
-                    let source =
-                        entry.read(self.selected.settings.max_file_bytes, &self.events.cancel)?;
+                    let input = self
+                        .inputs
+                        .reserve(self.selected.settings.input_per_worker()?, cancel)?;
+                    let source = entry.read(self.selected.settings.max_file_bytes, cancel)?;
                     let language = languages::detect(&entry.relative, &source);
                     detected_input = Some((input, source));
                     language
                 } else {
-                    entry.detect_from_prefix()?
+                    entry.detect_from_prefix(cancel)?
                 };
             }
             let kind = if let Some(language) = entry.language {
@@ -115,7 +119,7 @@ impl Pipeline<'_> {
                 Some(InputKind::Auxiliary(lang)) => (Some(lang), "auxiliary", "auxiliary"),
                 None => (None, "unsupported", "unsupported"),
             };
-            let package_path = package_path(&entry, identity_language)?;
+            let package_path = packages.lookup(&entry, identity_language)?;
             let (package, module) = module_identity(
                 &self.selected.root,
                 &entry.relative,
@@ -137,12 +141,9 @@ impl Pipeline<'_> {
             }
             let previous = previous.filter(|old| !self.full && old.same_context(&record));
             // Skipped inputs need no source read, even during verification.
-            let must_read = kind.is_some() && !oversized && (native_changed || self.verify);
+            let must_read = kind.is_some() && !oversized && native_changed;
             if unchanged && previous.is_some() && !must_read {
-                return self.events.send(Event::Reuse {
-                    record,
-                    update: false,
-                });
+                return self.events.send(Event::Reuse(entry.relative));
             }
             let Some(kind) = kind else {
                 return self.events.send(Event::Skip {
@@ -159,33 +160,13 @@ impl Pipeline<'_> {
             let (input, source) = match detected_input {
                 Some(input) => input,
                 None => {
-                    let input = self.inputs.reserve(
-                        self.selected.settings.input_per_worker()?,
-                        &self.events.cancel,
-                    )?;
-                    let source =
-                        entry.read(self.selected.settings.max_file_bytes, &self.events.cancel)?;
+                    let input = self
+                        .inputs
+                        .reserve(self.selected.settings.input_per_worker()?, cancel)?;
+                    let source = entry.read(self.selected.settings.max_file_bytes, cancel)?;
                     (input, source)
                 }
             };
-            record.size = source.len() as u64;
-            if source.len() > self.selected.settings.max_file_bytes {
-                record.status = "skipped";
-                return self.events.send(Event::Skip {
-                    record,
-                    reason: "file_size_limit",
-                });
-            }
-            if !native_changed
-                && previous
-                    .as_ref()
-                    .is_some_and(|old| old.hash == record.content_hash)
-            {
-                return self.events.send(Event::Reuse {
-                    record,
-                    update: true,
-                });
-            }
             let prefix = previous.as_ref().and_then(|old| {
                 usize::try_from(old.size)
                     .ok()
@@ -203,26 +184,25 @@ impl Pipeline<'_> {
                 prefix,
                 _input: input,
             };
-            sender.send(work, &self.events.cancel)
+            sender.send(work, cancel)
         };
         inputs::walk(
-            Rc::clone(&selection.connection),
+            Rc::clone(&view),
             selection.partial,
             &self.selected.settings.exclude,
             &overrides,
-            &self.events.cancel,
+            cancel,
             &mut emit,
         )?;
         drop(emit);
         if selection.partial {
-            let mut q = selection.connection.prepare(
+            let mut q = view.prepare(
                 "SELECT path FROM snapshot_changes
-                WHERE before_blob IS NOT NULL AND before_attributes&512=0
-                AND (after_blob IS NULL OR after_attributes&512<>0)",
+                WHERE kind=-1",
             )?;
             let mut rows = q.query([])?;
             while let Some(row) = rows.next()? {
-                self.events.cancel.check()?;
+                cancel.check()?;
                 let path = crate::infrastructure::cache::paths::path_from_bytes(
                     &row.get::<_, Vec<u8>>(0)?,
                 )?;

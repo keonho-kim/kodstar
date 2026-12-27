@@ -22,6 +22,15 @@ pub(super) fn run(
 ) -> Result<(bool, u64)> {
     let connection = &crate::infrastructure::index::cached::Sql::new(connection)?;
     connection.execute("DELETE FROM diagnostics WHERE code IN ('configuration_incomplete','external_configuration')", [])?;
+    // Both root and transitively included configurations are auxiliary files.
+    // Dropping the last root must still process any remaining orphan.
+    let auxiliary: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='auxiliary'))",
+        [], |r| r.get(0),
+    )?;
+    if !auxiliary {
+        return Ok((false, 0));
+    }
     connection.execute_batch("CREATE TEMP TABLE IF NOT EXISTS configuration_queue(id INTEGER PRIMARY KEY,depth INTEGER,done INTEGER); DELETE FROM configuration_queue;
         INSERT OR IGNORE INTO configuration_queue SELECT file_id,0,0 FROM bindings WHERE kind='configuration' AND name='root';")?;
     let mut skipped = connection
@@ -43,7 +52,7 @@ pub(super) fn run(
     let snapshot = selected
         .snapshot
         .as_ref()
-        .ok_or_else(|| Error::operation("configuration analysis requires a captured checkpoint"))?;
+        .ok_or_else(|| Error::operation("configuration analysis requires a captured inventory"))?;
     let pending: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM configuration_queue)",
         [],
@@ -56,7 +65,7 @@ pub(super) fn run(
     };
     let mut inputs = input_connection
         .as_ref()
-        .map(crate::infrastructure::history::inputs::Reader::new)
+        .map(crate::infrastructure::inventory::inputs::Reader::new)
         .transpose()?;
     let mut parser = None;
     let mut parsed = 0;

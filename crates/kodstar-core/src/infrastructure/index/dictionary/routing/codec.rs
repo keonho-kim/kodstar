@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/index/dictionary/routing/mod.rs.
 
 use rusqlite::{Error, Result};
-pub(super) const WIDTH: usize = 128;
+pub(in super::super) const WIDTH: usize = 128;
 fn invalid() -> Error {
     Error::ModuleError("invalid dictionary routing page".into())
 }
@@ -32,7 +32,7 @@ fn number(bytes: &mut &[u8]) -> Result<u64> {
     Err(invalid())
 }
 
-pub(super) fn encode(page: &[i64; WIDTH]) -> Vec<u8> {
+pub(in super::super) fn encode(page: &[i64; WIDTH]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < WIDTH {

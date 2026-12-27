@@ -71,8 +71,8 @@ impl Display {
         }
         self.last = now;
         let label = match event.phase {
-            "lock" => "Waiting for repository lock",
-            "capture" => "Capturing source changes",
+            "lock" => "Waiting for index writer",
+            "scan" => "Scanning project files",
             "parse" => "Parsing and analyzing",
             "configuration" => "Reading referenced configuration",
             "native" => "Clang semantic analysis",
@@ -121,16 +121,12 @@ mod tests {
     fn phases_are_visible_without_a_terminal_and_file_updates_are_throttled() {
         let mut output = Display::default();
         let start = output
-            .line(&Progress::phase("capture"), Duration::ZERO, true)
+            .line(&Progress::phase("scan"), Duration::ZERO, true)
             .unwrap();
-        assert!(start.contains("Capturing source changes"));
+        assert!(start.contains("Scanning project files"));
         assert!(
             output
-                .line(
-                    &Progress::phase("capture"),
-                    Duration::from_millis(100),
-                    true
-                )
+                .line(&Progress::phase("scan"), Duration::from_millis(100), true)
                 .is_none()
         );
         assert!(
@@ -161,7 +157,7 @@ mod tests {
         let mut output = Display::default();
         assert!(
             output
-                .line(&Progress::phase("capture"), Duration::ZERO, false)
+                .line(&Progress::phase("scan"), Duration::ZERO, false)
                 .is_none()
         );
         assert!(

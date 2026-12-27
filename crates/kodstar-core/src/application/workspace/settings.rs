@@ -79,7 +79,7 @@ impl Settings {
         home: &Path,
         explicit: Option<&Path>,
         overrides: &SettingsOverrides,
-    ) -> Result<Self> {
+    ) -> Result<(Self, bool)> {
         let mut builder = config::Config::builder();
         let global = home.join("config.toml");
         for (path, required) in [(Some(global.as_path()), false), (explicit, true)] {
@@ -101,10 +101,15 @@ impl Settings {
             }
             builder = builder.add_source(config::File::from_str(&text, config::FileFormat::Toml));
         }
-        let mut settings: Self = builder
-            .build()
-            .map_err(|error| Error::private_input(ErrorKind::Argument, "invalid TOML configuration; check syntax (input excerpt omitted)", error))?
-            .try_deserialize()
+        let config = builder.build().map_err(|error| {
+            Error::private_input(
+                ErrorKind::Argument,
+                "invalid TOML configuration; check syntax (input excerpt omitted)",
+                error,
+            )
+        })?;
+        let auto_jobs = overrides.jobs.is_none() && config.get::<usize>("jobs").is_err();
+        let mut settings: Self = config.try_deserialize()
             .map_err(|error| Error::private_input(ErrorKind::Argument, "invalid configuration fields; check supported keys and value types (input excerpt omitted)", error))?;
         if let Some(jobs) = overrides.jobs {
             settings.jobs = jobs;
@@ -116,7 +121,7 @@ impl Settings {
             settings.max_file_bytes = bytes;
         }
         settings.validate()?;
-        Ok(settings)
+        Ok((settings, auto_jobs))
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -140,7 +145,7 @@ impl Settings {
         let controlled = self.controlled_bytes()?;
         if controlled > self.memory_budget {
             return Err(Error::argument(
-                "memory_budget must cover worker inputs, queued facts, three analysis DB caches, history/snapshot caches and storage buffers; AST/RSS are additional runtime costs",
+                "memory_budget must cover worker inputs, queued facts, three analysis DB caches, inventory caches and storage buffers; AST/RSS are additional runtime costs",
             ));
         }
         if self.max_file_bytes > i32::MAX as usize || self.fact_batch_bytes > self.queue_bytes {
@@ -168,8 +173,8 @@ impl Settings {
             })
             .and_then(|bytes| {
                 bytes.checked_add(
-                    crate::infrastructure::history::CACHE_BYTES
-                        + crate::infrastructure::history::SNAPSHOT_CACHE_BYTES
+                    crate::infrastructure::inventory::CACHE_BYTES
+                        + crate::infrastructure::inventory::SNAPSHOT_CACHE_BYTES
                         + 512 * 1024,
                 )
             })

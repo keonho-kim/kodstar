@@ -43,6 +43,7 @@ mod ruby;
 mod rust;
 mod scala;
 mod scope_imports;
+mod scopes;
 mod source_quality;
 mod swift;
 
@@ -79,7 +80,8 @@ pub(crate) fn run(
     cancel: &Cancellation,
     selection: super::incremental::Resolution,
     progress: &mut dyn FnMut(&crate::domain::results::Progress) -> Result<()>,
-) -> Result<()> {
+    jobs: usize,
+) -> Result<Option<crate::infrastructure::index::links::Counts>> {
     let _span = tracing::info_span!("resolve").entered();
     progress(&crate::domain::results::Progress::phase("resolve_prepare"))?;
     let connection = &Connection::new(connection)?;
@@ -87,26 +89,24 @@ pub(crate) fn run(
     if all {
         crate::infrastructure::index::relations::clear_all(connection)?;
         connection.cached_execute(
-            "DELETE FROM facts WHERE relation IN ('overrides','dispatch_candidate')
-             OR (language='go' AND relation='implements' AND expression LIKE '@go-interface:%')",
+            "DELETE FROM facts_rows WHERE relation IN
+             (SELECT id FROM atoms WHERE value IN ('overrides','dispatch_candidate'))
+             OR (language=(SELECT id FROM atoms WHERE value='go')
+                AND relation=(SELECT id FROM atoms WHERE value='implements')
+                AND expression IN (SELECT id FROM atoms WHERE value LIKE '@go-interface:%'))",
             [],
         )?;
-        crate::infrastructure::index::dependencies::clear_all(connection)?;
     } else {
         let _span = tracing::info_span!("select_affected").entered();
         crate::infrastructure::index::invalidation::prepare_partial(connection)?;
     }
-    connection.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
-    crate::application::analysis::resolve::modules::scopes::reset(connection)?;
+    preparation::scratch(connection)?;
     ejs::diagnostics(connection)?;
-    connection.execute_batch(crate::application::analysis::resolve::preparation::PATH_CACHES)?;
-    crate::application::analysis::resolve::python::mro::reset(connection)?;
-    crate::application::analysis::resolve::php::members::reset(connection)?;
     let mut prepared = prepared::Prepared::new(connection.connection())?;
     native_macros::diagnostics(connection, prepared.native_macros)?;
     {
         let _span = tracing::info_span!("prepare_lookup").entered();
-        preparation::run(connection, cancel, &prepared, all)?;
+        preparation::run(connection, cancel, &mut prepared, all)?;
     }
     clang::prepare(connection)?;
     http::routes::prepare(connection, cancel, &prepared)?;
@@ -114,22 +114,45 @@ pub(crate) fn run(
     prepared
         .partial_sources
         .set(source_quality::prepare(connection)?);
-    connection.execute_batch(lisp::PACKAGES)?;
+    let lisp: bool = connection.cached_row(
+        "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='commonlisp')",
+        [],
+        |r| r.get(0),
+    )?;
+    if lisp {
+        connection.execute_batch(lisp::PACKAGES)?;
+    }
     let merged: bool =
         connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbol_aliases)", [], |r| {
             r.get(0)
         })?;
 
     progress(&crate::domain::results::Progress::phase("resolve"))?;
-    facts::run(connection, cancel, &mut prepared, merged, all, progress)?;
-    // Drop candidate tables and fixed statements before writing index pages.
-    publication::flush(connection, all, prepared.finish(connection))?;
+    facts::run(
+        connection,
+        cancel,
+        &mut prepared,
+        merged,
+        all,
+        jobs,
+        progress,
+    )?;
+    // Drop the scope graph and fixed statements before writing index pages.
+    let edges = prepared.buffer.take().map(std::cell::RefCell::into_inner);
+    publication::flush(connection, all, prepared.finish(connection), edges, jobs)?;
 
+    // Dispatch and Go method-set inference only append candidates. They
+    // preserve the IDs and coverage of all resolved and missing relations.
+    let counts = if all {
+        crate::infrastructure::index::links::publish(connection, true, cancel)?
+    } else {
+        None
+    };
     progress(&crate::domain::results::Progress::phase("dispatch"))?;
     // Method sets can only start at a Go symbol, including embedded inputs.
     let go: bool = connection.cached_row(
-        "SELECT EXISTS(SELECT 1 FROM symbols_rows
-         WHERE language=(SELECT id FROM atoms WHERE value='go'))",
+        "SELECT EXISTS(SELECT 1 FROM atoms a CROSS JOIN symbols_rows s ON s.language=a.id
+         WHERE a.value='go')",
         [],
         |r| r.get(0),
     )?;
@@ -148,7 +171,11 @@ pub(crate) fn run(
     // Existence needs no decoding of all block IDs in that page.
     connection.execute_batch("DELETE FROM relation_texts WHERE NOT EXISTS(SELECT 1 FROM relation_route_pages r WHERE r.kind=6 AND r.entity=relation_texts.id);")?;
 
-    Ok(())
+    if all {
+        Ok(counts)
+    } else {
+        crate::infrastructure::index::links::publish(connection, false, cancel)
+    }
 }
 
 fn context(
@@ -189,6 +216,7 @@ fn context(
 struct Lookup<'conn, 'operation> {
     connection: &'operation Connection<'conn>,
     // A lookup can visit other files. Evidence always belongs to its input file.
+    ram: Option<rust::work::Work<'operation>>,
     origin_file: i64,
     fact: Option<i64>,
     source: Option<i64>,
@@ -212,6 +240,9 @@ struct Lookup<'conn, 'operation> {
 impl Lookup<'_, '_> {
     fn dependency(&self, kind: &str, key: &str, found: bool) -> Result<()> {
         let Some(fact) = self.fact else { return Ok(()) };
+        if let Some(work) = &self.ram {
+            return work.record(kind, key, found);
+        }
         self.prepared
             .journal
             .borrow_mut()
@@ -234,6 +265,7 @@ impl<'conn, 'operation> Lookup<'conn, 'operation> {
             connection,
             prepared,
             source,
+            ram: None,
             origin_file: context.id,
             fact,
             relation,

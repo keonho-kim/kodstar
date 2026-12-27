@@ -49,18 +49,14 @@ pub(crate) fn run(
     let settings = if let Some(selected) = prepared {
         &selected.settings
     } else {
-        loaded = Settings::load(&store.home, explicit.as_deref(), &project.overrides)?;
+        (loaded, _) = Settings::load(&store.home, explicit.as_deref(), &project.overrides)?;
         &loaded
     };
     let current = if matches!(
         request,
         CacheRequest::ListProject | CacheRequest::Clean { all: false }
     ) {
-        let root = workspace::select(store, project, Selection::Existing, cancel)?.root;
-        if let Some(identity) = cancel.expected_repository() {
-            crate::infrastructure::history::Repository::reader(&root, cancel)?
-                .check_binding(identity)?;
-        }
+        let root = workspace::select(store, project, Selection::Cache, cancel)?.root;
         Some(root)
     } else {
         None

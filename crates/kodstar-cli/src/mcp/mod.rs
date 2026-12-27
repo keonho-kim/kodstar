@@ -53,9 +53,7 @@ impl Options {
             }
         };
         let access = match args.get_one::<String>("access").map(String::as_str) {
-            Some("current") => Access::Current,
-            Some("history") => Access::History,
-            None | Some("source") => Access::Source,
+            None | Some("current") => Access::Current,
             Some("write") => Access::Write,
             Some("admin") => Access::Admin,
             _ => return Err(Error::argument("invalid MCP access level")),
@@ -119,15 +117,22 @@ impl Drop for Stop {
     }
 }
 
+async fn next_progress(events: &mut Option<watch::Receiver<&'static str>>) -> &'static str {
+    if let Some(events) = events
+        && events.changed().await.is_ok()
+    {
+        return *events.borrow_and_update();
+    }
+    // No progress token or the worker has closed its channel. Await its result instead.
+    std::future::pending().await
+}
+
 impl Server {
     async fn execute(
         &self,
         request: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        let Ok(queued) = self.queue.try_acquire() else {
-            return result::error("busy", "MCP queue full", true);
-        };
         let call = match tools::parse(
             &request.name,
             request.arguments.unwrap_or_default(),
@@ -138,39 +143,58 @@ impl Server {
         };
         let cached = match &call.action {
             Action::Run(Command::Query(req)) => req.options.refresh == Refresh::None,
-            Action::Run(Command::Status { refresh, .. }) => *refresh == Refresh::None,
+            Action::Run(Command::Status {
+                doctor: false,
+                refresh: Refresh::None,
+            }) => true,
             _ => false,
         };
-        // Reserve at least half the workers for queries that never wait for publication.
+        // A full queue of refreshes must not strand an idle worker reserved for reads.
         let acquire = async {
+            if cached && let Ok(worker) = self.workers.clone().try_acquire_owned() {
+                return Ok((None, worker));
+            }
+            let _queued = self.queue.try_acquire().map_err(|_| "MCP queue full")?;
             let update = if cached {
                 None
             } else {
-                Some(self.updates.clone().acquire_owned().await.ok()?)
+                Some(
+                    self.updates
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| "MCP queue closed")?,
+                )
             };
-            Some((update, self.workers.clone().acquire_owned().await.ok()?))
+            let worker = self
+                .workers
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "MCP queue closed")?;
+            Ok((update, worker))
         };
         let permit = tokio::select! {
+            biased;
             _ = ctx.ct.cancelled() => return result::error("cancelled", "request cancelled", false),
             result = timeout(IO_TIMEOUT, acquire) => match result {
-                Ok(Some(permit)) => permit,
-                _ => return result::error("busy", "MCP queue timeout", true),
+                Ok(Ok(permit)) => permit,
+                Ok(Err(reason)) => return result::error("busy", reason, true),
+                Err(_) => return result::error("busy", "MCP queue timeout", true),
             }
         };
-        drop(queued);
         let host = self.host.clone();
         let window = call.watch_seconds.map(Duration::from_secs);
         let timer = tokio::time::sleep(window.unwrap_or(Duration::from_secs(120)));
         tokio::pin!(timer);
         let stop = Stop(Cancellation::default());
         let cancel = stop.0.clone();
-        let (sender, mut events) = watch::channel("accepted");
+        let token = ctx.meta.get_progress_token();
+        let (sender, mut events) = token.as_ref().map(|_| watch::channel("accepted")).unzip();
         let mut worker = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             host.execute(call, &cancel, sender)
         });
-        let token = ctx.meta.get_progress_token();
-        let mut watching = token.is_some();
         let mut sequence = 0;
         loop {
             tokio::select! {
@@ -189,15 +213,11 @@ impl Server {
                         result::error("worker_failed", "watch worker failed", false)
                     });
                 }
-                event = events.changed(), if watching => {
-                    if event.is_err() {
-                        watching = false;
-                        continue;
-                    }
+                phase = next_progress(&mut events) => {
                     if let Some(token) = token.clone() {
                         sequence += 1;
                         let progress = ProgressNotificationParam::new(token, f64::from(sequence))
-                            .with_message(*events.borrow_and_update());
+                            .with_message(phase);
                         let sent = timeout(IO_TIMEOUT, ctx.peer.notify_progress(progress)).await;
                         if !matches!(sent, Ok(Ok(()))) {
                             return result::error("disconnected", "progress delivery failed", true);

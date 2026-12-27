@@ -12,6 +12,27 @@ use crate::domain::resolve::Reference;
 use rusqlite::params;
 
 impl Lookup<'_, '_> {
+    pub(super) fn local_candidate(&self, data: &super::scopes::Lexical, local: u32) -> Result<()> {
+        if let Some(id) = data.symbol(local) {
+            self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_candidates VALUES(?1)",
+                [id],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_candidates(&self) -> Result<bool> {
+        if let Some(work) = &self.ram {
+            return Ok(!work.ids.is_empty());
+        }
+        Ok(self.connection.cached_row(
+            "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     pub(super) fn expression(
         &mut self,
         context: &FileContext,
@@ -48,7 +69,12 @@ impl Lookup<'_, '_> {
         }
         if let Some(constructor) = expression.strip_prefix("@constructor:") {
             self.type_expression(context, scope, position, constructor, depth + 1)?;
-            self.connection.cached_execute("DELETE FROM resolution_candidates WHERE NOT EXISTS (SELECT 1 FROM symbols WHERE id=resolution_candidates.id AND (kind IN ('class','struct','enum','type')))",[])?;
+            if let Some(work) = &mut self.ram {
+                let catalog = work.catalog;
+                work.restrict(|id| catalog.is_type(id, true))?;
+            } else {
+                self.connection.cached_execute("DELETE FROM resolution_candidates WHERE NOT EXISTS (SELECT 1 FROM symbols WHERE id=resolution_candidates.id AND (kind IN ('class','struct','enum','type')))",[])?;
+            }
             self.ruby_constructor()?;
             return Ok(());
         }
@@ -108,13 +134,26 @@ impl Lookup<'_, '_> {
             }
             if binding.target.is_some() {
                 self.rule = "lexical_binding";
-                self.prepared.candidates(params![
-                    context.id,
-                    binding.scope,
-                    key,
-                    self.namespace.as_str(),
-                    key.trim_end_matches('!')
-                ])?;
+                if let Some(lexical) = self.preloaded_lexical(context.id)? {
+                    let work = self.ram.as_mut().ok_or_else(super::rust::work::fallback)?;
+                    for local in lexical.targets(binding.scope, &key, self.namespace.as_str()) {
+                        if let Some(id) = work.catalog.local(context.id, local) {
+                            work.add(id)?;
+                        }
+                    }
+                } else if let Some(data) = self.prepared.lexical.borrow().for_file(context.id) {
+                    for local in data.targets(binding.scope, &key, self.namespace.as_str()) {
+                        self.local_candidate(data, local)?;
+                    }
+                } else {
+                    self.prepared.candidates(params![
+                        context.id,
+                        binding.scope,
+                        key,
+                        self.namespace.as_str(),
+                        key.trim_end_matches('!')
+                    ])?;
+                }
                 self.rust_targets()?;
                 self.cxx_targets()?;
             } else if let Some(module) = binding.module {
@@ -169,11 +208,7 @@ impl Lookup<'_, '_> {
         if context.language == Language::Go {
             self.package_peers(context, &key)?;
         }
-        let found: bool = self.connection.cached_row(
-            "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
-            [],
-            |row| row.get(0),
-        )?;
+        let found = self.has_candidates()?;
         self.dependency(
             "module_name",
             &format!("{}:{}:{key}", context.package, context.module),

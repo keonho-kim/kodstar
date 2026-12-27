@@ -1,25 +1,25 @@
-// Purpose: explain에서 구문 주석을 같은 체크포인트의 문서 위치에 연결.
+// Purpose: explain에서 구문 주석을 조회 세대와 일치하는 문서 위치에 연결.
 // Pattern: Query.
 // Usage: 조회 조정자가 선택한 객체와 읽기 세대의 snapshot을 전달.
-// Related: crates/kodstar-core/src/application/query/mod.rs, crates/kodstar-core/src/infrastructure/history/inputs/mod.rs.
+// Related: crates/kodstar-core/src/application/query/mod.rs, crates/kodstar-core/src/infrastructure/inventory/mod.rs.
 
 mod markdown;
 
-use std::{path::Path, rc::Rc};
+use std::path::Path;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, Statement};
 
 use crate::application::workspace::SelectedProject;
 use crate::domain::{
     cancellation::Cancellation,
-    diagnostics::{Error, ErrorKind, Result},
+    diagnostics::{Error, Result},
     resolve::documentation::{PREFIX, reference},
     results::{DocumentationReference, QueryRow, QuerySink, QuerySummary, UseSite},
     source::SourceSpan,
 };
 use crate::infrastructure::{
-    cache::paths::{encoding, path_from_bytes},
-    history::{inputs, paths},
+    cache::paths::{encoding, path_bytes, path_from_bytes},
+    inventory::{Documents, paths},
 };
 
 pub(super) fn emit(
@@ -54,12 +54,8 @@ pub(super) fn emit(
     if super::reached(limit, summary) {
         return Ok(());
     }
-    let snapshot = selected
-        .snapshot
-        .as_ref()
-        .ok_or_else(|| Error::operation("explanation has no source checkpoint"))?;
-    let connection = Rc::new(snapshot.open(cancel)?);
-    let mut reader = inputs::Reader::new(&connection)?;
+    let documents = Documents::open(&selected.root, &selected.identity)?;
+    let mut files = c.prepare("SELECT size,content_hash FROM files WHERE path=?1")?;
     let mut budget = (selected.settings.memory_budget / 16).min(1024 * 1024);
     loop {
         cancel.check()?;
@@ -78,11 +74,18 @@ pub(super) fn emit(
                 end_column: row.get(7)?,
             },
         );
-        let (destination, reason) =
-            match find(&mut reader, selected, &path, target, &mut budget, cancel)? {
-                Ok(target) => (Some(target), None),
-                Err(reason) => (None, Some(reason)),
-            };
+        let (destination, reason) = match find(
+            &mut files,
+            &documents,
+            selected,
+            &path,
+            target,
+            &mut budget,
+            cancel,
+        )? {
+            Ok(target) => (Some(target), None),
+            Err(reason) => (None, Some(reason)),
+        };
         if reason == Some("document_byte_limit") {
             summary.truncate("document_byte_limit");
         }
@@ -112,7 +115,8 @@ pub(super) fn emit(
 }
 
 fn find(
-    reader: &mut inputs::Reader<'_>,
+    files: &mut Statement<'_>,
+    documents: &Documents,
     project: &SelectedProject,
     source: &Path,
     reference: &str,
@@ -136,21 +140,24 @@ fn find(
         Ok(path) => path,
         Err(_) => return Ok(Err("outside_project")),
     };
-    let document = match reader.get(&path) {
-        Ok(entry) => entry,
-        Err(error) if error.kind == ErrorKind::NotFound => {
-            return Ok(Err("document_not_in_checkpoint"));
-        }
-        Err(error) => return Err(error),
+    let Some((size, hash)) = files
+        .query_row([path_bytes(&path)], |r| {
+            Ok((r.get::<_, u64>(0)?, r.get::<_, [u8; 32]>(1)?))
+        })
+        .optional()?
+    else {
+        return Ok(Err("document_not_in_inventory"));
     };
     let maximum = (*budget)
         .min(256 * 1024)
         .min(project.settings.max_file_bytes);
-    if document.size() > maximum as u64 {
+    if size > maximum as u64 {
         return Ok(Err("document_byte_limit"));
     }
-    let bytes = document.read(maximum, cancel)?;
-    *budget -= bytes.len();
+    *budget -= size as usize;
+    let Some(bytes) = documents.read(&path, size as usize, hash, cancel)? else {
+        return Ok(Err("document_unavailable"));
+    };
     let Ok(value) = std::str::from_utf8(&bytes) else {
         return Ok(Err("document_not_utf8"));
     };

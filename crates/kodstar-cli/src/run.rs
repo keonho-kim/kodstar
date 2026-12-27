@@ -36,7 +36,7 @@ pub(crate) fn execute(invocation: Invocation, verbose: bool) -> Result<ExitCode>
                 if !target.initialized {
                     crate::confirmation::ask(
                         &format!(
-                            "Initialize KodStar in {}? Source changes will be stored in this project's .kodstar history.",
+                            "Create a KodStar analysis cache under ~/.kodstar for {}?",
                             target.root.display()
                         ),
                         yes,

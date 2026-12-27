@@ -6,7 +6,17 @@
 use super::Layout;
 use rusqlite::{Connection, Result};
 
-pub(super) fn create(c: &Connection, l: &Layout) -> Result<()> {
+pub(in crate::infrastructure::index) fn suspend(c: &Connection, l: &Layout) -> Result<()> {
+    let table = format!("{}_rows", l.name);
+    c.execute_batch(&format!(
+        "DROP TRIGGER main.{table}_atoms_update_guard;
+         DROP TRIGGER main.{table}_atoms_insert;
+         DROP TRIGGER main.{table}_atoms_delete;
+         DROP TRIGGER main.{table}_atoms_update;"
+    ))
+}
+
+pub(in crate::infrastructure::index) fn create(c: &Connection, l: &Layout) -> Result<()> {
     let table = format!("{}_rows", l.name);
     let ids = |prefix: &str| {
         l.atoms

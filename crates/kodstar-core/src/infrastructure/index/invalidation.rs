@@ -95,7 +95,7 @@ pub(crate) fn capture(connection: &Connection, record: &FileRecord) -> Result<()
     )?;
     super::dependencies::affect(connection)?;
     include_dispatch(connection)?;
-    connection.execute_batch("INSERT OR IGNORE INTO dependent_files SELECT f.file_id FROM affected_facts a JOIN facts f ON f.id=a.id;")?;
+    connection.execute_batch("INSERT OR IGNORE INTO dependent_files SELECT f.file_id FROM affected_facts a CROSS JOIN facts f ON f.id=a.id;")?;
     Ok(())
 }
 

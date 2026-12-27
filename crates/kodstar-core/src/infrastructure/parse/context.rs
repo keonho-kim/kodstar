@@ -6,10 +6,11 @@
 use crate::domain::diagnostics::{Error, ErrorKind, Result};
 use smallvec::SmallVec;
 use smol_str::SmolStr;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
-pub(super) struct NamePath(Option<Arc<Segment>>);
+pub(super) struct NamePath(Option<Rc<Segment>>);
 struct Segment {
     parent: NamePath,
     name: SmolStr,
@@ -33,7 +34,7 @@ impl NamePath {
             .ok_or_else(|| {
                 Error::new(ErrorKind::Limit, "qualified name exceeds fact_batch_bytes")
             })?;
-        Ok(Self(Some(Arc::new(Segment {
+        Ok(Self(Some(Rc::new(Segment {
             parent: self.clone(),
             name: SmolStr::new(name),
             length,

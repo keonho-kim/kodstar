@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 mod metrics;
+use crate::infrastructure::index::relations::bulk::Buffer;
 
 pub(super) struct Publications<'conn> {
     pub(super) internal: Plan<'conn>,
@@ -38,12 +39,13 @@ impl<'conn> Publications<'conn> {
 
 pub(super) struct Prepared<'conn> {
     pub(super) index: Option<super::rust::index::Index>,
+    pub(super) buffer: Option<RefCell<Buffer>>,
     pub(super) native_macros: bool,
     pub(super) native_calls: bool,
     pub(super) partial_sources: Cell<bool>,
     pub(super) module_exports: bool,
     pub(super) ruby_barriers: Cell<Option<super::ruby::barriers::Barriers>>,
-    pub(super) lexical: RefCell<super::rust::lexical::Lexical>,
+    pub(super) lexical: RefCell<super::scopes::Lexical>,
     pub(super) lexical_limit: usize,
     pub(super) reuse: RefCell<super::reuse::Cache>,
     binding: Plan<'conn>,
@@ -52,6 +54,7 @@ pub(super) struct Prepared<'conn> {
     rust: Plan<'conn>,
     pub(super) journal: RefCell<Journal<'conn>>,
     candidates_empty: Cell<bool>,
+    pub(super) externals_dirty: Cell<bool>,
     clear_candidates: Plan<'conn>,
     clear_externals: Plan<'conn>,
     counts: Plan<'conn>,
@@ -86,10 +89,13 @@ impl<'conn> Prepared<'conn> {
         budget.reserve(reuse_limit)?;
         let journal = Journal::new(c, budget.limit);
         budget.reserve(journal.limit)?;
-        let lexical_limit = cache_limit.min(budget.remaining() / 4);
+        let lexical_limit = (budget.limit / 64)
+            .min(512 * 1024)
+            .min(budget.remaining() / 4);
         budget.reserve(lexical_limit)?;
         Ok(Self {
             index: None,
+            buffer: None,
             lexical: RefCell::default(),
             lexical_limit,
             partial_sources: Cell::new(false),
@@ -99,7 +105,8 @@ impl<'conn> Prepared<'conn> {
                 |r| r.get(0),
             )?,
             native_macros: c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM bindings WHERE kind='native_macro_context')",
+                "SELECT EXISTS(SELECT 1 FROM atoms a CROSS JOIN bindings_rows b ON b.kind=a.id
+                 WHERE a.value='native_macro_context')",
                 [],
                 |row| row.get(0),
             )?,
@@ -112,6 +119,7 @@ impl<'conn> Prepared<'conn> {
             rust,
             journal: RefCell::new(journal),
             candidates_empty: Cell::new(false),
+            externals_dirty: Cell::new(false),
             clear_candidates,
             clear_externals,
             counts,
@@ -119,20 +127,6 @@ impl<'conn> Prepared<'conn> {
             immediate,
             budget,
         })
-    }
-
-    pub(super) fn begin_facts(
-        &mut self,
-        full: bool,
-        cancel: &crate::domain::cancellation::Cancellation,
-    ) -> Result<()> {
-        self.reuse.get_mut().enable();
-        if full {
-            self.journal
-                .get_mut()
-                .buffer_initial(&self.budget, cancel)?;
-        }
-        Ok(())
     }
 
     pub(super) fn finish(
@@ -143,15 +137,29 @@ impl<'conn> Prepared<'conn> {
         self.journal.into_inner()
     }
 
-    pub(super) fn build_index(
+    pub(super) fn prepare_full(
         &mut self,
         c: &Connection,
         cancel: &crate::domain::cancellation::Cancellation,
     ) -> Result<()> {
-        let limit = (self.budget.remaining() / 8).min(4 << 20);
+        self.journal
+            .get_mut()
+            .buffer_initial(&self.budget, cancel)?;
+        if self.budget.remaining() < 2 * super::rust::work::SCRATCH {
+            return Ok(());
+        }
+        let limit = (self.budget.remaining() / 2).min(32 << 20);
         if let Some(index) = super::rust::index::Index::load(c, cancel, limit)? {
-            tracing::info!(candidate_bytes = index.bytes, "Rust lookup snapshot");
+            tracing::info!(
+                candidate_bytes = index.bytes,
+                atom_bytes = index.atoms.as_ref().map_or(0, |table| table.bytes()),
+                "Rust lookup snapshot"
+            );
             self.budget.reserve(index.bytes)?;
+            self.budget.reserve(super::rust::work::SCRATCH)?;
+            let output = (self.budget.remaining() * 3 / 4).min(16 << 20);
+            self.budget.reserve(output)?;
+            self.buffer = Some(RefCell::new(Buffer::new(output, cancel)));
             self.index = Some(index);
         }
         Ok(())
@@ -194,7 +202,10 @@ impl<'conn> Prepared<'conn> {
             self.clear_candidates.execute([])?;
         }
         // counts only samples external scope zero. Clear nested scopes too.
-        self.clear_externals.execute([])
+        if self.externals_dirty.replace(false) {
+            self.clear_externals.execute([])?;
+        }
+        Ok(())
     }
 
     pub(super) fn counts(&self) -> Result<(i64, i64)> {
@@ -244,34 +255,25 @@ WHERE b.file_id=?1
   AND (?4='any' OR b.namespace_id IN (SELECT id FROM atoms WHERE value IN ('any',?4)))
   AND b.target_local IS NOT NULL"#;
 
-const RUST: &str = r#"DELETE
-FROM resolution_candidates
-WHERE NOT EXISTS(
-          SELECT 1
-FROM symbols s
-WHERE s.id=resolution_candidates.id
-  AND CASE ?1
-            WHEN 'macro' THEN s.kind_id IN (SELECT id FROM atoms WHERE value='macro')
-            WHEN 'type' THEN s.kind_id IN (SELECT id FROM atoms WHERE value IN ('module','struct','enum','trait','type','class','interface'))
-              OR EXISTS(SELECT 1
-FROM bindings b
-WHERE b.file_id=s.file_id
-  AND b.target_local=s.local_id
-  AND b.kind_id IN (SELECT id FROM atoms WHERE value='enum_case'))
-            WHEN 'value' THEN s.kind_id IN (SELECT id FROM atoms WHERE value IN ('function','method','constructor'))
-              OR (s.kind_id IN (SELECT id FROM atoms WHERE value IN ('struct','field'))
-  AND (
-                EXISTS(SELECT 1
-FROM bindings b
-WHERE b.file_id=s.file_id
-  AND b.target_local=s.local_id
-  AND b.kind_id IN (SELECT id FROM atoms WHERE value='rust_constructor'))
-                OR (?2<>'calls'
-  AND (s.kind_id IN (SELECT id FROM atoms WHERE value='field') OR EXISTS(SELECT 1
-FROM bindings b
-WHERE b.file_id=s.file_id
-  AND b.target_local=s.local_id
-  AND b.kind_id IN (SELECT id FROM atoms WHERE value='value_constructor'))))
-              ))
-            ELSE 1 END
-           )"#;
+// Compare the single candidate's kind directly. Building sets of atom IDs for
+// each individual lookup costs more than fetching the symbol's interned kind.
+const RUST: &str = r#"DELETE FROM resolution_candidates WHERE NOT EXISTS (
+    SELECT 1 FROM symbols_rows s JOIN atoms k ON k.id=s.kind_value
+    WHERE s.id=resolution_candidates.id AND CASE ?1
+        WHEN 'macro' THEN k.value='macro'
+        WHEN 'type' THEN k.value IN ('module','struct','enum','trait','type','class','interface')
+            OR EXISTS (SELECT 1 FROM bindings_rows b
+                WHERE b.file_id=s.file_id AND b.target_local=s.local_id
+                  AND b.kind=(SELECT id FROM atoms WHERE value='enum_case'))
+        WHEN 'value' THEN k.value IN ('function','method','constructor')
+            OR (k.value IN ('struct','field') AND (
+                EXISTS (SELECT 1 FROM bindings_rows b
+                    WHERE b.file_id=s.file_id AND b.target_local=s.local_id
+                      AND b.kind=(SELECT id FROM atoms WHERE value='rust_constructor'))
+                OR (?2<>'calls' AND (k.value='field' OR EXISTS (
+                    SELECT 1 FROM bindings_rows b
+                    WHERE b.file_id=s.file_id AND b.target_local=s.local_id
+                      AND b.kind=(SELECT id FROM atoms WHERE value='value_constructor'))))
+            ))
+        ELSE 1 END
+)"#;

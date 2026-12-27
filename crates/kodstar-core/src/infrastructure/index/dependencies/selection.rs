@@ -5,7 +5,7 @@
 
 use super::codec;
 use crate::domain::diagnostics::Result;
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, params};
 
 pub(super) fn initialize(c: &Connection) -> Result<()> {
     c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS dependency_groups(
@@ -23,12 +23,7 @@ pub(crate) fn prepare_selected(c: &Connection) -> Result<()> {
         INSERT INTO dependency_groups SELECT DISTINCT key_id,file_id FROM lookup_rows
             WHERE file_id IN (SELECT id FROM changed_files) AND file_id NOT IN (SELECT id FROM body_files);",
     )?;
-    let slots = std::iter::repeat_n("?", codec::MAX_COUNT)
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut selected = c.prepare(&format!(
-        "SELECT EXISTS(SELECT 1 FROM affected_facts WHERE id IN ({slots}))"
-    ))?;
+    let mut selected = c.prepare("SELECT EXISTS(SELECT 1 FROM affected_facts WHERE id=?1)")?;
     let mut blocks = c.prepare(
         "SELECT key_id,file_id,count,payload FROM lookup_rows
         WHERE file_id IN (SELECT id FROM dependent_files)
@@ -37,19 +32,21 @@ pub(crate) fn prepare_selected(c: &Connection) -> Result<()> {
     let mut rows = blocks.query([])?;
     let mut remember = c.prepare("INSERT OR IGNORE INTO dependency_groups VALUES(?1,?2)")?;
     while let Some(row) = rows.next()? {
-        let mut ids = Vec::with_capacity(codec::MAX_COUNT);
+        let mut affected = false;
         codec::visit(
             row.get_ref(3)?
                 .as_blob()
                 .map_err(|e| crate::domain::diagnostics::Error::caused_by("lookup payload", e))?,
             row.get(2)?,
             |id, _| {
-                ids.push(Some(id));
+                // Keep decoding to validate the complete block after the first hit.
+                if !affected {
+                    affected = selected.query_row([id], |r| r.get(0))?;
+                }
                 Ok(())
             },
         )?;
-        ids.resize(codec::MAX_COUNT, None);
-        if selected.query_row(params_from_iter(ids), |r| r.get::<_, bool>(0))? {
+        if affected {
             remember.execute(params![row.get::<_, i64>(0)?, row.get::<_, i64>(1)?])?;
         }
     }

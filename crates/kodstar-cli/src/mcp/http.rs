@@ -55,8 +55,6 @@ fn credentials(server: Server, addr: SocketAddr) -> Result<(NamedTempFile, Vec<E
     let mut endpoints = Vec::new();
     for (name, access) in [
         ("current", Access::Current),
-        ("history", Access::History),
-        ("source", Access::Source),
         ("write", Access::Write),
         ("admin", Access::Admin),
     ] {
