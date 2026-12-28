@@ -11,25 +11,17 @@ use tree_sitter::Node;
 
 impl Extractor<'_> {
     pub(super) fn variable(&mut self, node: Node<'_>, context: &Context) -> Result<()> {
-        if self.python_binding(node, context)? {
-            return Ok(());
-        }
-        if self.php_binding(node, context)? {
-            return Ok(());
-        }
-        if self.native_result_binding(node, context)? {
-            return Ok(());
-        }
-        if self.ruby_binding(node, context)? {
-            return Ok(());
-        }
-        if self.kotlin_binding(node, context)? {
-            return Ok(());
-        }
-        if self.swift_binding(node, context)? {
-            return Ok(());
-        }
-        if self.scala_binding(node, context)? {
+        let bound = match self.language {
+            Language::Python => self.python_binding(node, context)?,
+            Language::Php => self.php_binding(node, context)?,
+            Language::Java | Language::CSharp => self.native_result_binding(node, context)?,
+            Language::Ruby => self.ruby_binding(node, context)?,
+            Language::Kotlin => self.kotlin_binding(node, context)?,
+            Language::Swift => self.swift_binding(node, context)?,
+            Language::Scala => self.scala_binding(node, context)?,
+            _ => false,
+        };
+        if bound {
             return Ok(());
         }
         if crate::infrastructure::parse::fields::field_variable(node) {

@@ -54,6 +54,7 @@ impl Prepared<'_> {
             &self.candidates,
             &self.rust,
             &self.counts,
+            &self.internal_ids,
             &self.clear_candidates,
             &self.clear_externals,
         ] {

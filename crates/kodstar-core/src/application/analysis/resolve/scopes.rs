@@ -4,36 +4,64 @@
 // Related: crates/kodstar-core/src/application/analysis/resolve/scopes/bulk.rs, crates/kodstar-core/src/application/analysis/resolve/scopes/selection.rs.
 
 mod bulk;
+mod imports;
+pub(super) mod recent;
+mod records;
 mod selection;
+#[cfg(test)]
+mod tests;
 
-use super::rust::index::atoms::Atoms;
+use super::atoms::Atoms;
 use super::{Binding, FileContext};
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::index::cached::Sql;
-use rusqlite::Row;
-use smol_str::SmolStr;
-
-struct Entry {
-    id: i64,
-    key: SmolStr,
-    namespace: SmolStr,
-    binding: Binding,
-    wildcard: bool,
-}
+use records::{Entry, Record};
 
 struct Scope {
     id: u32,
     parent: Option<u32>,
-    ruby_barrier: bool,
+    start: u32,
+    end: u32,
+}
+
+impl Scope {
+    fn new(id: u32, parent: Option<u32>) -> Self {
+        Self {
+            id,
+            parent,
+            start: 0,
+            end: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Method,
+    Module,
+    Barrier,
+    Other,
+}
+
+struct Symbol {
+    local: u32,
+    id: i64,
+    role: Role,
+    php_owner: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Lexical {
     file: Option<i64>,
+    complete: bool,
+    has_python_directives: bool,
     entries: Vec<Entry>,
+    records: Vec<Record>,
+    text: String,
     parents: Vec<Scope>,
-    symbols: Vec<(u32, i64)>,
-    stars: Vec<(i64, usize)>,
+    symbols: Vec<Symbol>,
+    ordered_symbols: bool,
+    imports: Vec<u32>,
 }
 
 pub(super) struct Scopes {
@@ -41,6 +69,10 @@ pub(super) struct Scopes {
     paths: Vec<usize>,
     pub(super) bytes: usize,
 }
+
+const ATOM_BINDINGS: &str = "SELECT b.scope_id,b.name_key,b.namespace,b.target_local,b.module_name,b.imported_name,
+        b.type_name,b.kind,b.start_byte,b.name IS (SELECT id FROM atoms WHERE value='*'),b.file_id,b.id
+    FROM bindings_rows b";
 
 const BINDINGS: &str = "SELECT b.scope_id,n.value,ns.value,b.target_local,m.value,i.value,
         t.value,k.value,b.start_byte,b.name IS (SELECT id FROM atoms WHERE value='*'),b.file_id,b.id
@@ -51,8 +83,6 @@ const BINDINGS: &str = "SELECT b.scope_id,n.value,ns.value,b.target_local,m.valu
     LEFT JOIN atoms i ON i.id=b.imported_name
     LEFT JOIN atoms t ON t.id=b.type_name
     LEFT JOIN atoms k ON k.id=b.kind";
-
-const ORDER: &str = "ORDER BY b.file_id,b.scope_id,n.value,b.start_byte DESC,b.id DESC";
 
 struct Budget(usize);
 
@@ -80,137 +110,160 @@ impl Lexical {
             file: Some(file),
             ..Self::default()
         };
-        if !budget.reserve(&mut data.entries, names) || !budget.reserve(&mut data.parents, scopes) {
+        if !budget.reserve(&mut data.parents, scopes) || !data.reserve_names(names, budget) {
             return None;
         }
         Some(data)
     }
 
-    fn push(&mut self, row: &Row<'_>, budget: &mut Budget, atoms: Option<&Atoms>) -> Result<bool> {
-        let read = |i: usize| -> rusqlite::Result<Option<&str>> {
-            match atoms {
-                Some(table) => row
-                    .get::<_, Option<i64>>(i)?
-                    .map(|id| table.get(id))
-                    .transpose(),
-                None => Ok(row.get_ref(i)?.as_str_or_null()?),
-            }
-        };
-        let key = read(1)?.ok_or(rusqlite::Error::InvalidQuery)?;
-        let namespace = read(2)?.ok_or(rusqlite::Error::InvalidQuery)?;
-        let module = read(4)?;
-        let imported = read(5)?;
-        let type_name = read(6)?;
-        let kind = read(7)?.ok_or(rusqlite::Error::InvalidQuery)?;
-        // Short keys live in Entry. Longer SmolStr values can own an
-        // Arc<str>, including two reference counters and trailing padding.
-        for value in [key, namespace] {
-            if value.len() > SmolStr::INLINE_CAP
-                && !budget.take(
-                    (value.len() + 2 * size_of::<usize>())
-                        .next_multiple_of(std::mem::align_of::<usize>()),
-                )
-            {
-                return Ok(false);
-            }
-        }
-        for text in [module, imported, type_name, Some(kind)]
-            .into_iter()
-            .flatten()
-        {
-            if !budget.take(text.len()) {
-                return Ok(false);
-            }
-        }
-        let binding = Binding {
-            scope: row.get(0)?,
-            target: row.get(3)?,
-            module: module.map(str::to_owned),
-            imported: imported.map(str::to_owned),
-            type_name: type_name.map(str::to_owned),
-            kind: kind.to_owned(),
-            position: row.get(8)?,
-        };
-        let wildcard = row.get::<_, bool>(9)?
-            && binding.module.is_some()
-            && matches!(binding.kind.as_str(), "import" | "export" | "include");
-        self.entries.push(Entry {
-            id: row.get(11)?,
-            key: key.into(),
-            namespace: namespace.into(),
-            binding,
-            wildcard,
-        });
-        Ok(true)
-    }
-
-    pub(super) fn load(&mut self, c: &Sql<'_>, file: i64, limit: usize) -> Result<()> {
+    pub(super) fn load(
+        &mut self,
+        c: &Sql<'_>,
+        file: i64,
+        limit: usize,
+        atoms: Option<&Atoms>,
+        native: bool,
+    ) -> Result<()> {
         *self = Self::default();
         if limit == 0 {
             return Ok(());
         }
+        // These keys encode resolver metadata (@native-call, @cxx-signature,
+        // etc.). They are consumed by dedicated indexes, never by a C identifier.
+        let filter = if native {
+            " AND b.kind NOT IN (SELECT id FROM atoms WHERE value IN (
+                'native_call','native_macro_definition','native_macro_object','native_macro_undef',
+                'native_type_requirement','native_pointer_requirement','native_macro_requirement','native_macro_context','native_header_choice',
+                'cxx_type','cxx_callable','cxx_header_guard','owner_hint'))"
+        } else {
+            ""
+        };
         let (names, scopes, symbols) = c.cached_row(
-            "SELECT (SELECT count(*) FROM bindings_rows WHERE file_id=?1),
+            &format!(
+                "SELECT (SELECT count(*) FROM bindings_rows b WHERE b.file_id=?1{filter}),
                     (SELECT count(*) FROM scopes WHERE file_id=?1),
-                    (SELECT count(*) FROM symbols_rows WHERE file_id=?1)",
+                    (SELECT count(*) FROM symbols_rows WHERE file_id=?1)"
+            ),
             [file],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let mut budget = Budget(limit);
-        let Some(mut data) = Self::new(file, names, scopes, &mut budget) else {
+        // A complete parent table is useful even when one huge declaration
+        // would force all names back to SQL. Never expose a partial name set.
+        if !budget.reserve(&mut self.parents, scopes) {
+            return Ok(());
+        }
+        let mut parents = c.cached_prepare(
+            "SELECT local_id,parent FROM scopes WHERE file_id=?1 ORDER BY local_id",
+        )?;
+        for row in parents.query_map([file], |r| Ok(Scope::new(r.get(0)?, r.get(1)?)))? {
+            self.parents.push(row?);
+        }
+        self.file = Some(file);
+        let Some(mut data) = Self::new(file, names, 0, &mut budget) else {
             return Ok(());
         };
-        let mut select = c.cached_prepare(&format!("{BINDINGS} WHERE b.file_id=?1 {ORDER}"))?;
-        let mut rows = select.query([file])?;
-        while let Some(row) = rows.next()? {
-            if !data.push(row, &mut budget, None)? {
-                return Ok(());
-            }
-        }
-        if !data.finish(&mut budget, false) {
-            return Ok(());
-        }
-        let mut select = c.cached_prepare(
-            "SELECT p.local_id,p.parent,
-                    CASE WHEN EXISTS(SELECT 1 FROM atoms WHERE value='ruby') THEN
-                      EXISTS(SELECT 1 FROM symbols_rows s
-                             WHERE s.file_id=p.file_id AND s.local_id=p.local_id
-                               AND s.kind_value IN (SELECT id FROM atoms WHERE value IN ('class','module','file')))
-                    ELSE 0 END
-             FROM scopes p WHERE p.file_id=?1 ORDER BY p.local_id",
-        )?;
-        for row in select.query_map([file], |r| {
-            Ok(Scope {
-                id: r.get(0)?,
-                parent: r.get(1)?,
-                ruby_barrier: r.get(2)?,
-            })
-        })? {
-            data.parents.push(row?);
-        }
         if !budget.reserve(&mut data.symbols, symbols) {
             return Ok(());
         }
-        let mut select = c.cached_prepare(
-            "SELECT local_id,id FROM symbols_rows WHERE file_id=?1 ORDER BY local_id",
-        )?;
-        for row in select.query_map([file], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let bindings = if atoms.is_some() {
+            ATOM_BINDINGS
+        } else {
+            BINDINGS
+        };
+        let mut select = c.cached_prepare(&format!("{bindings} WHERE b.file_id=?1{filter}"))?;
+        let mut rows = select.query([file])?;
+        while let Some(row) = rows.next()? {
+            if !data.push(row, &mut budget, atoms)? {
+                return Ok(());
+            }
+        }
+        let mut select = c.cached_prepare(if atoms.is_some() {
+            "SELECT local_id,id,kind_value FROM symbols_rows WHERE file_id=?1 ORDER BY local_id"
+        } else {
+            "SELECT s.local_id,s.id,k.value FROM symbols_rows s
+             LEFT JOIN atoms k ON k.id=s.kind_value
+             WHERE s.file_id=?1 ORDER BY s.local_id"
+        })?;
+        for row in select.query_map([file], |r| {
+            let kind = match atoms {
+                Some(table) => table.get(r.get(2)?)?,
+                None => r.get_ref(2)?.as_str()?,
+            };
+            let role = match kind {
+                "function" | "method" => Role::Method,
+                "module" => Role::Module,
+                "class" | "file" => Role::Barrier,
+                _ => Role::Other,
+            };
+            Ok(Symbol {
+                local: r.get(0)?,
+                id: r.get(1)?,
+                role,
+                php_owner: matches!(kind, "class" | "trait" | "enum"),
+            })
+        })? {
             data.symbols.push(row?);
         }
-        *self = data;
+        data.ordered_symbols = data.symbols.is_sorted_by_key(|s| s.id);
+        data.parents = std::mem::take(&mut self.parents);
+        if data.finish(&mut budget) {
+            *self = data;
+        } else {
+            self.parents = data.parents;
+        }
         Ok(())
     }
 
     pub(super) fn for_file(&self, file: i64) -> Option<&Self> {
-        (self.file == Some(file)).then_some(self)
+        (self.complete && self.file == Some(file)).then_some(self)
+    }
+
+    fn local(&self, local: u32) -> Option<&Symbol> {
+        if let Some(s) = self.symbols.get(local as usize)
+            && s.local == local
+        {
+            return Some(s);
+        }
+        self.symbols
+            .binary_search_by_key(&local, |s| s.local)
+            .ok()
+            .map(|at| &self.symbols[at])
     }
 
     pub(super) fn symbol(&self, local: u32) -> Option<i64> {
-        let pos = self
-            .symbols
-            .binary_search_by_key(&local, |&(key, _)| key)
-            .ok()?;
-        Some(self.symbols[pos].1)
+        self.local(local).map(|s| s.id)
+    }
+
+    pub(super) fn method(&self, source: i64) -> Option<bool> {
+        if !self.ordered_symbols {
+            return None;
+        }
+        let slot = self.symbols.binary_search_by_key(&source, |s| s.id).ok()?;
+        Some(self.symbols[slot].role == Role::Method)
+    }
+
+    pub(super) fn php_owner(&self, mut scope: u32) -> Option<i64> {
+        for _ in 0..1025 {
+            if let Some(symbol) = self.local(scope)
+                && symbol.php_owner
+            {
+                return Some(symbol.id);
+            }
+            scope = self.scope(scope)?.parent?;
+        }
+        None
+    }
+
+    pub(super) fn nearest_module(&self, mut scope: u32) -> Option<u32> {
+        for _ in 0..1025 {
+            let current = self.scope(scope)?;
+            if self.local(scope).is_some_and(|s| s.role == Role::Module) {
+                return Some(scope);
+            }
+            scope = current.parent?;
+        }
+        None
     }
 
     fn scope(&self, id: u32) -> Option<&Scope> {
@@ -231,34 +284,5 @@ impl Lexical {
             return None;
         }
         Some(self.scope(scope)?.parent)
-    }
-
-    pub(super) fn stars(&self, scope: u32) -> impl Iterator<Item = (&str, Option<&str>)> {
-        self.stars.iter().filter_map(move |&(_, index)| {
-            let b = &self.entries[index].binding;
-            if b.scope != scope {
-                return None;
-            }
-            Some((b.module.as_deref()?, b.imported.as_deref()))
-        })
-    }
-
-    pub(super) fn wildcard_scope(&self, file: i64, mut scope: u32) -> Option<u32> {
-        if self.file != Some(file) {
-            return Some(scope);
-        }
-        if self.stars.is_empty() {
-            return None;
-        }
-        for _ in 0..1025 {
-            if self.stars(scope).next().is_some() {
-                return Some(scope);
-            }
-            match self.parent(file, scope) {
-                Some(parent) => scope = parent?,
-                None => return Some(scope),
-            }
-        }
-        None
     }
 }

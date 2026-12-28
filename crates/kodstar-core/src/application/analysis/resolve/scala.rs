@@ -1,14 +1,63 @@
 // Purpose: Scala class/object 이름 공간과 실제 object apply 호출의 대상 제한.
 // Pattern: Simple Module.
-// Usage: package·import 후보 선택과 lexical 호출 해석이 적용.
-// Related: crates/kodstar-core/src/domain/resolve/namespaces.rs, crates/kodstar-core/src/application/analysis/resolve/members.rs.
+// Usage: 연결별로 패키지 선언을 준비하고 이름 조회·import·호출에 Scala 규칙을 적용.
+// Related: crates/kodstar-core/src/application/analysis/resolve/preparation.rs, crates/kodstar-core/src/application/analysis/resolve/namespaces.rs.
 
-use crate::application::analysis::resolve::Lookup;
+use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use crate::domain::resolve::namespaces::Namespace;
+use crate::infrastructure::index::cached::Sql;
+use rusqlite::params;
+
+// Package lookup includes module-owned declarations and partial sources.
+// Unlike import lookup it must not require an analyzed file or an export.
+pub(super) fn prepare(c: &Sql<'_>) -> Result<()> {
+    let needed: bool = c.cached_row(
+        "SELECT EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='scala'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if needed {
+        c.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS scala_peers(
+                package INTEGER,module INTEGER,declared INTEGER,name INTEGER,id INTEGER,
+                PRIMARY KEY(package,module,declared,name,id)) WITHOUT ROWID;
+             DELETE FROM scala_peers;
+             INSERT INTO scala_peers
+             SELECT f.package,f.module,f.declared_module,s.name_key,s.id
+             FROM files_rows f CROSS JOIN symbols_rows s ON s.file_id=f.id
+             CROSS JOIN symbols_rows o ON o.id=s.owner_id
+             WHERE f.language=(SELECT id FROM atoms WHERE value='scala')
+               AND o.kind_value IN (SELECT id FROM atoms WHERE value IN ('file','module'));",
+        )?;
+    }
+    Ok(())
+}
 
 impl Lookup<'_, '_> {
+    pub(super) fn scala_peers(&self, context: &FileContext, name: &str) -> Result<bool> {
+        let added = self.connection.cached_execute(
+            "INSERT OR IGNORE INTO resolution_candidates
+             SELECT id FROM scala_peers
+             WHERE package=?1 AND module=(SELECT id FROM atoms WHERE value=?2)
+               AND declared=(SELECT id FROM atoms WHERE value=?3)
+               AND name=(SELECT id FROM atoms WHERE value=?4)",
+            params![
+                context.package_id,
+                context.module,
+                context.declared_namespace,
+                name
+            ],
+        )?;
+        if added == 0 && !self.has_candidates()? {
+            return Ok(false);
+        }
+        // The caller may already have candidates. Filter those as well.
+        self.scala_targets()?;
+        self.has_candidates()
+    }
+
     pub(super) fn scala_targets(&self) -> Result<()> {
         if self.language != Language::Scala || self.namespace == Namespace::Any {
             return Ok(());
@@ -45,12 +94,7 @@ impl Lookup<'_, '_> {
         if all_objects {
             self.members("apply")?;
             self.rule = "scala_object_apply";
-            let found: bool = self.connection.cached_row(
-                "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
-                [],
-                |r| r.get(0),
-            )?;
-            if !found {
+            if !self.has_candidates()? {
                 self.reason
                     .get_or_insert("Scala object has no identified apply member");
             }

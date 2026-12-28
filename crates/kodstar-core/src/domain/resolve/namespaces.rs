@@ -31,6 +31,15 @@ impl Namespace {
         name: &str,
     ) -> Self {
         use crate::domain::languages::Language;
+        if language == Language::C {
+            return match kind {
+                "type" => Self::Types,
+                "function" | "local" | "parameter" | "field" | "enum_case" | "alias" => {
+                    Self::Values
+                }
+                _ => Self::Any,
+            };
+        }
         if language == Language::Erlang {
             return match kind {
                 "type" | "type_parameter" => Self::Types,
@@ -109,6 +118,13 @@ impl Namespace {
         expression: &str,
     ) -> Self {
         use crate::domain::languages::Language;
+        if language == Language::C {
+            return match relation {
+                "uses_type" => Self::Types,
+                "calls" | "indirect_call" | "references" => Self::Values,
+                _ => Self::Any,
+            };
+        }
         if language == Language::Erlang {
             return if expression.ends_with('!') {
                 Self::Macros

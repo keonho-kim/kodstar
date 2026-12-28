@@ -210,3 +210,48 @@ fn a_replaced_inventory_path_cannot_bypass_exclusions()
     );
     Ok(())
 }
+
+#[test]
+fn fixture_vendor_files_follow_ignore_rules_and_refresh_without_including_dependencies()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let base = temp.path().canonicalize()?;
+    let root = base.join("project");
+    let cache = base.join("cache");
+    fs::create_dir(&cache)?;
+    let fixture = "tests/Fixtures/migrations/vendor";
+    let path = "tests/Fixtures/migrations/vendor/migration.php";
+    for parent in [fixture, "vendor", "services/api/vendor"] {
+        fs::create_dir_all(root.join(parent))?;
+        fs::write(root.join(parent).join("migration.php"), "")?;
+    }
+    let cancel = Cancellation::default();
+    let visible = |settings: &Settings| -> Result<bool> {
+        let current = refresh(&root, &cache, &cache, settings, false, &cancel)?;
+        let view = Rc::new(current.open(&cancel)?);
+        let mut reader = inputs::Reader::new(&view)?;
+        for dep in ["vendor/migration.php", "services/api/vendor/migration.php"] {
+            assert!(
+                matches!(reader.get(Path::new(dep)),Err(e) if e.kind==crate::ErrorKind::NotFound)
+            );
+        }
+        match reader.get(Path::new(path)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind == crate::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    let default = Settings::default();
+    assert!(visible(&default)?);
+    fs::write(root.join(".gitignore"), "vendor/\n")?;
+    assert!(!visible(&default)?);
+    fs::write(root.join(".gitignore"), "/vendor/\n")?;
+    assert!(visible(&default)?);
+    assert!(!visible(&Settings {
+        exclude: vec![fixture.into()],
+        ..Settings::default()
+    })?);
+    fs::remove_file(root.join(path))?;
+    assert!(!visible(&default)?);
+    Ok(())
+}

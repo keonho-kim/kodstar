@@ -33,7 +33,7 @@ pub(crate) fn walk(
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|e| Error::caused_by("compile snapshot exclusions", e))?;
     let source = if changed_only {
-        "snapshot_files f JOIN (SELECT path FROM snapshot_changes UNION SELECT path FROM analysis_extra_inputs) delta ON f.path=delta.path"
+        "snapshot_files f JOIN snapshot_changes delta ON f.path=delta.path"
     } else {
         "snapshot_files f"
     };

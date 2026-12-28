@@ -12,6 +12,13 @@ use std::path::Path;
 mod input;
 pub(crate) use input::InputIssue;
 
+/// Source locations that survive extraction without losing a declaration or scope.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum SourceNote {
+    MacroFragment(usize),
+    RecoveredDiscard(usize),
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,14 +145,12 @@ pub struct Coverage {
     pub skipped_files: u64,
     /// Files rejected during extraction; included in skipped_files.
     pub failed_files: u64,
-    /// Files with recovered syntax; reliable declarations remain searchable.
+    /// Files with unverified syntax or scope after recovery.
     pub partial_files: u64,
     /// Valid preprocessing fragments without a standalone expression context.
     pub fragment_files: u64,
-    /// Configuration files with unavailable inherited or referenced settings.
+    /// Missing inherited configurations.
     pub configuration_incomplete_files: u64,
-    pub native_incomplete_files: u64,
-    pub native_limited_files: u64,
     pub unsupported_files: u64,
     pub source_bytes: u64,
     pub symbols: u64,

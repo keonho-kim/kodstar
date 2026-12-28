@@ -1,12 +1,12 @@
-// Purpose: 빈 관계 저장소의 역조회 페이지와 공유 집합의 참조 수를 같은 순회에서 구축.
+// Purpose: 전체 관계 저장의 역조회 페이지와 공유 집합의 참조 수를 같은 순회에서 구축.
 // Pattern: Transactional Batch.
-// Usage: bulk가 분석 트랜잭션 안에서 begin과 finish를 호출하고 실패하면 롤백한다.
+// Usage: 메모리 및 SQL 일괄 저장이 분석 트랜잭션 안에서 시작하고 실패하면 롤백한다.
 // Related: crates/kodstar-core/src/infrastructure/index/relations/bulk.rs, crates/kodstar-core/src/infrastructure/index/relations/mod.rs, crates/kodstar-core/src/infrastructure/index/relations/groups.rs.
 
 use super::super::{INSERT_TRIGGERS, groups};
 use super::{codec, packed};
 use crate::domain::{cancellation::Cancellation, diagnostics::Result};
-use rusqlite::{Connection, Statement, params};
+use rusqlite::{Connection, Statement};
 
 const BATCH: usize = 64;
 const WIDTH: usize = codec::WIDTH as usize;
@@ -23,6 +23,7 @@ struct Posting {
 
 pub(in super::super) struct Pages {
     items: Vec<Posting>,
+    count: usize,
 }
 
 impl Pages {
@@ -33,11 +34,6 @@ impl Pages {
         rows: usize,
         budget: usize,
     ) -> Result<Option<Self>> {
-        let count = rows.saturating_mul(4).min(WIDTH * 512);
-        let capacity = budget.saturating_sub(SCRATCH) / size_of::<Posting>();
-        if c.is_autocommit() || rows < WIDTH || count > capacity {
-            return Ok(None);
-        }
         let empty: bool = c.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM relation_blocks)
                 AND NOT EXISTS(SELECT 1 FROM relation_route_pages)
@@ -46,8 +42,55 @@ impl Pages {
             [],
             |r| r.get(0),
         )?;
-        let mut items = Vec::new();
-        if !empty || items.try_reserve_exact(count).is_err() || items.capacity() > capacity {
+        if !empty {
+            return Ok(None);
+        }
+        Self::reserve(c, rows, budget)
+    }
+
+    // Full SQL resolution has already published bases so that member lookup
+    // can inspect them. Rebuild their routes together with the new blocks.
+    pub(in super::super) fn staged(c: &Connection) -> Result<Option<Self>> {
+        if c.is_autocommit()
+            || c.query_row("SELECT EXISTS(SELECT 1 FROM relation_prior)", [], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return Ok(None);
+        }
+        let pending: usize =
+            c.query_row("SELECT count(*) FROM resolution_relationships", [], |r| {
+                r.get(0)
+            })?;
+        let budget =
+            (c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 2).min(16 << 20);
+        Self::append(c, pending, budget)
+    }
+
+    pub(in super::super) fn append(
+        c: &Connection,
+        pending: usize,
+        budget: usize,
+    ) -> Result<Option<Self>> {
+        if pending < WIDTH {
+            return Ok(None);
+        }
+        let bases: usize = c.query_row(
+            "SELECT coalesce(sum(count),0) FROM relation_blocks",
+            [],
+            |r| r.get(0),
+        )?;
+        let pages = Self::reserve(c, pending.saturating_add(bases), budget)?;
+        if pages.is_some() && bases > 0 {
+            c.execute_batch("DELETE FROM relation_route_pages; UPDATE relation_sets SET refs=0;")?;
+        }
+        Ok(pages)
+    }
+
+    fn reserve(c: &Connection, rows: usize, budget: usize) -> Result<Option<Self>> {
+        let count = rows.saturating_mul(4).min(WIDTH * 512);
+        let capacity = budget.saturating_sub(SCRATCH) / size_of::<Posting>();
+        if c.is_autocommit() || rows < WIDTH || count > capacity {
             return Ok(None);
         }
         let mut matches = c.prepare(
@@ -63,11 +106,19 @@ impl Pages {
         for (name, _) in INSERT_TRIGGERS {
             c.execute_batch(&format!("DROP TRIGGER main.{name}"))?;
         }
-        Ok(Some(Self { items }))
+        Ok(Some(Self {
+            items: Vec::new(),
+            count,
+        }))
     }
 
     pub(in super::super) fn finish(mut self, c: &Connection, cancel: &Cancellation) -> Result<()> {
         let _span = tracing::info_span!("build_relation_routes").entered();
+        // The source rows and their strings are gone now. Reuse that same
+        // operation budget. An allocation failure aborts this transaction.
+        self.items
+            .try_reserve_exact(self.count)
+            .map_err(|e| crate::Error::caused_by("reserve relation route postings", e))?;
         self.build(c, cancel)?;
         cancel.check()?;
         for (_, ddl) in INSERT_TRIGGERS {
@@ -77,11 +128,11 @@ impl Pages {
     }
 
     fn build(&mut self, c: &Connection, cancel: &Cancellation) -> Result<()> {
-        let values = ["(?1,?2,?,?)"; BATCH].join(",");
+        let values = ["(?,?)"; BATCH].join(",");
         let mut insert = c.prepare(&format!(
-            "INSERT INTO relation_route_pages(kind,page,entity,payload) VALUES {values}"
+            "INSERT INTO relation_route_pages(kind,page,entity,payload)
+             SELECT ?1,?2,column1,column2 FROM (VALUES {values}) WHERE column1 IS NOT NULL"
         ))?;
-        let mut tail = c.prepare("INSERT INTO relation_route_pages VALUES(?,?,?,?)")?;
         let mut reference = c.prepare("UPDATE relation_sets SET refs=refs+1 WHERE id=?1")?;
         let mut select =
             c.prepare("SELECT id,routes,payload,count FROM relation_blocks ORDER BY id")?;
@@ -95,7 +146,7 @@ impl Pages {
             }
             let next = (id - 1) / codec::WIDTH;
             if next != page {
-                self.write(&mut insert, &mut tail, page, cancel)?;
+                self.write(&mut insert, page, cancel)?;
                 page = next;
             }
             // references() validates the block and counts a repeated set only
@@ -108,24 +159,24 @@ impl Pages {
             }
             let slot = ((id - 1) % codec::WIDTH) as u16;
             let routes = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-            for (kind, entity) in codec::pairs(routes)? {
+            codec::visit_pairs(routes, |kind, entity| {
                 if self.items.len() == self.items.capacity() {
-                    return Err(packed::invalid().into());
+                    return Err(packed::invalid());
                 }
                 self.items.push(Posting {
                     kind: kind as u8,
                     entity,
                     slot,
                 });
-            }
+                Ok(())
+            })?;
         }
-        self.write(&mut insert, &mut tail, page, cancel)
+        self.write(&mut insert, page, cancel)
     }
 
     fn write(
         &mut self,
         insert: &mut Statement<'_>,
-        tail: &mut Statement<'_>,
         page: i64,
         cancel: &Cancellation,
     ) -> Result<()> {
@@ -133,15 +184,12 @@ impl Pages {
         self.items.sort_unstable();
         let mut payload = Vec::with_capacity(WIDTH * 2);
         for kind in self.items.chunk_by(|a, b| a.kind == b.kind) {
-            let groups = || kind.chunk_by(|a, b| a.entity == b.entity);
-            // Bind the common key prefix once for all full batches of this
-            // kind. A short tail uses single inserts without NULL padding.
-            let full = groups().count() / BATCH * BATCH;
-            insert.raw_bind_parameter(1, kind[0].kind)?;
-            insert.raw_bind_parameter(2, page)?;
-            for (i, group) in groups().enumerate() {
-                if i.is_multiple_of(BATCH) {
+            let mut pending = 0;
+            for group in kind.chunk_by(|a, b| a.entity == b.entity) {
+                if pending == 0 {
                     cancel.check()?;
+                    insert.raw_bind_parameter(1, kind[0].kind)?;
+                    insert.raw_bind_parameter(2, page)?;
                 }
                 payload.clear();
                 let mut prev = -1;
@@ -153,18 +201,21 @@ impl Pages {
                     packed::integer(&mut payload, (slot - prev) as u64);
                     prev = slot;
                 }
-                let entity = group[0].entity;
-                if i < full {
-                    let slot = i % BATCH;
-                    insert.raw_bind_parameter(3 + slot * 2, entity)?;
-                    insert.raw_bind_parameter(4 + slot * 2, payload.as_slice())?;
-                    if slot + 1 == BATCH && insert.raw_execute()? != BATCH {
+                insert.raw_bind_parameter(3 + pending * 2, group[0].entity)?;
+                insert.raw_bind_parameter(4 + pending * 2, payload.as_slice())?;
+                pending += 1;
+                if pending == BATCH {
+                    if insert.raw_execute()? != BATCH {
                         return Err(packed::invalid().into());
                     }
-                } else if tail.execute(params![group[0].kind, entity, page, payload])? != 1 {
-                    return Err(packed::invalid().into());
+                    insert.clear_bindings();
+                    pending = 0;
                 }
             }
+            if pending != 0 && insert.raw_execute()? != pending {
+                return Err(packed::invalid().into());
+            }
+            insert.clear_bindings();
         }
         self.items.clear();
         Ok(())

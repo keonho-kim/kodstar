@@ -44,12 +44,11 @@ pub(in crate::application::analysis) fn prepare(
     };
     // A failed analysis can leave the inventory ahead of the published index.
     // Apply a delta only if its base exactly matches the index we are reusing.
-    let adjacent: bool = selection.connection.query_row(
+    if !selection.connection.query_row(
         "SELECT prior IS ?1 FROM manifest WHERE singleton=1",
         [prior],
-        |r| r.get(0),
-    )?;
-    if !adjacent {
+        |r| r.get::<_, bool>(0),
+    )? {
         return Ok(selection);
     }
     let count: u64 =
@@ -77,49 +76,14 @@ pub(in crate::application::analysis) fn prepare(
     }
     drop(rows);
     drop(q);
-    super::super::native_inputs::prepare(&selection.connection, previous, cancel)?;
     selection.partial = true;
     // In the pinned inventory a changed path can yield at most one work item.
     // Keep deletions in the scanner so removal events never queue before workers.
     selection.single = count == 1
         && selection.connection.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM analysis_extra_inputs)
-         AND NOT EXISTS(SELECT 1 FROM snapshot_changes WHERE kind=-1)",
+            "SELECT NOT EXISTS(SELECT 1 FROM snapshot_changes WHERE kind=-1)",
             [],
             |r| r.get(0),
         )?;
     Ok(selection)
-}
-
-impl Selection {
-    // Increasing worker reservations must never shrink a Clang translation
-    // unit's available workspace, which could change semantic coverage.
-    pub(in crate::application::analysis) fn parallel_input(
-        &self,
-        selected: &SelectedProject,
-        cancel: &Cancellation,
-    ) -> Result<bool> {
-        use crate::domain::languages::Language::{C, Cpp};
-        if selected
-            .settings
-            .language_overrides
-            .iter()
-            .any(|(_, lang)| matches!(lang, C | Cpp))
-        {
-            return Ok(false);
-        }
-        let mut files = self.connection.prepare("SELECT path FROM snapshot_files")?;
-        let mut rows = files.query([])?;
-        while let Some(row) = rows.next()? {
-            cancel.check()?;
-            let path = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
-            if matches!(
-                crate::infrastructure::languages::detect(&path, &[]),
-                Some(C | Cpp)
-            ) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }

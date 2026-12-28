@@ -3,6 +3,7 @@
 // Usage: query 조정자가 Search 요청과 출력 한도를 전달.
 // Related: crates/kodstar-core/src/application/query/mod.rs, crates/kodstar-core/src/application/query/selection.rs.
 
+pub(super) mod ranked;
 use super::selection::stream_symbols;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;

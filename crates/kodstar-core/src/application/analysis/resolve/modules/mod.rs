@@ -77,31 +77,33 @@ impl Lookup<'_, '_> {
     ) -> Result<()> {
         if matches!(context.language, Language::C | Language::Cpp)
             && module.starts_with("@include:")
+            && self.cxx_include(context, scope, module, imported)?
         {
-            self.cxx_include_condition(context, scope, module)?;
+            return Ok(());
         }
-        let (location, found, normalized) = match self
-            .indexed_module(context, scope, module, imported, depth)?
-        {
-            ModuleSearch::Resolved => return Ok(()),
-            ModuleSearch::MissingProvider(path) => (Location::Unmapped, false, Some(path)),
-            ModuleSearch::UseSql => match self.named_package(context, scope, module, imported)? {
-                named::Named::Complete => return Ok(()),
-                named::Named::Missing(location) => (location, false, None),
-                named::Named::Generic => {
-                    let location = self.module_files(context, scope, module, depth)?;
-                    if self.rust_exported_macro(context, scope, module, imported)? {
-                        return Ok(());
+        let (location, found, normalized) =
+            match self.indexed_module(context, scope, module, imported, depth)? {
+                ModuleSearch::Resolved => return Ok(()),
+                ModuleSearch::MissingProvider(path) => (Location::Unmapped, false, Some(path)),
+                ModuleSearch::UseSql => {
+                    match self.named_package(context, scope, module, imported, depth)? {
+                        named::Named::Complete => return Ok(()),
+                        named::Named::Missing(location) => (location, false, None),
+                        named::Named::Generic => {
+                            let location = self.module_files(context, scope, module, depth)?;
+                            if self.rust_exported_macro(context, scope, module, imported)? {
+                                return Ok(());
+                            }
+                            let found: bool = self.connection.cached_row(
+                                "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
+                                [depth],
+                                |r| r.get(0),
+                            )?;
+                            (location, found, None)
+                        }
                     }
-                    let found: bool = self.connection.cached_row(
-                        "SELECT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=?1)",
-                        [depth],
-                        |r| r.get(0),
-                    )?;
-                    (location, found, None)
                 }
-            },
-        };
+            };
         if !matches!(
             context.language,
             Language::Go
@@ -197,8 +199,8 @@ impl Lookup<'_, '_> {
                 "INSERT
                 OR IGNORE INTO resolution_candidates
                 SELECT s.id
-                FROM symbols s
-                JOIN resolution_modules m ON m.id=s.file_id
+                FROM resolution_modules m
+                CROSS JOIN symbols s ON m.id=s.file_id
                 WHERE m.depth=?1
                 AND (s.id IN (SELECT owner_id
                 FROM resolution_module_owners

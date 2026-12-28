@@ -6,6 +6,9 @@
 use crate::domain::diagnostics::{Error, Result};
 use std::path::{Path, PathBuf};
 
+// Change when a built-in exclusion changes the set of discoverable paths.
+pub(crate) const REVISION: &[u8] = b"scan-policy/2";
+
 pub(crate) struct Policy {
     root: PathBuf,
     cache: PathBuf,
@@ -56,23 +59,30 @@ impl Policy {
     fn excludes(&self, relative: &Path, directory: bool) -> bool {
         let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
         matches!(name, ".git" | ".kodstar")
+            || directory && name == "vendor" && !in_fixture(relative)
             || directory
                 && matches!(
                     name,
-                    "target"
-                        | "node_modules"
-                        | ".venv"
-                        | "venv"
-                        | "__pycache__"
-                        | "dist"
-                        | "build"
-                        | "vendor"
+                    "target" | "node_modules" | ".venv" | "venv" | "__pycache__" | "dist" | "build"
                 )
             || self
                 .excluded
                 .iter()
                 .any(|pattern| pattern.is_match(relative))
     }
+}
+
+// Fixture trees can model a package layout, including empty directory
+// entries represented by named files. The project's own name is irrelevant.
+fn in_fixture(relative: &Path) -> bool {
+    relative.parent().is_some_and(|parent| {
+        parent.iter().any(|part| {
+            ["fixtures", "__fixtures__", "testdata"].iter().any(|name| {
+                part.as_encoded_bytes()
+                    .eq_ignore_ascii_case(name.as_bytes())
+            })
+        })
+    })
 }
 
 #[cfg(test)]

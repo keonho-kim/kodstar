@@ -107,6 +107,18 @@ impl Lookup<'_, '_> {
             }
             return self.module(context, scope, receiver, Some(member), depth + 1);
         }
+        if context.language == Language::Cpp
+            && depth == 0
+            && expression.contains('.')
+            && self.cpp_field_call(context, position, receiver, member)?
+        {
+            return Ok(());
+        }
+        if context.language == Language::Cpp
+            && self.cpp_namespace_macro(context, scope, position, expression)?
+        {
+            return Ok(());
+        }
         if context.language == Language::Rust
             && matches!(
                 receiver.split("::").next(),

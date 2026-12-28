@@ -28,6 +28,9 @@ impl Lookup<'_, '_> {
         };
         let declared = self.select_packages(context, name, depth)?;
         self.dependency("package", name, declared)?;
+        if !declared {
+            return Ok(Location::Unmapped);
+        }
         let mut packages = self.connection.cached_prepare(
             "SELECT manifest FROM resolution_package_candidates WHERE depth=?1 ORDER BY manifest",
         )?;
@@ -35,11 +38,7 @@ impl Lookup<'_, '_> {
         for manifest in records {
             self.package_exports(context, manifest?, &subpath, depth)?;
         }
-        Ok(if declared {
-            Location::Project
-        } else {
-            Location::Unmapped
-        })
+        Ok(Location::Project)
     }
 
     fn package_import(

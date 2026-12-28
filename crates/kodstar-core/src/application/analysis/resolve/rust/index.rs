@@ -3,7 +3,7 @@
 // Usage: 전체 해석 전에 선언을 읽고 소유자와 기반 관계를 순차 반영한다.
 // Related: crates/kodstar-core/src/application/analysis/resolve/rust/index/lookup.rs, crates/kodstar-core/src/application/analysis/resolve/prepared.rs.
 
-pub(in super::super) mod atoms;
+use super::super::{atoms, budget::Budget};
 mod catalog;
 mod lookup;
 mod owners;
@@ -12,7 +12,7 @@ use super::super::scopes::Scopes;
 use catalog::Details;
 
 use crate::domain::{cancellation::Cancellation, diagnostics::Result};
-use rusqlite::{Connection, Row};
+use rusqlite::Connection;
 use std::{cell::RefCell, collections::BTreeSet, mem::size_of};
 
 struct Provider {
@@ -65,67 +65,6 @@ pub(in super::super) struct Index {
     details: Details,
     bases: RefCell<BTreeSet<(i64, i64)>>,
     pub(in super::super) bytes: usize,
-}
-
-struct Budget<'a> {
-    remaining: usize,
-    cancel: &'a Cancellation,
-}
-
-impl Budget<'_> {
-    fn vector<T>(&mut self, capacity: usize) -> Option<Vec<T>> {
-        let mut values = Vec::new();
-        if capacity > self.remaining / size_of::<T>() {
-            return None;
-        }
-        values.try_reserve_exact(capacity).ok()?;
-        self.remaining = self
-            .remaining
-            .checked_sub(values.capacity() * size_of::<T>())?;
-        Some(values)
-    }
-
-    // Grow in small chunks. A failed allocation abandons the entire snapshot,
-    // never publishing absence from a partial table.
-    fn read<T>(
-        &mut self,
-        c: &Connection,
-        query: &str,
-        text: &[usize],
-        decode: impl Fn(&Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Option<Vec<T>>> {
-        self.cancel.check()?;
-        let mut stmt = c.prepare(query)?;
-        let mut rows = stmt.query([])?;
-        let mut values = Vec::new();
-        while let Some(row) = rows.next()? {
-            if values.len() == values.capacity() {
-                self.cancel.check()?;
-                let count = (self.remaining / size_of::<T>()).min(256);
-                if count == 0 || values.try_reserve_exact(count).is_err() {
-                    return Ok(None);
-                }
-                let required = (values.capacity() - values.len()).saturating_mul(size_of::<T>());
-                let Some(rest) = self.remaining.checked_sub(required) else {
-                    return Ok(None);
-                };
-                self.remaining = rest;
-            }
-            for &i in text {
-                let n = row
-                    .get_ref(i)?
-                    .as_str_or_null()
-                    .map_err(rusqlite::Error::from)?
-                    .map_or(0, str::len);
-                let Some(rest) = self.remaining.checked_sub(n) else {
-                    return Ok(None);
-                };
-                self.remaining = rest;
-            }
-            values.push(decode(row)?);
-        }
-        Ok(Some(values))
-    }
 }
 
 impl Index {
@@ -252,7 +191,7 @@ impl Index {
         };
         // The atom table is optional. Give scopes priority even when the
         // initial estimate for the text pool turned out to be too generous.
-        let mut atoms = atoms::Atoms::load(c, rest / 3, cancel)?;
+        let mut atoms = atoms::Atoms::load(c, (rest / 3).min(4 << 20), cancel)?;
         let scopes = loop {
             let available = rest - atoms.as_ref().map_or(0, atoms::Atoms::bytes);
             if let Some(scopes) = Scopes::load(c, available, cancel, atoms.as_ref())? {

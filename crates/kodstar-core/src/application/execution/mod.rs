@@ -11,7 +11,7 @@ mod watch;
 
 use super::{engine::Engine, workspace::ProjectOptions};
 use crate::domain::{cancellation::Cancellation, diagnostics::Result, results::Progress};
-use crate::infrastructure::{cache::CacheStore, index::BusyScope};
+use crate::infrastructure::{cache::CacheStore, index::runtime::BusyScope};
 use context::{Context, Plan};
 
 struct Request<'a> {

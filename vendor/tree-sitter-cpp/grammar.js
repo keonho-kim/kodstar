@@ -57,9 +57,11 @@ const preprocIf = C.preprocIf;
 module.exports = grammar(C, {
   name: 'cpp',
 
-  externals: $ => [
+  externals: ($, original) => [
     $.raw_string_delimiter,
     $.raw_string_content,
+    ...original,
+    $._macro_constructed_type,
   ],
 
   conflicts: $ => [
@@ -68,6 +70,8 @@ module.exports = grammar(C, {
     [$.parenthesized_type_declarator, $.type_specifier],
     [$.function_declarator, $.reference_declarator],
     [$.attributed_declarator, $.reference_declarator],
+    [$.comma_expression, $._initializer_entry],
+    [$._block_item, $._initializer_entry],
     [$.macro_type, $._function_postfix],
     [$.parenthesized_declarator, $.type_specifier, $.expression],
     [$.parenthesized_declarator, $.type_specifier],
@@ -101,7 +105,6 @@ module.exports = grammar(C, {
     [$.template_function, $.template_type, $.qualified_identifier, $.qualified_type_identifier],
     [$.template_type, $.qualified_type_identifier],
     [$.qualified_type_identifier, $.qualified_identifier],
-    [$.comma_expression, $.initializer_list],
     [$.expression, $._declarator],
     [$.expression, $.structured_binding_declarator],
     [$.expression, $._declarator, $.type_specifier],
@@ -160,7 +163,10 @@ module.exports = grammar(C, {
     _block_item: ($, original) => choice(
       ...original.members.filter((member) =>
         member.content?.name != '_old_style_function_definition' &&
-        !member.name.startsWith('preproc_if'),
+        member.content?.name != 'macro_begin_statement' &&
+        member.content?.name != 'vms_descriptor' &&
+        member.name != 'macro_group' &&
+        !member.name?.startsWith('preproc_if'),
       ),
       $.namespace_definition,
       $.concept_definition,
@@ -182,6 +188,11 @@ module.exports = grammar(C, {
 
     ...preprocIf('', $ => $._top_level_item),
     ...preprocIf('_in_block', $ => $._block_item),
+
+    preproc_qualified: $ => seq($.identifier, repeat1(seq('::', $.identifier))),
+    _preproc_expression: ($, original) => choice(
+      original, alias($.preproc_qualified, $.qualified_identifier),
+    ),
 
     // Types
 
@@ -212,6 +223,7 @@ module.exports = grammar(C, {
 
     type_specifier: $ => choice(
       $.macro_type,
+      $.macro_field_type,
       $.struct_specifier,
       $.union_specifier,
       $.enum_specifier,
@@ -350,7 +362,7 @@ module.exports = grammar(C, {
           seq($.access_specifier, optional('virtual')),
           seq('virtual', optional($.access_specifier)),
         )),
-        $._class_name,
+        choice($._class_name, $.decltype),
         optional('...'),
       )),
     ),
@@ -443,6 +455,8 @@ module.exports = grammar(C, {
       choice(
         $._empty_declaration,
         $.alias_declaration,
+        $.preproc_if,
+        $.preproc_ifdef,
         $.declaration,
         $.template_declaration,
         $.function_definition,
@@ -460,7 +474,11 @@ module.exports = grammar(C, {
       'template',
       repeat(alias($.modifier_identifier, $.type_qualifier)),
       choice(
-        seq(choice('class', 'struct', 'union'), field('declarator', $._class_name)),
+        seq(
+          choice('class', 'struct', 'union'),
+          repeat(choice(alias($.modifier_identifier, $.type_qualifier), $.macro_type)),
+          field('declarator', $._class_name),
+        ),
         seq(optional($._declaration_specifiers), field('declarator', $._declarator)),
       ),
       ';',
@@ -476,6 +494,7 @@ module.exports = grammar(C, {
         $.variadic_type_parameter_declaration,
         $.optional_type_parameter_declaration,
         $.template_template_parameter_declaration,
+        $.macro_decorator,
       )),
       alias(token(prec(1, '>')), '>'),
     ),
@@ -527,7 +546,7 @@ module.exports = grammar(C, {
 
     optional_parameter_declaration: $ => seq(
       $._declaration_specifiers,
-      field('declarator', optional(choice($._declarator, $.abstract_reference_declarator, $.abstract_pointer_declarator))),
+      field('declarator', optional(choice($._declarator, $._abstract_declarator))),
       '=',
       field('default_value', choice($.expression, $.initializer_list)),
     ),
@@ -538,6 +557,7 @@ module.exports = grammar(C, {
         $.variadic_declarator,
         alias($.variadic_reference_declarator, $.reference_declarator),
       )),
+      repeat(alias($.modifier_identifier, $.type_qualifier)),
     ),
 
     variadic_declarator: $ => seq(
@@ -552,6 +572,10 @@ module.exports = grammar(C, {
 
     init_declarator: ($, original) => choice(
       original,
+      seq(
+        field('declarator', choice($.array_declarator, $.pointer_declarator)),
+        field('value', alias($._macro_array_value, $.macro_initializer_value)),
+      ),
       seq(
         field('declarator', $._declarator),
         field('value', choice(
@@ -571,9 +595,15 @@ module.exports = grammar(C, {
     //   A b {};
     compound_statement: (_, original) => prec(-1, original),
 
+    ...preprocIf('_in_member_initializers', $ => seq(',', $.field_initializer)),
     field_initializer_list: $ => seq(
       ':',
-      commaSep1($.field_initializer),
+      $.field_initializer,
+      repeat(choice(
+        seq(',', $.field_initializer),
+        alias($.preproc_if_in_member_initializers, $.preproc_if),
+        alias($.preproc_ifdef_in_member_initializers, $.preproc_ifdef),
+      )),
     ),
 
     field_initializer: $ => prec(1, seq(
@@ -689,6 +719,7 @@ module.exports = grammar(C, {
     friend_declaration: $ => seq(
       repeat(alias($.modifier_identifier, $.type_qualifier)),
       optional('constexpr'),
+      optional('inline'),
       'friend',
       choice(
         $.declaration,
@@ -742,10 +773,14 @@ module.exports = grammar(C, {
       $.abstract_reference_declarator,
     ),
 
-    reference_declarator: $ => prec.dynamic(1, seq(choice('&', '&&'), $._declarator)),
+    reference_declarator: $ => choice(
+      prec.dynamic(1, seq(choice('&', '&&'), $._declarator)),
+      // A valid bitwise expression takes priority over a managed handle.
+      prec.dynamic(-2, seq('^', $._declarator)),
+    ),
     reference_field_declarator: $ => prec.dynamic(1, prec.right(seq(choice('&', '&&'), $._field_declarator))),
     reference_type_declarator: $ => prec.dynamic(1, prec.right(seq(choice('&', '&&'), $._type_declarator))),
-    abstract_reference_declarator: $ => prec.right(seq(choice('&', '&&'), optional($._abstract_declarator))),
+    abstract_reference_declarator: $ => prec.right(seq(choice('&', '&&', '^'), optional($._abstract_declarator))),
 
     structured_binding_declarator: $ => prec.dynamic(PREC.STRUCTURED_BINDING, seq(
       '[', commaSep1($.identifier), ']',
@@ -754,10 +789,11 @@ module.exports = grammar(C, {
     ref_qualifier: _ => choice('&', '&&'),
 
     _function_declarator_seq: $ => seq(
-      field('parameters', $.parameter_list),
+      $._function_parameters,
       optional($._function_attributes_start),
+      repeat($.macro_suffix),
       optional($.ref_qualifier),
-      optional($._function_exception_specification),
+      optional(seq($._function_exception_specification, repeat($.macro_suffix))),
       optional($._function_attributes_end),
       optional($.trailing_return_type),
       optional($._function_postfix),
@@ -1063,8 +1099,18 @@ module.exports = grammar(C, {
 
     throw_expression: $ => prec.right(PREC.ASSIGNMENT, seq("throw", optional($.expression))),
 
+    conditional_chain: $ => prec.left(-1, seq(
+      field('argument', $.expression),
+      choice(
+        alias($.preproc_if_in_call_chain, $.preproc_if),
+        alias($.preproc_ifdef_in_call_chain, $.preproc_ifdef),
+      ),
+    )),
+
     _expression_not_binary: ($, original) => choice(
       original,
+      $.conditional_chain,
+      $.typeid_expression,
       $.throw_expression,
       $.co_await_expression,
       $.requires_expression,
@@ -1142,6 +1188,7 @@ module.exports = grammar(C, {
     )),
 
     new_declarator: $ => prec.right(seq(
+      repeat(seq('*', repeat($.type_qualifier))),
       '[',
       field('length', $.expression),
       ']',
@@ -1154,6 +1201,16 @@ module.exports = grammar(C, {
       optional(seq('[', ']')),
       $.expression,
     ),
+
+    conditional_field: $ => seq(
+      field('operator', choice('.', '->')),
+      field('field', $._field_identifier),
+    ),
+    conditional_invocation: $ => seq(
+      field('function', alias($.conditional_field, $.field_expression)),
+      field('arguments', $.argument_list),
+    ),
+    ...preprocIf('_in_call_chain', $ => alias($.conditional_invocation, $.call_expression)),
 
     field_expression: $ => choice(
       prec(PREC.FIELD, seq(field('argument', $.expression), field('operator', choice('.*', '->*')), field('field', $.parenthesized_expression))),
@@ -1253,7 +1310,7 @@ module.exports = grammar(C, {
       seq(
         repeat($.attribute_declaration),
         field('parameters', $.parameter_list),
-        repeat($.lambda_specifier),
+        repeat(choice($.lambda_specifier, $.macro_suffix)),
         optional($._function_exception_specification),
         repeat($.attribute_declaration),
         optional($.trailing_return_type),
@@ -1373,6 +1430,12 @@ module.exports = grammar(C, {
       '...',
     ),
 
+    typeid_expression: $ => seq(
+      'typeid', '(',
+      choice(field('type', $.type_descriptor), field('value', $.expression)),
+      ')',
+    ),
+
     sizeof_expression: ($, original) => prec.right(PREC.SIZEOF, choice(
       original,
       seq(
@@ -1415,11 +1478,18 @@ module.exports = grammar(C, {
     },
 
     // The compound_statement is added to parse macros taking statements as arguments, e.g. MYFORLOOP(1, 10, i, { foo(i); bar(i); })
-    argument_list: $ => seq(
-      '(',
-      commaSep(choice($.expression, $.initializer_list, $.compound_statement)),
-      ')',
+    // Keep the R prefix available to the ordinary raw-string scanner even
+    // after a comma or trivia in a structural macro's token tree.
+    _macro_token: $ => choice(
+      $.string_literal, $.raw_string_literal, $.char_literal, $.macro_arguments,
+      $.macro_brackets, $.macro_braces, '/', token(prec(-1, /R|[^(){}\[\]"'\/R\s]+/)),
     ),
+
+    macro_direct_init: $ => seq(
+      field('type', alias($._macro_constructed_type, $.type_identifier)),
+      field('declarator', $.identifier), field('arguments', $.argument_list),
+    ),
+    _argument_item: ($, original) => choice(original, $.initializer_list, $.macro_direct_init),
 
     destructor_name: $ => prec(1, seq('~', $.identifier)),
 
@@ -1429,6 +1499,7 @@ module.exports = grammar(C, {
         field('type', choice(
           $._class_name,
           $.primitive_type,
+          $.sized_type_specifier,
           seq(optional('typename'), $.splice_type_specifier))),
         field('value', $.initializer_list),
       ),
@@ -1575,10 +1646,10 @@ module.exports = grammar(C, {
 
     concatenated_string: $ => prec.right(seq(
       choice(
-        seq($.identifier, choice($.string_literal, $.raw_string_literal)),
-        seq(choice($.string_literal, $.raw_string_literal), choice($.identifier, $.string_literal, $.raw_string_literal)),
+        seq(choice($.identifier, alias($.macro_string_start, $.call_expression)), choice($.string_literal, $.raw_string_literal)),
+        seq(choice($.string_literal, $.raw_string_literal), choice($.identifier, $.string_literal, $.raw_string_literal, alias($.macro_string_part, $.call_expression))),
       ),
-      repeat(choice($.identifier, $.string_literal, $.raw_string_literal)),
+      repeat(choice($.identifier, $.string_literal, $.raw_string_literal, alias($.macro_string_part, $.call_expression))),
     )),
 
     number_literal: $ => {

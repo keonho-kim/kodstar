@@ -15,5 +15,8 @@ fn main() {
     c_config.file(&scanner_path);
     println!("cargo:rerun-if-changed={}", scanner_path.to_str().unwrap());
 
+    c_config.include("../tree-sitter-c/src");
+    println!("cargo:rerun-if-changed=../tree-sitter-c/src/macro_scanner.h");
+    println!("cargo:rerun-if-changed=../tree-sitter-c/src/macro_lookahead.h");
     c_config.compile("tree-sitter-cpp");
 }

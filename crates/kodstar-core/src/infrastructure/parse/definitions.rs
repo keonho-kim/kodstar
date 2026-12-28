@@ -46,7 +46,8 @@ impl Extractor<'_> {
                 .map(|name| self.bounded_text(text(name, self.source)))
                 .transpose()?;
         }
-        let class_expression = self.class_expression(node);
+        let class_expression = matches!(self.language, Language::JavaScript | Language::TypeScript)
+            && node_kind == "class";
         if (is_arrow || class_expression) && name.is_none() {
             name = node
                 .parent()
@@ -149,7 +150,8 @@ impl Extractor<'_> {
             {
                 format!("{name}!")
             } else if self.language == Language::Elixir && function {
-                self.elixir_binding_name(node, &name)
+                super::elixir::head(node, self.source)
+                    .map_or_else(|| name.to_owned(), |h| format!("{name}/{}", h.arity))
             } else {
                 name
             };

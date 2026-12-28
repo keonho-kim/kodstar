@@ -67,20 +67,20 @@ def verify(distribution, temporary):
     )
     if not relations["complete"] or not any(
         row.get("relation") == "calls"
-        and row.get("rule") == "clang_semantic_call"
         and (row.get("target") or {}).get("name") == "pick"
+        and ":int)" in row["target"]["signature"]
         for row in relations["results"]
     ):
-        raise RuntimeError("Packaged binary did not resolve the Clang overload")
+        raise RuntimeError("Packaged binary did not resolve the integer overload")
     # Exercise the installed binary with a separate, disposable MCP project.
     subprocess.run([sys.executable, "-B", ROOT / "scripts/checks/mcp.py", installed],
                    env=env, cwd=project, timeout=90, check=True)
-    # Run last: this test removes the disposable installation. The Clang fixture
+    # Run last: this test removes the disposable installation. The C++ fixture
     # already supplies the independent second project for cross-project checks.
     mcp_management.check(installed, management, home, env)
     if (project / ".kodstar").exists() or (project / "main.cpp").read_text() != FIXTURE:
-        raise RuntimeError("Cache cleanup changed the Clang project")
-    print(f"Verified {version}: packaged installation and embedded Clang lookup passed.")
+        raise RuntimeError("Cache cleanup changed the C++ project")
+    print(f"Verified {version}: packaged installation and C++ overload lookup passed.")
 
 
 def main():

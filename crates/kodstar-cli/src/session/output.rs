@@ -101,6 +101,11 @@ impl Output {
         ))
     }
 
+    pub(super) fn reject(&self, id: Option<&Id>, error: &Error) -> Result<()> {
+        self.error(id, error)?;
+        self.complete(id, error.kind.exit_code())
+    }
+
     pub(super) fn closing(&self) {
         self.state.closing.store(true, Ordering::Release);
     }

@@ -29,10 +29,10 @@ Options:
           Select an absolute project directory or a path relative to the current directory. Otherwise project commands discover a registered ancestor root. File arguments remain relative to the current directory, not this option.
 
       --jobs <jobs>
-          Maximum analysis worker count, from 1 to 64. Built-in default: 2; TOML configuration can override it. Memory settings cover inputs, queued work, and worker stacks. One worker owns C/C++ semantic work with a 16MiB stack; other workers use 2MiB stacks for syntax analysis.
+          Maximum analysis worker count, from 1 to 64. Built-in default: 2; TOML configuration can override it. Memory settings cover inputs, queued work, and worker stacks. C/C++ headers and implementations share the same source parser.
 
       --memory-budget <memory-budget>
-          Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before native processing. Work limits reset per file. Clang memory is observed, but untracked allocator overhead remains; this is not an OS-enforced RSS limit.
+          Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before parsing. The OS may report higher RSS.
 
       --max-file-bytes <max-file-bytes>
           Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.

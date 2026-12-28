@@ -177,7 +177,12 @@ impl Extractor<'_> {
                 found = true;
             }
             if !found {
-                let name = if matches!(
+                let name = if self.language == Language::C
+                    && let Some(declarator) = parameter.child_by_field_name("declarator")
+                {
+                    super::cxx::declarators::value_name(declarator)
+                        .or_else(|| super::syntax::name_node(declarator))
+                } else if matches!(
                     parameter.kind(),
                     "identifier" | "simple_identifier" | "variable_name"
                 ) {

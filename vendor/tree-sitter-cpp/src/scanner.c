@@ -1,4 +1,5 @@
 #include "tree_sitter/alloc.h"
+#include "macro_scanner.h"
 #include "tree_sitter/parser.h"
 
 #include <assert.h>
@@ -41,7 +42,7 @@ static bool scan_raw_string_delimiter(Scanner *scanner, TSLexer *lexer) {
     // Opening delimiter: record the d-char-sequence up to (.
     // d-char is any basic character except parens, backslashes, and spaces.
     for (;;) {
-        if (scanner->delimiter_length >= MAX_DELIMITER_LENGTH || lexer->eof(lexer) || lexer->lookahead == '\\' ||
+        if (lexer->eof(lexer) || lexer->lookahead == '\\' ||
             iswspace(lexer->lookahead)) {
             return false;
         }
@@ -50,6 +51,8 @@ static bool scan_raw_string_delimiter(Scanner *scanner, TSLexer *lexer) {
             // let the grammar fall back to a delimiter-less rule.
             return scanner->delimiter_length > 0;
         }
+        // A 16-character delimiter is valid when the next character is '('.
+        if (scanner->delimiter_length >= MAX_DELIMITER_LENGTH) return false;
         scanner->delimiter[scanner->delimiter_length++] = lexer->lookahead;
         advance(lexer);
     }
@@ -119,7 +122,7 @@ bool tree_sitter_cpp_external_scanner_scan(void *payload, TSLexer *lexer, const 
         return scan_raw_string_content(scanner, lexer);
     }
 
-    return false;
+    return scan_macro(lexer, valid_symbols, RAW_STRING_CONTENT + 1);
 }
 
 unsigned tree_sitter_cpp_external_scanner_serialize(void *payload, char *buffer) {

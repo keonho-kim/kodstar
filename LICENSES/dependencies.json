@@ -67,10 +67,6 @@
       "observed_at": "2026-10-25"
     },
     {
-      "repository": "https://github.com/llvm/llvm-project",
-      "observed_at": "2026-11-03"
-    },
-    {
       "repository": "https://github.com/magiclen/html-escape",
       "observed_at": "2026-11-03"
     },
@@ -103,12 +99,6 @@
       "observed_at": "2026-11-04",
       "maintenance_at": "2026-10-21",
       "maintenance_revision": "32aea8e47dfa8ed52822648c8a0228c1d2a80e8f"
-    },
-    {
-      "repository": "https://github.com/robbepop/string-interner",
-      "observed_at": "2026-11-04",
-      "maintenance_at": "2026-05-06",
-      "maintenance_revision": "a8be6331d6a0c0c60cdb3a727ba00ff0af9f27d2"
     },
     {
       "repository": "https://github.com/petgraph/petgraph",
@@ -2423,33 +2413,6 @@
       "vcs": {
         "git": {
           "sha1": "b751eef8e99ccf3652046ef4a9e1ec47c1bfb78d"
-        },
-        "path_in_vcs": ""
-      },
-      "license_files": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-          "origin": "published crate"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
-          "origin": "published crate"
-        }
-      ]
-    },
-    {
-      "name": "hashbrown",
-      "version": "0.16.1",
-      "license": "MIT OR Apache-2.0",
-      "repository": "https://github.com/rust-lang/hashbrown",
-      "scope": "transitive",
-      "checksum": "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "vcs": {
-        "git": {
-          "sha1": "1876e4f02708b93903d55ef598f68e82a826518f"
         },
         "path_in_vcs": ""
       },
@@ -5276,33 +5239,6 @@
       ]
     },
     {
-      "name": "string-interner",
-      "version": "0.20.0",
-      "license": "MIT/Apache-2.0",
-      "repository": "https://github.com/robbepop/string-interner",
-      "scope": "direct",
-      "checksum": "ad3df9b59e2eded8d825c7c4363ad339a20fb6bc0b9a4778560f518f59910b15",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "vcs": {
-        "git": {
-          "sha1": "6897b32c21629dcf15ffb0ee216fd7488bf738a1"
-        },
-        "path_in_vcs": ""
-      },
-      "license_files": [
-        {
-          "path": "LICENSE-APACHE",
-          "sha256": "1129d26272a056e37e5e7bd2985b8c72e6acd8f55c899c7a2bc136d13ee172b6",
-          "origin": "published crate"
-        },
-        {
-          "path": "LICENSE-MIT",
-          "sha256": "7f304506d28acecccba0e2ee0bb6aebdf46385d4a7cd602e18dd1a2f123bba75",
-          "origin": "published crate"
-        }
-      ]
-    },
-    {
       "name": "strsim",
       "version": "0.11.1",
       "license": "MIT",
@@ -7950,50 +7886,6 @@
           "origin": "published crate"
         }
       ]
-    }
-  ],
-  "native_components": [
-    {
-      "name": "LLVM / Clang",
-      "version": "23.1.7",
-      "repository": "https://github.com/llvm/llvm-project",
-      "revision": "llvmorg-23.1.7",
-      "license": "Apache-2.0 WITH LLVM-exception",
-      "scope": "static Clang frontend and reachable LLVM support code; matching libc++ and compiler resource headers; original file-level notices are embedded",
-      "license_files": [
-        {
-          "path": "LICENSES/native/LLVM-LICENSE.txt",
-          "origin": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.7/llvm/LICENSE.TXT",
-          "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"
-        },
-        {
-          "path": "LICENSES/native/LLVM-Support-LICENSE.txt",
-          "origin": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.7/llvm/include/llvm/Support/LICENSE.TXT",
-          "sha256": "54cbc326a78b9400065bfc5830a57fdcdaf808286d4ac35d8a9e324aa77b7241"
-        }
-      ],
-      "provenance": "crates/kodstar-clang/native/SOURCE.json"
-    },
-    {
-      "name": "Darwin C header resources",
-      "version": "Zig 0.17.1",
-      "repository": "https://codeberg.org/ziglang/zig",
-      "revision": "0.17.1",
-      "license": "APSL-2.0 and original file-level BSD/MIT notices",
-      "scope": "Unmodified libc/include/any-darwin-any header sources compressed in the binary; no Zig compiler or runtime",
-      "license_files": [
-        {
-          "path": "LICENSES/native/Apple-APSL-2.0.txt",
-          "sha256": "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b",
-          "origin": "https://raw.githubusercontent.com/apple-oss-distributions/Libc/main/APPLE_LICENSE"
-        },
-        {
-          "path": "LICENSES/native/Zig-LICENSE.txt",
-          "sha256": "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177",
-          "origin": "https://codeberg.org/ziglang/zig/raw/tag/0.17.1/LICENSE"
-        }
-      ],
-      "provenance": "crates/kodstar-clang/native/SOURCE.json"
     }
   ],
   "reference_port": {

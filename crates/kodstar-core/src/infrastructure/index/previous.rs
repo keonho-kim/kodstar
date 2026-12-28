@@ -3,7 +3,7 @@
 // Usage: discovery가 scan reader 수명 동안 하나를 소유.
 // Related: crates/kodstar-core/src/application/analysis/discovery.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
-use super::FileRecord;
+use super::write::FileRecord;
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::Fingerprints;
 use crate::infrastructure::cache::paths::path_bytes;

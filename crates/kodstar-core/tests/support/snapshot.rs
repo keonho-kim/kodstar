@@ -66,8 +66,6 @@ LEFT JOIN files dependency_file ON dependency_file.id=CASE
       CAST(substr(d.lookup_key,1,instr(d.lookup_key,':')-1) AS INTEGER)
     ELSE NULL END
 ORDER BY 1,2,3,4,5,6,7,8,9,10"#),
-        ("native_analysis", "SELECT hex(f.path),hex(n.environment),n.status,n.detail FROM native_analysis n JOIN files f ON f.id=n.file_id ORDER BY 1,2,3,4"),
-        ("native_inputs", "SELECT hex(f.path),n.path,n.kind,hex(n.hash) FROM native_inputs n JOIN files f ON f.id=n.file_id ORDER BY 1,2,3,4"),
     ] {
         result.push(name.into());
         let mut statement = connection.prepare(sql)?;

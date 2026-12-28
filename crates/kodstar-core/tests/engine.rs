@@ -15,8 +15,6 @@ mod blade;
 mod cache;
 #[path = "cases/callable_values.rs"]
 mod callable_values;
-#[path = "cases/clang.rs"]
-mod clang;
 #[path = "cases/component_links.rs"]
 mod component_links;
 #[path = "cases/components.rs"]
@@ -31,10 +29,32 @@ mod consistency;
 mod coverage;
 #[path = "cases/cxx.rs"]
 mod cxx;
+#[path = "cases/cxx_calls.rs"]
+mod cxx_calls;
+#[path = "cases/cxx_context.rs"]
+mod cxx_context;
+#[path = "cases/cxx_declarators.rs"]
+mod cxx_declarators;
+#[path = "cases/cxx_evidence.rs"]
+mod cxx_evidence;
+#[path = "cases/cxx_forward.rs"]
+mod cxx_forward;
 #[path = "cases/cxx_guards.rs"]
 mod cxx_guards;
+#[path = "cases/cxx_headers.rs"]
+mod cxx_headers;
 #[path = "cases/cxx_identities.rs"]
 mod cxx_identities;
+#[path = "cases/cxx_inference.rs"]
+mod cxx_inference;
+#[path = "cases/cxx_macros.rs"]
+mod cxx_macros;
+#[path = "cases/cxx_namespace_macros.rs"]
+mod cxx_namespace_macros;
+#[path = "cases/cxx_syntax.rs"]
+mod cxx_syntax;
+#[path = "cases/cxx_visibility.rs"]
+mod cxx_visibility;
 #[path = "cases/declarations.rs"]
 mod declarations;
 #[path = "cases/dispatch.rs"]

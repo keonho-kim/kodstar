@@ -13,6 +13,10 @@ fn barrier_presence_and_absence_are_recomputed_for_each_resolution() -> TestResu
     let scoped = source.replace(" def entry;", " remove_method :missing\n def entry;");
     for (source, expected) in [
         (source.to_owned(), "resolved"),
+        (
+            format!("{source}class Other\n remove_method :missing\nend\n"),
+            "resolved",
+        ),
         (scoped, "candidate"),
         (format!("{source}using Unknown\n"), "candidate"),
         (

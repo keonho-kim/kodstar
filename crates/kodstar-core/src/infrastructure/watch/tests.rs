@@ -20,6 +20,14 @@ fn excluded_events_do_not_hide_overflow_or_renames_into_source() -> Result<()> {
     let take = || signal.dirty.swap(false, Ordering::AcqRel);
     signal.event([ignored], false, false);
     assert!(!take());
+    signal.event([Path::new("/project/vendor/lib/deps.php")], false, false);
+    assert!(!take());
+    signal.event(
+        [Path::new("/project/tests/Fixtures/a/vendor/test.php")],
+        false,
+        false,
+    );
+    assert!(take());
     signal.event([ignored], false, true);
     assert!(take());
     assert!(signal.error.lock().unwrap().take().is_some());

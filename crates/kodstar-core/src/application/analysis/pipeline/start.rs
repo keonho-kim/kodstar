@@ -7,7 +7,7 @@ use super::super::incremental::{Resolution, ReusePolicy};
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::{
     cache::paths::path_bytes,
-    index::{self, FileFacts, FileRecord, cached::Sql},
+    index::{self, cached::Sql, facts::FileFacts, write::FileRecord},
 };
 
 pub(super) fn file(
@@ -51,10 +51,6 @@ pub(super) fn file(
         )?;
         granular = index::body_reuse::prepare(c, id, budget)?;
         c.execute(
-            "DELETE FROM bindings WHERE file_id=?1 AND kind='clang_call'",
-            [id],
-        )?;
-        c.execute(
             "INSERT OR IGNORE INTO body_files(id,granular) VALUES(?1,?2)",
             rusqlite::params![id, granular],
         )?;
@@ -80,7 +76,7 @@ pub(super) fn file(
             index::statistics::delta::remember_file(c, id)?;
         }
         if replacing {
-            index::clear_file(c, id)?;
+            index::write::clear_file(c, id)?;
         }
         id
     };

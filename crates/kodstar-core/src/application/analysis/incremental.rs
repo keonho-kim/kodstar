@@ -4,8 +4,8 @@
 // Related: crates/kodstar-core/src/application/analysis/mod.rs, crates/kodstar-core/src/domain/facts/fingerprint.rs.
 
 use crate::domain::diagnostics::Result;
-use crate::infrastructure::index::FileRecord;
 use crate::infrastructure::index::invalidation;
+use crate::infrastructure::index::write::FileRecord;
 use rusqlite::Connection;
 
 pub(super) mod inputs;
@@ -23,7 +23,7 @@ impl Resolution {
         if *self != Self::All {
             crate::infrastructure::index::statistics::inputs::finish(connection)?;
             crate::infrastructure::index::relations::clear_all(connection)?;
-            crate::infrastructure::index::dependencies::clear_all(connection)?;
+            crate::infrastructure::index::dependencies::pages::clear_all(connection)?;
             *self = Self::All;
         }
         Ok(())

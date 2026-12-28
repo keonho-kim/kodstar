@@ -181,11 +181,10 @@ impl Lookup<'_, '_> {
         if self.namespace_peers(context, scope, &key)? {
             return Ok(());
         }
-        if context.language == Language::Ruby
-            && matches!(self.relation, "calls" | "references")
-            && name.chars().next().is_some_and(char::is_lowercase)
-            && self.ruby_implicit(context, scope, name)?
-        {
+        let ruby_call =
+            context.language == Language::Ruby && matches!(self.relation, "calls" | "references");
+        let implicit_first = ruby_call && name.chars().next().is_some_and(char::is_lowercase);
+        if implicit_first && self.ruby_implicit(context, scope, name)? {
             return Ok(());
         }
         if matches!(
@@ -198,11 +197,19 @@ impl Lookup<'_, '_> {
         if self.scope_imports(context, scope, name, depth)? {
             return Ok(());
         }
+        if matches!(context.language, Language::C | Language::Cpp)
+            && self.inline_call(context, name)?
+        {
+            return Ok(());
+        }
         if self.rust_implicit_exported_macro(context, scope, name)? {
             return Ok(());
         }
-        if context.language == Language::Ruby && matches!(self.relation, "calls" | "references") {
-            self.ruby_implicit(context, scope, name)?;
+        if ruby_call {
+            // A missed wildcard import leaves the implicit receiver unchanged.
+            if !implicit_first {
+                self.ruby_implicit(context, scope, name)?;
+            }
             return Ok(());
         }
         if context.language == Language::Go {

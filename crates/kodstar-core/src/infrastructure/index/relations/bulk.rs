@@ -3,8 +3,10 @@
 // Usage: resolver가 기반 관계와 나머지 관계를 순차 전달하고 두 처리 단계의 경계를 표시.
 // Related: crates/kodstar-core/src/application/analysis/resolve/publication.rs, crates/kodstar-core/src/infrastructure/index/relations/publication.rs, crates/kodstar-core/src/infrastructure/index/relations/merge.rs.
 
+mod destination;
 use super::{Relation, merge::Blocks, prior::Prior, routing::initial::Pages};
 use crate::domain::{cancellation::Cancellation, diagnostics::Result, relations::Resolution};
+use destination::{Destination, Pool};
 use rusqlite::{Connection, Statement, params};
 
 const INSERT: &str = "INSERT INTO resolution_relationships(
@@ -46,12 +48,11 @@ struct Text {
 
 // Numbering preserves the SQL staging order even when a fact has many targets.
 struct Pending {
-    file: i64,
-    fact: i64,
-    source: i64,
-    target: Option<i64>,
-    external: Option<String>,
-    ordinal: u32,
+    file: u16,
+    fact: u32,
+    source: u32,
+    dest: Destination,
+    ordinal: u16,
     state: Resolution,
     rule: u8,
     reason: Option<u8>,
@@ -61,6 +62,8 @@ struct Pending {
 /// Every operation uses the same connection. An error requires transaction rollback.
 pub(crate) struct Buffer {
     rows: Vec<Pending>,
+    pool: Pool,
+    limit: usize,
     texts: Vec<Text>,
     remaining: usize,
     seen: usize,
@@ -79,6 +82,8 @@ impl Buffer {
         Self {
             remaining: limit.saturating_sub(texts.capacity() * size_of::<Text>()),
             rows: Vec::new(),
+            pool: Pool::default(),
+            limit,
             texts,
             seen: 0,
             bases: None,
@@ -104,15 +109,24 @@ impl Buffer {
         Some(i)
     }
 
-    fn reserve(&mut self, edge: &Edge) -> Option<(u32, u8, Option<u8>)> {
-        let ordinal = u32::try_from(self.rows.len()).ok()?;
+    fn reserve(&mut self, edge: &Edge, state: Resolution) -> Option<Pending> {
+        let fact = u32::try_from(edge.fact).ok()?;
+        let source = u32::try_from(edge.source).ok()?;
+        let file = u16::try_from(edge.file).ok()?;
+        // Fact IDs increase within each pass. Number only siblings with the
+        // same fact. Wider IDs and unordered input take the exact SQL path.
+        let ordinal = match self.rows.last() {
+            _ if self.bases == Some(self.rows.len()) => 0,
+            Some(prev) if prev.fact == fact => prev.ordinal.checked_add(1)?,
+            Some(prev) if prev.fact > fact => return None,
+            _ => 0,
+        };
         let rule = self.intern(edge.rule)?;
         let reason = match edge.reason {
             Some(text) => Some(self.intern(text)?),
             None => None,
         };
-        let external = edge.external.as_ref().map_or(0, String::capacity);
-        self.remaining = self.remaining.checked_sub(external)?;
+        let dest = self.pool.encode(edge, &mut self.remaining)?;
         if self.rows.len() == self.rows.capacity() {
             let old = self.rows.capacity();
             let add = old
@@ -125,7 +139,16 @@ impl Buffer {
             let growth = (self.rows.capacity() - old) * size_of::<Pending>();
             self.remaining = self.remaining.checked_sub(growth)?;
         }
-        Some((ordinal, rule, reason))
+        Some(Pending {
+            file,
+            fact,
+            source,
+            dest,
+            ordinal,
+            state,
+            rule,
+            reason,
+        })
     }
 
     pub(crate) fn push(&mut self, c: &Connection, edge: Edge) -> Result<()> {
@@ -133,24 +156,27 @@ impl Buffer {
         // Spilling empties rows, but the base prefix still has to be published first.
         self.seen += 1;
         if !self.spilled
-            && let Some((ordinal, rule, reason)) = self.reserve(&edge)
+            && let Some(row) = self.reserve(&edge, Relation::state(edge.state)?)
         {
-            self.rows.push(Pending {
-                file: edge.file,
-                fact: edge.fact,
-                source: edge.source,
-                target: edge.target,
-                external: edge.external,
-                ordinal,
-                state: Relation::state(edge.state)?,
-                rule,
-                reason,
-            });
+            self.rows.push(row);
             return Ok(());
         }
         self.spill(c)?;
         let mut insert = c.prepare_cached(INSERT)?;
         edge.stage(&mut insert)
+    }
+
+    pub(crate) fn spilled(&self) -> bool {
+        self.spilled
+    }
+
+    // Reader ranges are disjoint and joined in fact order. Spilled ranges
+    // travel through SQL instead, after the writer flushes its earlier rows.
+    pub(crate) fn append(&mut self, c: &Connection, mut range: Self) -> Result<()> {
+        if range.spilled || range.bases.is_some() {
+            return Err(super::invalid().into());
+        }
+        range.drain(|edge| self.push(c, edge))
     }
 
     /// Call before staging any fact via SQL to preserve the ordering of earlier rows.
@@ -160,21 +186,26 @@ impl Buffer {
         }
         self.spilled = true;
         let mut insert = c.prepare_cached(INSERT)?;
+        self.drain(|edge| edge.stage(&mut insert))
+    }
+
+    fn drain(&mut self, mut emit: impl FnMut(Edge) -> Result<()>) -> Result<()> {
         for row in std::mem::take(&mut self.rows) {
             self.cancel.check()?;
-            Edge {
-                file: row.file,
-                fact: row.fact,
-                source: row.source,
-                target: row.target,
-                external: row.external,
+            let (target, external) = self.pool.decode(row.dest)?;
+            emit(Edge {
+                file: row.file.into(),
+                fact: row.fact.into(),
+                source: row.source.into(),
+                target,
+                external,
                 state: row.state.as_str(),
                 rule: self.texts[row.rule as usize].value,
                 reason: row.reason.map(|i| self.texts[i as usize].value),
-            }
-            .stage(&mut insert)?;
+            })?;
         }
         self.texts = Vec::new();
+        self.pool = Pool::default();
         Ok(())
     }
 
@@ -239,30 +270,42 @@ impl Buffer {
         if self.rows.is_empty() {
             return Ok(());
         }
+        tracing::info!(
+            rows = self.rows.len(),
+            buffer_bytes = self.limit - self.remaining,
+            "packed relationship batch"
+        );
         let mut prior = Prior::new(c)?;
         if c.is_autocommit() || prior.active() {
             return self.stage_sql(c, bases);
         }
         self.resolve_texts(c)?;
-        self.rows[bases..].sort_unstable_by_key(|row| (row.file, row.source, row.ordinal));
+        self.rows[bases..]
+            .sort_unstable_by_key(|row| (row.file, row.source, row.fact, row.ordinal));
         self.cancel.check()?;
-        let pages = Pages::begin(c, self.rows.len(), self.remaining)?;
-        let mut blocks = Blocks::new(c, true)?;
+        let pages = if self.bases.is_none() {
+            Pages::append(c, self.rows.len(), self.limit)?
+        } else {
+            Pages::begin(c, self.rows.len(), self.limit)?
+        };
+        let mut blocks = Blocks::open(c, true, pages.is_some())?;
         for row in self.rows {
             self.cancel.check()?;
+            let (target, external) = self.pool.decode(row.dest)?;
             let mut link = Relation {
                 id: 0,
-                fact: row.fact,
-                source: row.source,
-                target: row.target,
-                external: row.external,
+                fact: row.fact.into(),
+                source: row.source.into(),
+                target,
+                external,
                 state: row.state,
                 rule: self.texts[row.rule as usize].id,
                 reason: row.reason.map(|i| self.texts[i as usize].id),
             };
             link.id = prior.assign(&link)?.0;
-            blocks.push(row.file, row.source, link)?;
+            blocks.push(row.file.into(), row.source.into(), link)?;
         }
+        drop(self.pool);
         blocks.flush()?;
         drop(blocks);
         drop(prior);

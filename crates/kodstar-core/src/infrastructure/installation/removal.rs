@@ -53,10 +53,6 @@ fn directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn entries(path: &Path) -> Result<fs::ReadDir> {
-    fs::read_dir(path).map_err(|e| Error::io("inspect uninstall contents", path, e))
-}
-
 fn remove_file(path: &Path) -> Result<()> {
     fs::remove_file(path)
         .map_err(|e| Error::io("remove owned data; uninstall may be partial", path, e))
@@ -81,7 +77,9 @@ fn hex_name(name: &str) -> bool {
 }
 
 fn home(store: &CacheStore, remove: bool, cancel: &Cancellation) -> Result<()> {
-    for entry in entries(&store.home)? {
+    let entries = fs::read_dir(&store.home)
+        .map_err(|e| Error::io("inspect uninstall contents", &store.home, e))?;
+    for entry in entries {
         cancel.check()?;
         let entry = entry.map_err(|e| Error::caused_by("read application home", e))?;
         let os_name = entry.file_name();

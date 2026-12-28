@@ -1,4 +1,4 @@
-// Purpose: 단계·현재 작업·native 진단을 stderr에 제한된 빈도로 표시.
+// Purpose: 단계·현재 작업·분석 진단을 stderr에 제한된 빈도로 표시.
 // Pattern: Output Adapter.
 // Usage: CLI sink가 terminal·pipe·redirect 모두의 진행 이벤트를 전달.
 // Related: crates/kodstar-cli/src/output.rs, crates/kodstar-cli/src/run.rs.
@@ -38,30 +38,17 @@ impl ProgressPrinter {
 struct Display {
     phase: Option<&'static str>,
     last: Duration,
-    native_seen: bool,
 }
 impl Display {
     fn line(&mut self, event: &Progress, now: Duration, verbose: bool) -> Option<String> {
         let warning = matches!(
             event.phase,
-            "native_limited"
-                | "native_incomplete"
-                | "input_failed"
-                | "configuration_incomplete"
-                | "syntax_partial"
+            "input_failed" | "configuration_incomplete" | "syntax_partial"
         );
         if !verbose && !warning {
             return None;
         }
-        if event.phase == "native_wait" {
-            return None;
-        }
-        if event.phase == "native" {
-            if self.native_seen && now.saturating_sub(self.last) < Duration::from_secs(1) {
-                return None;
-            }
-            self.native_seen = true;
-        } else if !warning {
+        if !warning {
             if self.phase == Some(event.phase)
                 && now.saturating_sub(self.last) < Duration::from_secs(2)
             {
@@ -75,9 +62,6 @@ impl Display {
             "scan" => "Scanning project files",
             "parse" => "Parsing and analyzing",
             "configuration" => "Reading referenced configuration",
-            "native" => "Clang semantic analysis",
-            "native_limited" => "Clang task limited",
-            "native_incomplete" => "Clang context incomplete",
             "input_failed" => "Source analysis failed",
             "syntax_partial" => "Tree-sitter partial analysis",
             "configuration_incomplete" => "Configuration context incomplete",
@@ -139,7 +123,7 @@ mod tests {
                 .unwrap()
                 .contains("Resolving relationships")
         );
-        let task = Progress::task("native", "main.cpp".into(), None);
+        let task = Progress::task("parse", "main.cpp".into(), None);
         assert!(
             output
                 .line(&task, Duration::from_millis(250), true)
@@ -162,11 +146,11 @@ mod tests {
         );
         assert!(
             output
-                .line(&Progress::phase("native"), Duration::ZERO, false)
+                .line(&Progress::phase("parse"), Duration::ZERO, false)
                 .is_none()
         );
         let event = Progress::task(
-            "native_limited",
+            "input_failed",
             "file\n.cpp".into(),
             Some("tokens: used 10, limit 9".into()),
         );

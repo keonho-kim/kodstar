@@ -30,15 +30,7 @@ impl Extractor<'_> {
         let module_call = matches!(self.language, Language::JavaScript | Language::TypeScript)
             && crate::infrastructure::parse::javascript::imports::dynamic_import(node);
         if self.config.imports.contains(&node_kind) || module_call {
-            imports::extract(
-                self.language,
-                node,
-                self.source,
-                self.original_source,
-                context,
-                self.emit,
-                self.fact_limit,
-            )?;
+            imports::extract(self, node, context)?;
         }
         let declaration_head = self.language == Language::Elixir
             && (crate::infrastructure::parse::elixir::declaration_head(node, self.source)
@@ -49,7 +41,7 @@ impl Extractor<'_> {
                         "alias" | "import" | "use" | "require" | "defstruct" | "defexception"
                     )
                 }));
-        let ruby_form = self.ruby_facts(node, context)?;
+        let ruby_form = self.language == Language::Ruby && self.ruby_facts(node, context)?;
         if self.config.calls.contains(&node_kind)
             && !matches!(self.language, Language::CommonLisp)
             && !declaration_head
@@ -103,30 +95,50 @@ impl Extractor<'_> {
                     } else {
                         RelationKind::Calls
                     };
+                    let expanded;
+                    let context = if let Some(view) = self.expansion
+                        && view.contains(callee.start_byte())
+                    {
+                        expanded = self.expansion_scope(context, callee)?;
+                        &expanded
+                    } else {
+                        context
+                    };
+                    if matches!(self.language, Language::C | Language::Cpp) {
+                        self.native_call_site(
+                            node,
+                            callee,
+                            parent.is_some_and(|n| n.kind() == "concatenated_string"),
+                            context,
+                        )?;
+                    }
+                    if self.language == Language::Cpp {
+                        self.cpp_arguments(node, callee, context)?;
+                    }
                     self.usage(context, expression, relation, span(callee))?;
                 }
             }
         }
-        if self.language == Language::Rust {
-            // Rust locals are introduced by let declarations. Calls, imports
-            // and documentation have already been handled in source order.
-            self.type_use(node, node_kind, context, parent)?;
-            if node_kind == "let_declaration" {
-                self.variable(node, context)?;
-            }
-            return Ok(());
+        if matches!(self.language, Language::JavaScript | Language::TypeScript) {
+            self.hono(node, context)?;
+            self.htmx_jsx(node, context)?;
+            self.ejs_include(node, context)?;
+            self.jsx_reference(node, context)?;
         }
-        self.hono(node, context)?;
-        self.htmx_jsx(node, context)?;
-        self.ejs_include(node, context)?;
-        self.jsx_reference(node, context)?;
         self.type_use(node, node_kind, context, parent)?;
-        self.erlang_facts(node, context)?;
-        self.elixir_capture(node, context)?;
-        self.php_facts(node, context)?;
-        self.python_property_read(node, context)?;
-        self.python_exports(node, context)?;
-        self.callable_values(node, context)?;
+        match self.language {
+            Language::Erlang => self.erlang_facts(node, context)?,
+            Language::Elixir => self.elixir_capture(node, context)?,
+            Language::Php => self.php_facts(node, context)?,
+            Language::Python => {
+                self.python_property_read(node, context)?;
+                self.python_exports(node, context)?;
+                self.callable_values(node, context)?;
+            }
+            Language::JavaScript | Language::TypeScript => self.callable_values(node, context)?,
+            Language::Rust if node_kind != "let_declaration" => return Ok(()),
+            _ => {}
+        }
         self.variable(node, context)?;
         if self.language == Language::CommonLisp && node_kind == "list_lit" {
             self.lisp_call(node, context)?;

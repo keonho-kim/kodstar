@@ -75,7 +75,7 @@ fn initialization_and_queries_stream_structured_results_and_refresh() -> TestRes
         String::from_utf8_lossy(&build.stderr)
     );
     let built: Value = serde_json::from_slice(&build.stdout)?;
-    assert_eq!(built["schema_version"], 2);
+    assert_eq!(built["schema_version"], 3);
     assert_eq!(built["complete"], true);
     assert_eq!(built["generation"], 1);
     let deps = project.run(&["deps", "main.rs", "caller", "--format", "jsonl"])?;

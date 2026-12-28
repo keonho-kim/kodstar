@@ -90,5 +90,3 @@ pub(crate) fn reference(language: Language, expression: &str) -> Reference {
         _ => Reference::Dynamic,
     }
 }
-
-pub(crate) mod native;

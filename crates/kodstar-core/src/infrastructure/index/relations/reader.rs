@@ -1,7 +1,7 @@
 // Purpose: snapshot의 관계 블록과 설명 문자열을 제한된 바이트 안에서 재사용.
 // Pattern: Bounded Reader.
-// Usage: query/relationship_rows가 최종 선택된 관계를 읽음.
-// Related: crates/kodstar-core/src/infrastructure/index/relations/codec.rs, crates/kodstar-core/src/application/query/relationship_rows.rs.
+// Usage: query/relationships/rows가 선택한 관계를 읽는다.
+// Related: crates/kodstar-core/src/infrastructure/index/relations/codec.rs, crates/kodstar-core/src/application/query/relationships/rows.rs.
 
 use super::{Relation, decode};
 use rusqlite::{Connection, Result, Statement, TransactionState, params, types::ValueRef};

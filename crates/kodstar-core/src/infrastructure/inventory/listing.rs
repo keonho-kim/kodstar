@@ -37,6 +37,7 @@ fn missing(path: &Path) -> bool {
 // indexed files. Leave inherited rules to the full ignore walker.
 fn policy(root: &Path, cache: &Path, exclude: &[String]) -> Option<blake3::Hasher> {
     let mut digest = blake3::Hasher::new();
+    field(&mut digest, scan::policy::REVISION);
     if let Some(path) = ignore::gitignore::gitconfig_excludes_path()
         && !missing(&path)
     {

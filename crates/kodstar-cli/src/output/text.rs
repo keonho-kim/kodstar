@@ -23,19 +23,15 @@ pub(super) fn begin(writer: &mut impl Write, metadata: &QueryMetadata) -> io::Re
         || c.partial_files > 0
         || c.fragment_files > 0
         || c.configuration_incomplete_files > 0
-        || c.native_incomplete_files > 0
-        || c.native_limited_files > 0
     {
         writeln!(
             writer,
-            "analysis coverage | skipped {} (failed {}) | syntax partial {} | fragments {} | configuration incomplete {} | native incomplete {} | native limited {}",
+            "analysis coverage | skipped {} (failed {}) | syntax partial {} | fragments {} | configuration incomplete {}",
             c.skipped_files,
             c.failed_files,
             c.partial_files,
             c.fragment_files,
             c.configuration_incomplete_files,
-            c.native_incomplete_files,
-            c.native_limited_files
         )?;
     }
     Ok(())

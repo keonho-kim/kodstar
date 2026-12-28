@@ -21,6 +21,9 @@ impl Extractor<'_> {
             Language::C | Language::Cpp => {
                 self.cxx_header_guard(node)?;
                 self.cxx_macro(node, context)?;
+                if self.language == Language::C && node.kind() == "type_definition" {
+                    self.c_tag_alias(node, context)?;
+                }
             }
             Language::CommonLisp => {
                 if !self.lisp_region(node, context)? {

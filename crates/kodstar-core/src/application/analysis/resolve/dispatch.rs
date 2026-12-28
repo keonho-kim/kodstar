@@ -95,7 +95,7 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
     }
     // These candidates cannot satisfy this phase's resolved-call/base predicates.
     // Publish after the read cursor has finished instead of rewriting a block per edge.
-    super::publication::flush_relationships(connection, false)
+    super::publication::flush_relationships(connection, None)
 }
 
 fn overrides(connection: &Connection, cancel: &Cancellation) -> Result<()> {

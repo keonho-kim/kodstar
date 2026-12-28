@@ -1,4 +1,4 @@
-// Purpose: native 입력 관측 갱신과 의미 사실 재사용의 독립성 검증.
+// Purpose: 헤더 입력 갱신과 의미 사실 재사용의 독립성 검증.
 // Pattern: Integration Test.
 // Usage: engine 통합 검사가 include 존재 변화·공백 편집을 full 결과와 대조.
 // Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/tests/engine.rs.
@@ -71,7 +71,7 @@ fn failed_directory_probes_are_invalidated_by_creation_and_removal() -> TestResu
 }
 
 #[test]
-fn syntax_reparsing_retains_native_observations_until_the_file_finishes() -> TestResult {
+fn recovered_includes_reuse_unchanged_consumers() -> TestResult {
     for source in [
         "#include \"api.h\"\n#define DEFINE(name) int name(int n){return leaf(n);}\nDEFINE(expanded)\nint caller(){return expanded(1);}\n",
         "#include \"api.h\"\nint caller(){return\n#if FLAG\nleaf(1)\n#else\nleaf(2)\n#endif\n;}\n",
@@ -79,14 +79,7 @@ fn syntax_reparsing_retains_native_observations_until_the_file_finishes() -> Tes
         let p = Project::new()?;
         p.write("api.h", "inline int leaf(int n){return n;}")?;
         p.write("main.cpp", source)?;
-        let initial = p.build(false)?;
-        let c =
-            rusqlite::Connection::open(std::path::Path::new(&initial.cache).join("index.sqlite"))?;
-        let observed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_inputs n JOIN files_rows f ON f.id=n.file_id WHERE f.path=?1 AND n.path='api.h')",[b"main.cpp".as_slice()],|r|r.get(0))?;
-        assert!(
-            observed,
-            "syntax recovery must retain include dependencies: {source}"
-        );
+        p.build(false)?;
         p.write("main.cpp", &format!("{source}\n"))?;
         let updated = p.build(false)?;
         assert_eq!(
@@ -96,8 +89,8 @@ fn syntax_reparsing_retains_native_observations_until_the_file_finishes() -> Tes
         p.write("api.h", "inline int leaf(int n){return n+1;}")?;
         let updated = p.build(false)?;
         assert_eq!(
-            updated.parsed_files, 2,
-            "header and its consumer must be reparsed"
+            updated.parsed_files, 1,
+            "only the changed header should be reparsed"
         );
         assert_eq!(
             snapshot::normalized_index(&updated)?,

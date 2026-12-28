@@ -50,7 +50,7 @@ pub(in crate::application::analysis::resolve) fn prepare_exports(
 impl Lookup<'_, '_> {
     // A negative result rules out both named and star re-exports. Positive
     // matches still need the existing lexical ownership and precedence checks.
-    pub(super) fn rust_export_possible(&self, depth: usize, head: &str, key: &str) -> Result<bool> {
+    pub(super) fn export_possible(&self, depth: usize, head: &str, key: &str) -> Result<bool> {
         Ok(self.connection.cached_row(
             "SELECT EXISTS(SELECT 1 FROM resolution_modules m
              CROSS JOIN resolution_exports b ON b.file_id=m.id
@@ -65,12 +65,13 @@ impl Lookup<'_, '_> {
         head: &str,
         rust_key: Option<&str>,
         depth: usize,
+        indexed: bool,
     ) -> Result<Option<Export>> {
         let file:Option<i64>=self.connection.cached_row("SELECT CASE WHEN COUNT(*)=1 AND NOT EXISTS(SELECT 1 FROM resolution_module_owners WHERE depth=?1) THEN MIN(id) END FROM resolution_modules WHERE depth=?1",[depth],|r|r.get(0))?;
         let Some(file) = file else {
             return Ok(None);
         };
-        let name_filter = if rust_key.is_some() {
+        let name_filter = if indexed {
             "e.name_key IN (SELECT id FROM atoms WHERE value IN (?2,?3)) AND"
         } else {
             ""

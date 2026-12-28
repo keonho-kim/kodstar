@@ -1,18 +1,18 @@
 // Purpose: 독립된 식이 아닌 Erlang macro 치환 token을 입력 역할에 따라 분리.
 // Pattern: Source Adapter.
 // Usage: parser가 실패 tree와 원문을 전달하고 위치를 보존한 재분석 입력을 받음.
-// Related: crates/kodstar-core/src/infrastructure/parse/input/native_session.rs, crates/kodstar-core/src/infrastructure/parse/session.rs.
+// Related: crates/kodstar-core/src/infrastructure/parse/input/mod.rs, crates/kodstar-core/src/infrastructure/parse/session.rs.
 
 use crate::domain::{
     cancellation::Cancellation,
-    diagnostics::{Error, Result},
+    diagnostics::{Error, Result, SourceNote},
 };
 use std::ops::Range;
 use tree_sitter::Tree;
 
 pub(super) fn fragments(
     tree: &Tree,
-    lines: &mut Vec<usize>,
+    lines: &mut Vec<SourceNote>,
     budget: usize,
     cancel: &Cancellation,
 ) -> Result<()> {
@@ -21,7 +21,7 @@ pub(super) fn fragments(
         cancel.check()?;
         let node = cursor.node();
         if matches!(node.kind(), "macro_case_expr" | "macro_catch_clause") {
-            lines.push(node.start_position().row + 1);
+            lines.push(SourceNote::MacroFragment(node.start_position().row + 1));
             if lines.len() * 16 > budget {
                 return Err(Error::input(
                     "source_analysis_limit",
@@ -51,7 +51,7 @@ pub(super) fn prepare(
     source: &[u8],
     budget: usize,
     cancel: &Cancellation,
-) -> Result<Option<(Vec<u8>, Vec<usize>)>> {
+) -> Result<Option<(Vec<u8>, Vec<SourceNote>)>> {
     let mut errors = Vec::new();
     let mut cursor = tree.root_node().walk();
     loop {
@@ -91,7 +91,7 @@ fn project(
     errors: &[usize],
     budget: usize,
     cancel: &Cancellation,
-) -> Result<Option<(Vec<u8>, Vec<usize>)>> {
+) -> Result<Option<(Vec<u8>, Vec<SourceNote>)>> {
     let mut at = 0;
     let mut masked = None;
     let mut lines = Vec::new();
@@ -112,7 +112,9 @@ fn project(
                         *byte = b' ';
                     }
                 }
-                lines.push(memchr::memchr_iter(b'\n', &source[..range.start]).count() + 1);
+                lines.push(SourceNote::MacroFragment(
+                    memchr::memchr_iter(b'\n', &source[..range.start]).count() + 1,
+                ));
                 if lines.len() * 16 > budget {
                     return Err(Error::input(
                         "source_analysis_limit",

@@ -3,7 +3,9 @@
 // Usage: conditional reducer 테스트가 작은 예산으로 spill을 강제.
 // Related: crates/kodstar-core/src/infrastructure/parse/conditional/facts.rs.
 
+use super::super::spill::Spill;
 use super::*;
+use crate::domain::facts::Definition;
 use crate::domain::{relations::RelationKind, source::SourceSpan, symbols::SymbolKind};
 
 fn reduce(limit: usize) -> Result<Vec<Fact>> {
@@ -13,17 +15,21 @@ fn reduce(limit: usize) -> Result<Vec<Fact>> {
         output.push(fact);
         Ok(())
     };
-    let mut merger = Merger::new(limit, &cancel, &mut emit);
-    for _ in 0..3 {
+    let mut merger = Merger::new(limit, 1024 * 1024, &cancel, &mut emit);
+    // A declaration before this group may exist only in another
+    // branch. Replaying the same cases with different IDs must not
+    // attach an enumerator to an unrelated definition.
+    for offset in [0, 1, 19] {
         merger.begin()?;
-        for local in 1..=32 {
+        for item in 1..=32 {
+            let local = item + offset;
             let span = SourceSpan {
-                start_byte: local as usize,
-                end_byte: local as usize + 1,
+                start_byte: item as usize,
+                end_byte: item as usize + 1,
                 line: 1,
-                column: local as usize + 1,
+                column: item as usize + 1,
                 end_line: 1,
-                end_column: local as usize + 2,
+                end_column: item as usize + 2,
             };
             merger.push(Fact::Scope(Scope {
                 local_id: local,
@@ -34,8 +40,8 @@ fn reduce(limit: usize) -> Result<Vec<Fact>> {
                 local_id: local,
                 owner: Some(0),
                 scope: 0,
-                name: format!("function_{local}"),
-                qualified_name: format!("function_{local}"),
+                name: format!("function_{item}"),
+                qualified_name: format!("function_{item}"),
                 kind: SymbolKind::Function,
                 signature: "()".into(),
                 condition: None,
@@ -47,6 +53,15 @@ fn reduce(limit: usize) -> Result<Vec<Fact>> {
                 scope: local,
                 expression: "target".into(),
                 relation: RelationKind::Calls,
+                span,
+                condition: None,
+                type_only: false,
+            }))?;
+            merger.push(Fact::Use(crate::domain::facts::SyntaxUse {
+                source: 0,
+                scope: 0,
+                expression: format!("@local:{local}"),
+                relation: RelationKind::Contains,
                 span,
                 condition: None,
                 type_only: false,
@@ -63,7 +78,7 @@ fn disk_spill_keeps_exact_facts_ids_and_duplicate_counts() -> Result<()> {
     let memory = reduce(1024 * 1024)?;
     let disk = reduce(4096)?;
     assert_eq!(memory, disk);
-    assert_eq!(disk.len(), 96);
+    assert_eq!(disk.len(), 128);
     Ok(())
 }
 

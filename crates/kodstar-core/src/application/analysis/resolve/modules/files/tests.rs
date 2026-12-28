@@ -6,7 +6,7 @@
 use super::*;
 use crate::application::analysis::resolve::prepared::Prepared;
 use crate::domain::resolve::namespaces::Namespace;
-use crate::infrastructure::index::{self, FileRecord, cached::Sql};
+use crate::infrastructure::index::{self, cached::Sql, write::FileRecord};
 
 #[test]
 fn exact_module_lookup_does_not_scan_unrelated_files()

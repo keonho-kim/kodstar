@@ -7,7 +7,10 @@ use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, ErrorKind, Result};
 use std::borrow::Cow;
 
-pub(super) fn prepare<'a>(source: &'a [u8], cancel: &Cancellation) -> Result<Cow<'a, [u8]>> {
+pub(in crate::infrastructure::parse) fn prepare<'a>(
+    source: &'a [u8],
+    cancel: &Cancellation,
+) -> Result<Cow<'a, [u8]>> {
     cancel.check()?;
     if memchr::memmem::find(source, b"$\"").is_none() {
         return Ok(Cow::Borrowed(source));

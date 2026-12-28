@@ -1,7 +1,7 @@
 // Purpose: 새 의존성과 선택된 이전 소비를 제한된 블록으로 대조·공개.
 // Pattern: Incremental Merge.
 // Usage: resolver publication이 같은 분석 transaction에서 호출.
-// Related: crates/kodstar-core/src/infrastructure/index/dependencies/selection.rs, crates/kodstar-core/src/infrastructure/index/dependencies/writer.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/publication.rs, crates/kodstar-core/src/infrastructure/index/dependencies/writer.rs.
 
 use super::{codec, initial::Ordered, selection, writer::Writer};
 use crate::domain::diagnostics::Result;
@@ -13,6 +13,10 @@ pub(super) fn publish(c: &Connection, initial: Option<Ordered>) -> Result<()> {
         Some(buffer) => buffer.publish(c)?,
         None => publish_staged(c)?,
     }
+    reset(c)
+}
+
+pub(super) fn reset(c: &Connection) -> Result<()> {
     c.execute_batch("DELETE FROM dependency_groups; UPDATE dependency_selection SET partial=0;")?;
     Ok(())
 }
@@ -21,7 +25,7 @@ fn publish_staged(c: &Connection) -> Result<()> {
     let empty: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM lookup_pages)", [], |r| {
         r.get(0)
     })?;
-    if empty && !c.is_autocommit() && direct(c)? {
+    if empty && !c.is_autocommit() && super::compact::publish(c)? {
         return Ok(());
     }
     super::super::dictionary::publish(c)?;
@@ -99,97 +103,42 @@ pub(super) fn write_pages(
     c: &Connection,
     input: impl Iterator<Item = Result<Posting>>,
 ) -> Result<()> {
-    let mut writer = super::pages::publication::Writer::new(c);
-    let (mut group, mut part, mut count, mut previous) = (None, 0, 0, 0);
-    let mut bytes = Vec::with_capacity(codec::MAX_COUNT * 2);
-    for row in input {
-        let (key, file, fact, found) = row?;
-        let current = (key, file);
-        if group != Some(current) || count == codec::MAX_COUNT {
-            if let Some((key, file)) = group {
-                writer.push(
-                    file,
-                    super::pages::Row {
-                        slot: 0,
-                        key,
-                        part,
-                        count,
-                        payload: std::mem::take(&mut bytes),
-                    },
-                )?;
+    let mut writer = super::pages::publication::Writer::new(c)?;
+    let mut row = super::pages::Row {
+        slot: 0,
+        key: 0,
+        part: 0,
+        count: 0,
+        payload: Vec::with_capacity(codec::MAX_COUNT * 2),
+    };
+    let (mut file, mut previous) = (0, 0);
+    for posting in input {
+        let (key, owner, fact, found) = posting?;
+        let same = (file, row.key) == (owner, key);
+        // Strict input order guarantees unique slots across page boundaries.
+        if (owner, key, fact) <= (file, row.key, previous) {
+            return Err(crate::domain::diagnostics::Error::operation(
+                "unordered lookup postings",
+            ));
+        }
+        if !same || row.count == codec::MAX_COUNT {
+            if row.count > 0 {
+                writer.push(file, &mut row)?;
             }
-            part = if group == Some(current) { part + 1 } else { 0 };
-            group = Some(current);
-            count = 0;
+            row.part = if same { row.part + 1 } else { 0 };
+            row.key = key;
+            row.count = 0;
+            row.payload.clear();
+            file = owner;
             previous = 0;
         }
-        codec::push(&mut bytes, fact, previous, found)?;
+        codec::push(&mut row.payload, fact, previous, found)?;
         previous = fact;
-        count += 1;
+        row.count += 1;
     }
-    if let Some((key, file)) = group {
-        writer.push(
-            file,
-            super::pages::Row {
-                slot: 0,
-                key,
-                part,
-                count,
-                payload: bytes,
-            },
-        )?;
+    if row.count > 0 {
+        writer.push(file, &mut row)?;
     }
-    writer.flush()?;
+    writer.finish()?;
     Ok(())
-}
-
-// A new dictionary assigns dense IDs in key order. Feed each spelling to it once
-// and sort only numeric postings, without a second text join or permanent index.
-fn direct(c: &Connection) -> Result<bool> {
-    type Compact = (u32, u32, u32, bool);
-    let budget = (c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 8).min(4 << 20);
-    let fresh: bool = c.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM dictionary_blocks)
-         AND NOT EXISTS(SELECT 1 FROM dictionary_routes)
-         AND NOT EXISTS(SELECT 1 FROM facts WHERE id<0 OR id>?1)
-         AND NOT EXISTS(SELECT 1 FROM files_rows WHERE id<0 OR id>?1)",
-        [u32::MAX as i64],
-        |r| r.get(0),
-    )?;
-    if !fresh {
-        return Ok(false);
-    }
-    let count: usize = c.query_row("SELECT count(*) FROM resolution_dependencies", [], |r| {
-        r.get(0)
-    })?;
-    let mut postings = Vec::<Compact>::new();
-    let max = budget / size_of::<Compact>();
-    if count > max || postings.try_reserve_exact(count).is_err() || postings.capacity() > max {
-        return Ok(false);
-    }
-    let mut keys = super::super::dictionary::SortedKeys::new(c)?;
-    let mut select = c.prepare(
-        "SELECT d.kind,d.lookup_key,f.file_id,d.fact_id,d.found
-         FROM resolution_dependencies d JOIN facts f ON f.id=d.fact_id
-         ORDER BY d.kind,d.lookup_key",
-    )?;
-    let mut rows = select.query([])?;
-    while let Some(row) = rows.next()? {
-        let kind = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-        let key = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
-        let id = keys.intern(kind, key)?;
-        let id = u32::try_from(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-        postings.push((row.get(2)?, id, row.get(3)?, row.get(4)?));
-    }
-    drop(rows);
-    drop(select);
-    keys.finish()?;
-    postings.sort_unstable();
-    write_pages(
-        c,
-        postings
-            .into_iter()
-            .map(|(file, key, fact, found)| Ok((key.into(), file.into(), fact.into(), found))),
-    )?;
-    Ok(true)
 }

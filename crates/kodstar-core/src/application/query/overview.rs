@@ -1,7 +1,7 @@
 // Purpose: 한 인덱스 세대의 모듈·관계·주요 객체를 제한된 범위에서 집계.
 // Pattern: Streaming Query.
 // Usage: query 조정자가 Overview 요청을 같은 읽기 transaction에서 실행.
-// Related: crates/kodstar-core/src/application/query/overview/cycles.rs, crates/kodstar-core/src/application/query/relationship_rows.rs.
+// Related: crates/kodstar-core/src/application/query/overview/cycles.rs, crates/kodstar-core/src/application/query/relationships/rows.rs.
 
 mod cycles;
 
@@ -169,7 +169,7 @@ fn dependencies(
          ORDER BY g.kind,g.count DESC,a.module,b.module,p.value,t.value,g.relation",
     )?;
     let mut rows = statement.query([])?;
-    let mut reader = super::relationship_rows::Reader::new(connection)?;
+    let mut reader = super::relationships::rows::Reader::new(connection)?;
     while let Some(row) = rows.next()? {
         cancel.check()?;
         if !output.ready() {

@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/initial.rs, crates/kodstar-core/src/infrastructure/index/dependencies/publication.rs.
 
 use super::initial::{Initial, Ordered};
+use super::runs::Runs;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -32,6 +33,7 @@ struct Row {
 pub(crate) struct Journal<'conn> {
     connection: &'conn Connection,
     initial: Option<Initial>,
+    runs: Option<Runs>,
     pending: Vec<Row>,
     bytes: usize,
     pub(crate) limit: usize,
@@ -45,6 +47,7 @@ impl<'conn> Journal<'conn> {
         Self {
             connection,
             initial: None,
+            runs: None,
             pending: Vec::new(),
             bytes: 0,
             limit: (limit / 64).min(32768),
@@ -63,8 +66,51 @@ impl<'conn> Journal<'conn> {
         if let Some(initial) = Initial::new(self.connection, limit, cancel)? {
             budget.reserve(limit)?;
             self.initial = Some(initial);
+        } else if budget.remaining() >= Runs::BUDGET && Runs::eligible(self.connection)? {
+            self.start_runs(budget, cancel)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn start_runs(&mut self, budget: &Budget<'_>, cancel: &Cancellation) -> Result<()> {
+        if budget.remaining() >= Runs::BUDGET
+            && let Some(batch) = Runs::new(cancel)
+        {
+            budget.reserve(Runs::BUDGET)?;
+            self.runs = Some(batch);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn split(&mut self) -> Result<bool> {
+        if self.runs.is_some() {
+            return Ok(true);
+        }
+        self.prepare_read()?;
+        Ok(false)
+    }
+
+    pub(crate) fn into_ranges(mut self) -> Result<Option<Runs>> {
+        self.flush()?;
+        if let Some(runs) = self.runs.as_mut() {
+            runs.seal()?;
+        }
+        Ok(self.runs)
+    }
+
+    pub(crate) fn append(&mut self, part: Option<Runs>) -> Result<()> {
+        if let Some(mut batch) = part {
+            if let Some(runs) = self.runs.as_mut() {
+                runs.seal()?;
+                if runs.append(&mut batch) {
+                    return Ok(());
+                }
+            }
+            self.spill()?;
+            batch.replay(|fact, kind, key, found| self.write(fact, kind, key, found))?;
+            return self.flush();
+        }
+        self.prepare_read()
     }
 
     pub(crate) fn record(
@@ -75,6 +121,12 @@ impl<'conn> Journal<'conn> {
         key: &str,
         found: bool,
     ) -> Result<()> {
+        if let Some(runs) = &mut self.runs {
+            if runs.push(file, fact, kind, key, found)? {
+                return Ok(());
+            }
+            self.spill()?;
+        }
         if let Some(batch) = &mut self.initial {
             if batch.push(file, fact, kind, key, found) {
                 return Ok(());
@@ -120,6 +172,9 @@ impl<'conn> Journal<'conn> {
     }
 
     fn spill(&mut self) -> Result<()> {
+        if let Some(batch) = self.runs.take() {
+            batch.replay(|fact, kind, key, found| self.write(fact, kind, key, found))?;
+        }
         if let Some(batch) = self.initial.take() {
             batch.replay(|fact, kind, key, found| self.write(fact, kind, key, found))?;
         }
@@ -139,6 +194,15 @@ impl<'conn> Journal<'conn> {
         parallel: bool,
         edges: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
+        if let Some(mut runs) = self.runs.take() {
+            let _span = tracing::info_span!("publish_dependencies").entered();
+            if runs.publish(self.connection)? {
+                drop(runs);
+                drop(_span);
+                return edges();
+            }
+            runs.replay(|fact, kind, key, found| self.write(fact, kind, key, found))?;
+        }
         self.flush()?;
         let Some(batch) = self.initial.take() else {
             self.finish(None)?;
@@ -197,99 +261,4 @@ impl<'conn> Journal<'conn> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_short_batch_does_not_replay_previous_slots() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(
-            "CREATE TABLE resolution_dependencies(fact_id,kind,lookup_key,found,
-            PRIMARY KEY(fact_id,kind,lookup_key)) WITHOUT ROWID;",
-        )?;
-        let mut journal = Journal::new(&c, 1024 * 1024);
-        for fact in 1..=32 {
-            journal.record(1, fact, "scope:type", "Item", false)?;
-        }
-        journal.flush()?;
-        c.execute("DELETE FROM resolution_dependencies", [])?;
-        journal.record(1, 33, "module_provider", "crate::api", true)?;
-        journal.flush()?;
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM resolution_dependencies", [], |r| r
-                .get::<_, i64>(0))?,
-            1
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn final_dependencies_preserve_replacement_order_and_rollback() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch("CREATE TABLE resolution_dependencies(fact_id INTEGER CHECK(fact_id>0),kind TEXT,lookup_key TEXT,found INTEGER,PRIMARY KEY(fact_id,kind,lookup_key));BEGIN;")?;
-        let mut journal = Journal::new(&c, 1024 * 1024);
-        journal.record(1, 1, "expression", "key", true)?;
-        journal.record(1, 2, "expression", "missing", false)?;
-        journal.record(1, 1, "expression", "key", false)?;
-        journal.record(1, 1, "scope:value", "key", true)?;
-        journal.flush()?;
-        let found:bool=c.query_row("SELECT found FROM resolution_dependencies WHERE fact_id=1 AND kind='scope:value' AND lookup_key='key'",[],|r|r.get(0))?;
-        assert!(found);
-        let count: i64 = c.query_row(
-            "SELECT count(*) FROM resolution_dependencies WHERE found=0",
-            [],
-            |r| r.get(0),
-        )?;
-        assert_eq!(count, 2);
-        journal.record(1, 3, "expression", "valid", true)?;
-        journal.record(1, -1, "expression", "invalid", true)?;
-        assert!(journal.flush().is_err());
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM resolution_dependencies", [], |r| r
-                .get::<_, i64>(0))?,
-            3
-        );
-        c.execute_batch("ROLLBACK")?;
-        assert_eq!(
-            c.query_row("SELECT count(*) FROM resolution_dependencies", [], |r| r
-                .get::<_, i64>(0))?,
-            0
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn oversized_evidence_preserves_prior_misses_and_later_replacements() -> Result<()> {
-        let c = Connection::open_in_memory()?;
-        c.execute_batch(
-            "BEGIN;
-            CREATE TABLE resolution_dependencies(fact_id,kind,lookup_key,found,
-               PRIMARY KEY(fact_id,kind,lookup_key)) WITHOUT ROWID;
-            CREATE TABLE dictionary_blocks(id);
-            CREATE TABLE dictionary_routes(id);
-            CREATE TABLE lookup_pages(id);
-            CREATE TABLE atoms(id,value);
-            CREATE TABLE facts_rows(language);",
-        )?;
-        let mut journal = Journal::new(&c, 1 << 20);
-        journal.initial = Initial::new(&c, 1 << 20, &crate::Cancellation::default())?;
-        journal.record(1, 1, "scope", "a", false)?;
-        journal.record(1, 1, "scope", "b", true)?;
-        journal.record(1, 1, "scope", &"x".repeat(65536), true)?;
-        journal.record(1, 1, "scope", "b", false)?;
-        journal.flush()?;
-        let summary = c.query_row(
-            "SELECT count(*), sum(found),max(length(lookup_key)) FROM resolution_dependencies",
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, u32>(0)?,
-                    r.get::<_, u32>(1)?,
-                    r.get::<_, u32>(2)?,
-                ))
-            },
-        )?;
-        assert_eq!(summary, (3, 1, 65536));
-        Ok(())
-    }
-}
+mod tests;

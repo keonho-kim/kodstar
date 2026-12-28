@@ -3,7 +3,7 @@
 // Usage: resolve가 전체 또는 변경 범위를 선택해 한 분석 트랜잭션에서 실행한다.
 // Related: crates/kodstar-core/src/application/analysis/resolve/prepared.rs, crates/kodstar-core/src/application/analysis/resolve/publication.rs.
 
-use super::rust::index::atoms::Atoms;
+use super::atoms::Atoms;
 use super::{FileContext, Lookup, callable_values, context, inputs, prepared::Prepared};
 use crate::domain::{
     cancellation::Cancellation, diagnostics::Result, languages::Language, relations::RelationKind,
@@ -14,6 +14,7 @@ use rusqlite::Statement;
 mod ordering;
 mod parallel;
 mod scan;
+mod transfer;
 use scan::Scan;
 
 struct Input {
@@ -21,6 +22,7 @@ struct Input {
     file: i64,
     scope: u32,
     expression: smol_str::SmolStr,
+    atom: i64,
     relation: RelationKind,
     position: usize,
     source: i64,
@@ -30,6 +32,7 @@ struct Input {
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Bases,
+    IndependentBases,
     Remaining,
 }
 
@@ -41,20 +44,22 @@ impl Phase {
             "AND f.id IN (SELECT id FROM affected_facts)"
         };
         let operator = match self {
-            Self::Bases => "IN",
+            Self::Bases | Self::IndependentBases => "IN",
             Self::Remaining => "NOT IN",
         };
-        let (source, filter) =
-            if raw {
-                // Index::load has proved that every atom-backed fact is Rust.
-                ("SELECT f.id,f.file_id,f.scope_id,f.expression,f.relation,f.start_byte,f.source_id
+        let (source, filter) = if raw {
+            // Raw rows are used by the Rust index or after all base facts
+            // (including synthesized Go interface evidence) have been excluded.
+            ("SELECT f.id,f.file_id,f.scope_id,f.expression,f.relation,f.start_byte,f.source_id,f.language
               FROM facts_rows f", "")
-            } else {
-                ("SELECT f.id,f.file_id,f.scope_id,e.value,r.value,f.start_byte,f.source_id,l.value
+        } else {
+            (
+                "SELECT f.id,f.file_id,f.scope_id,e.value,r.value,f.start_byte,f.source_id,l.value,f.expression
               FROM facts_rows f LEFT JOIN atoms e ON e.id=f.expression
               LEFT JOIN atoms r ON r.id=f.relation LEFT JOIN atoms l ON l.id=f.language",
-             "AND NOT (l.value='go' AND r.value='implements' AND e.value LIKE '@go-interface:%')")
-            };
+                "AND NOT (l.value='go' AND r.value='implements' AND e.value LIKE '@go-interface:%')",
+            )
+        };
         format!("{source} WHERE f.id>?1 AND f.id<=?3 {selected}
             AND f.relation {operator} (SELECT id FROM atoms WHERE value IN ('inherits','implements','mixes_in'))
             {filter}
@@ -77,15 +82,25 @@ pub(super) fn run<'conn>(
     let mut processed = 0u64;
     let mut memory = 0u64;
 
-    if merged || prepared.partial_sources.get() {
+    if merged || prepared.quality.partial() {
         prepared.index = None;
         prepared.buffer = None;
     }
-    for phase in [Phase::Bases, Phase::Remaining] {
+    let bases = if full && prepared.index.is_none() && super::php::independent_bases(connection)? {
+        Phase::IndependentBases
+    } else {
+        Phase::Bases
+    };
+    for phase in [bases, Phase::Remaining] {
         if phase == Phase::Remaining {
             if let Some(buffer) = prepared.buffer.as_mut() {
                 buffer.get_mut().finish_bases();
             } else {
+                if full {
+                    prepared.member_bases = super::members::prepare(connection)?;
+                    prepared.share_declarations(connection, cancel)?;
+                    prepared.buffer_results(cancel, 16 << 20)?;
+                }
                 super::php::traits::prepare(connection, prepared, cancel)?;
             }
         }
@@ -146,6 +161,9 @@ pub(super) fn run<'conn>(
             Some(n) => n,
             None => scan.run(connection, prepared, cancel, processed, progress)?,
         };
+        if phase == Phase::IndependentBases {
+            super::publication::flush_relationships(connection, Some(cancel))?;
+        }
     }
     tracing::info!(processed, memory, "relationship inputs");
     let reuse = prepared.reuse.get_mut();
@@ -163,7 +181,7 @@ impl Input {
             Some(table) => (
                 table.get(row.get(3)?)?,
                 table.get(row.get(4)?)?,
-                Language::Rust,
+                parse(table.get(row.get(7)?)?, 7)?,
             ),
             None => (
                 row.get_ref(3)?.as_str()?,
@@ -176,6 +194,7 @@ impl Input {
             file: row.get(1)?,
             scope: row.get(2)?,
             expression: expression.into(),
+            atom: row.get(if atoms.is_some() { 3 } else { 8 })?,
             relation: parse(relation, 4)?,
             position: row.get(5)?,
             source: row.get(6)?,
@@ -208,6 +227,8 @@ impl Input {
             self.relation.as_str(),
             &self.expression,
         );
+        lookup.position = Some(self.position);
+        lookup.expression_atom = Some(self.atom);
         if in_memory {
             // Other embedded languages and format-specific markers require
             // their own SQL adapters. Never partially interpret such an input.
@@ -256,12 +277,17 @@ impl Input {
                 }
             }
         }
+        lookup.literal_overload(scope, position)?;
         if !lookup.callable_value_targets(origin, expression)? {
             return Ok(());
         }
         lookup.lisp_method_candidates()?;
         lookup.ruby_dispatch()?;
-        let output = prepared.publications(phase == Phase::Bases);
+        let output = if phase == Phase::Bases {
+            &prepared.immediate
+        } else {
+            &prepared.staged
+        };
         lookup.publish(file, scope, self.source, expression, merged, output)
     }
 }
@@ -272,19 +298,22 @@ fn read_batch(
     after: i64,
     end: i64,
     budget: usize,
+    atoms: Option<&Atoms>,
 ) -> rusqlite::Result<Vec<Input>> {
     let capacity = (budget / std::mem::size_of::<Input>()).clamp(1, 128);
     let mut batch = Vec::with_capacity(capacity);
     let mut bytes = batch.capacity() * std::mem::size_of::<Input>();
     let mut rows = statement.query(rusqlite::params![after, capacity, end])?;
     while let Some(row) = rows.next()? {
-        let expression = row.get_ref(3)?.as_str()?;
-        let payload = expression.len();
+        let payload = match atoms {
+            Some(table) => table.get(row.get(3)?)?.len(),
+            None => row.get_ref(3)?.as_str()?.len(),
+        };
         // Preserve one accepted large fact; never retain a second row beyond the batch budget.
         if !batch.is_empty() && bytes.saturating_add(payload) > budget {
             break;
         }
-        let item = Input::read(row, None)?;
+        let item = Input::read(row, atoms)?;
         bytes = bytes.saturating_add(payload);
         batch.push(item);
     }

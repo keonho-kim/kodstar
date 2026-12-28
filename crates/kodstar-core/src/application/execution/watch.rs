@@ -58,7 +58,7 @@ pub(crate) fn run(
             {
                 updating = true;
                 let cancel = &cancel.request();
-                let _wait = crate::infrastructure::index::BusyScope::enter(cancel);
+                let _wait = crate::infrastructure::index::runtime::BusyScope::enter(cancel);
                 let store = context.store;
                 let outcome = (|| {
                     let project = context.required()?;

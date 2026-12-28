@@ -87,14 +87,6 @@ pub(in crate::infrastructure::parse) fn declaration_head(
 }
 
 impl Extractor<'_> {
-    pub(in crate::infrastructure::parse) fn elixir_binding_name(
-        &self,
-        node: Node<'_>,
-        name: &str,
-    ) -> String {
-        head(node, self.source).map_or_else(|| name.to_owned(), |h| format!("{name}/{}", h.arity))
-    }
-
     pub(in crate::infrastructure::parse) fn elixir_callable(
         &mut self,
         node: Node<'_>,

@@ -23,6 +23,7 @@ impl Extractor<'_> {
     pub(super) fn enter(
         &mut self,
         node: Node<'_>,
+        node_kind: &str,
         mut context: Context,
         parent: Option<Node<'_>>,
         top_level: bool,
@@ -30,19 +31,68 @@ impl Extractor<'_> {
         if !node.is_named() {
             return Ok(context);
         }
-        let node_kind = node.kind();
         if parent.is_some()
             && let Some(projection) = self.projection
             && let Some(condition) = projection.at(node.start_byte(), self.fact_limit)?
-            && context.projection_guard.as_deref() != Some(condition.as_str())
+            && context.projection_guard.as_deref() != Some(condition.as_ref())
         {
-            context.projection_guard = Some(Arc::from(condition.as_str()));
-            context.condition = Some(Arc::from(match context.condition.as_deref() {
-                Some(parent) if parent != condition => {
-                    self.bounded_text(&format!("({parent}) && ({condition})"))?
-                }
+            context.projection_guard = Some(condition.clone());
+            context.condition = Some(match context.condition.as_deref() {
+                Some(parent) if parent != condition.as_ref() => self
+                    .bounded_text(&format!("({parent}) && ({condition})"))?
+                    .into(),
                 _ => condition,
-            }));
+            });
+        }
+        if matches!(self.language, Language::C | Language::Cpp) {
+            // These nodes neither change scope nor own declarations. Always
+            // traverse children, including nested calls and template arguments.
+            match node_kind {
+                "identifier" | "type_identifier" | "qualified_identifier" => {
+                    if self.native_directives
+                        && node_kind == "identifier"
+                        && parent.is_some_and(|parent| {
+                            parent.kind() == "initializer_list"
+                                || parent.kind() == "init_declarator"
+                                    && parent.child_by_field_name("value") == Some(node)
+                        })
+                    {
+                        // Header edits can turn a previously ordinary initializer
+                        // into an object-like macro at this exact byte.
+                        self.usage(
+                            &context,
+                            self.reference_text(node)?,
+                            crate::domain::relations::RelationKind::References,
+                            span(node),
+                        )?;
+                    }
+                    self.type_use(node, node_kind, &context, parent)?;
+                    return Ok(context);
+                }
+                "field_identifier"
+                | "namespace_identifier"
+                | "primitive_type"
+                | "number_literal"
+                | "string_content"
+                | "escape_sequence"
+                | "char_literal"
+                | "string_literal"
+                | "argument_list"
+                | "parameter_list"
+                | "parameter_declaration"
+                | "expression_statement"
+                | "return_statement"
+                | "binary_expression"
+                | "unary_expression"
+                | "assignment_expression"
+                | "pointer_expression"
+                | "field_expression"
+                | "subscript_expression"
+                | "true"
+                | "false"
+                | "null" => return Ok(context),
+                _ => {}
+            }
         }
         if !self.language_context(node, &mut context)? {
             return Ok(context);
@@ -50,6 +100,9 @@ impl Extractor<'_> {
         self.htmx_context(node, &mut context)?;
         self.namespace_context(node, &mut context, top_level)?;
         self.lisp_package_context(node, &mut context)?;
+        if self.language == Language::Cpp && node_kind == "alias_declaration" {
+            self.cpp_alias(node, &context)?;
+        }
         self.enum_member(node, &context)?;
         self.field(node, &context)?;
         self.go_embedding(node, &context)?;

@@ -5,11 +5,11 @@
 
 use super::budget::{ByteBudget, Permit};
 use crate::domain::cancellation::Cancellation;
-use crate::domain::diagnostics::{Error, Result};
+use crate::domain::diagnostics::{Error, Result, SourceNote};
 use crate::domain::facts::{Fact, Fingerprints};
 use crate::domain::languages::Language;
 use crate::domain::source::SourceSpan;
-use crate::infrastructure::index::FileRecord;
+use crate::infrastructure::index::write::FileRecord;
 use crossbeam_channel as channel;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -29,18 +29,12 @@ pub(super) enum InputKind {
     Auxiliary(Language),
     Configuration,
 }
-impl InputKind {
-    pub const fn is_native(self) -> bool {
-        matches!(self, Self::Code(Language::C | Language::Cpp))
-    }
-}
 pub(super) enum FileChange {
     Replace,
     Body,
     Append(crate::domain::facts::append::Candidate),
 }
 pub(super) enum Event {
-    Progress(crate::domain::results::Progress),
     Remove {
         path: PathBuf,
     },
@@ -56,16 +50,14 @@ pub(super) enum Event {
     End {
         path: Arc<PathBuf>,
         fingerprints: Fingerprints,
-        native: Option<Arc<crate::domain::native::Report>>,
-        fragments: Vec<usize>,
+        notes: Vec<SourceNote>,
         partial: Option<SourceSpan>,
     },
     UnchangedFacts {
         record: FileRecord,
         span: SourceSpan,
         scope_ends: Vec<(u32, usize)>,
-        native: Option<Arc<crate::domain::native::Report>>,
-        fragments: Vec<usize>,
+        notes: Vec<SourceNote>,
         partial: Option<SourceSpan>,
     },
     Reuse(PathBuf),
@@ -77,7 +69,6 @@ pub(super) enum Event {
         record: FileRecord,
         issue: crate::domain::diagnostics::InputIssue,
         message: String,
-        native: Option<Arc<crate::domain::native::Report>>,
     },
 }
 pub(super) struct Message {
@@ -106,7 +97,6 @@ pub(super) struct Events {
 impl Events {
     pub(super) fn send(&self, event: Event) -> Result<()> {
         let size = match &event {
-            Event::Progress(value) => value.owned_bytes(),
             Event::Remove { path } => path.capacity(),
             Event::Facts { facts, .. } => {
                 facts.capacity() * std::mem::size_of::<(Language, Fact)>()
@@ -118,12 +108,12 @@ impl Events {
             Event::UnchangedFacts {
                 record,
                 scope_ends,
-                fragments,
+                notes,
                 ..
             } => {
                 record.owned_bytes()
                     + scope_ends.capacity() * std::mem::size_of::<(u32, usize)>()
-                    + fragments.capacity() * std::mem::size_of::<usize>()
+                    + notes.capacity() * std::mem::size_of::<SourceNote>()
             }
             Event::Begin { record, change, .. } => {
                 record.owned_bytes()
@@ -140,14 +130,8 @@ impl Events {
             Event::Failed {
                 record, message, ..
             } => record.owned_bytes() + message.capacity(),
-            Event::End { fragments, .. } => fragments.capacity() * std::mem::size_of::<usize>(),
-        } + std::mem::size_of::<Message>()
-            + match &event {
-                Event::End { native, .. }
-                | Event::UnchangedFacts { native, .. }
-                | Event::Failed { native, .. } => native.as_ref().map_or(0, |r| r.owned_bytes()),
-                _ => 0,
-            };
+            Event::End { notes, .. } => notes.capacity() * std::mem::size_of::<SourceNote>(),
+        } + std::mem::size_of::<Message>();
         let permit = Some(self.bytes.reserve(size, &self.cancel)?);
         let mut message = Message {
             event,

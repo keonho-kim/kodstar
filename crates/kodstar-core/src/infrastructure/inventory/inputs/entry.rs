@@ -1,6 +1,6 @@
 // Purpose: 인벤토리에 등록된 파일만 허용하고 사용 직전 실제 원본 해시를 확인.
 // Pattern: Input Adapter.
-// Usage: 입력 탐색·설정 해석과 Clang VFS가 고정된 읽기 시점에서 사용.
+// Usage: 입력 탐색과 설정 해석이 고정된 읽기 시점에서 사용.
 // Related: crates/kodstar-core/src/infrastructure/inventory/inputs/mod.rs, crates/kodstar-core/src/infrastructure/inventory/source.rs.
 
 use super::super::{View, paths, source};

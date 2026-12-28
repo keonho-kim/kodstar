@@ -52,7 +52,7 @@ impl Rows {
 
     pub fn rowid(&self, at: usize) -> rusqlite::Result<i64> {
         if let Self::Lookups { page, rows, .. } = self {
-            return super::super::dependencies::pages::identity(*page, &rows[at]);
+            return super::super::dependencies::pages::codec::rowid(*page, rows[at].slot);
         }
         match self.value(at, 0) {
             ValueRef::Integer(id) => Ok(id),

@@ -10,21 +10,62 @@ use rusqlite::{OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
 impl Lookup<'_, '_> {
-    pub(in crate::application::analysis::resolve) fn nearest_package(
-        &self,
-        context: &FileContext,
-    ) -> Result<Option<(i64, PathBuf)>> {
+    fn manifests(&self, context: &FileContext) -> Result<(Option<i64>, Option<i64>)> {
+        let cached = self
+            .connection
+            .cached_row(
+                "SELECT package,workspace FROM resolution_js_manifests WHERE file=?1",
+                [context.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some(ids) = cached {
+            return Ok(ids);
+        }
+        let mut package = None;
+        let mut workspace = None;
         for directory in context
             .path
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .ancestors()
         {
-            if let Some(id) = self.package_at(directory)? {
-                return Ok(Some((id, directory.to_path_buf())));
+            if package.is_none() {
+                package = self.package_at(directory)?;
+            }
+            if workspace.is_none() {
+                for name in ["pnpm-workspace.yaml", "pnpm-workspace.yml", "package.json"] {
+                    workspace = self
+                        .connection
+                        .cached_row(
+                            "SELECT f.id FROM files_rows f WHERE f.path=?1 AND EXISTS(
+                            SELECT 1 FROM bindings_rows b WHERE b.file_id=f.id
+                            AND b.kind=(SELECT id FROM atoms WHERE value='workspace_root'))",
+                            [path_bytes(&directory.join(name))],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if workspace.is_some() {
+                        break;
+                    }
+                }
+            }
+            if package.is_some() && workspace.is_some() {
+                break;
             }
         }
-        Ok(None)
+        self.connection.cached_execute(
+            "INSERT INTO resolution_js_manifests VALUES(?1,?2,?3)",
+            params![context.id, package, workspace],
+        )?;
+        Ok((package, workspace))
+    }
+
+    pub(super) fn nearest_package(&self, context: &FileContext) -> Result<Option<(i64, PathBuf)>> {
+        let (package, _) = self.manifests(context)?;
+        package
+            .map(|id| Ok((id, self.package_directory(id)?)))
+            .transpose()
     }
 
     fn package_at(&self, directory: &Path) -> Result<Option<i64>> {
@@ -41,8 +82,13 @@ impl Lookup<'_, '_> {
             "DELETE FROM resolution_package_candidates WHERE depth=?1",
             [depth],
         )?;
+        let (consumer, workspace) = self.manifests(context)?;
+        if consumer.is_none() && workspace.is_none() {
+            return Ok(false);
+        }
         let mut declared = false;
-        if let Some((consumer, directory)) = self.nearest_package(context)? {
+        if let Some(consumer) = consumer {
+            let directory = self.package_directory(consumer)?;
             self.connection.cached_execute("INSERT OR IGNORE INTO resolution_package_candidates SELECT ?1,f.id FROM files f WHERE f.id=?2 AND f.declared_module=?3 AND EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=f.id AND b.kind='package_exports_marker')",params![depth,consumer,name])?;
             let mut links=self.connection.cached_prepare("SELECT module_name FROM bindings WHERE file_id=?1 AND kind='package_link' AND name=?2 ORDER BY id")?;
             let links = links.query_map(params![consumer, name], |r| r.get::<_, String>(0))?;
@@ -58,24 +104,13 @@ impl Lookup<'_, '_> {
                 }
             }
         }
-        for directory in context
-            .path
-            .parent()
-            .unwrap_or_else(|| Path::new(""))
-            .ancestors()
-        {
-            let mut root = None;
-            for manifest in ["pnpm-workspace.yaml", "pnpm-workspace.yml", "package.json"] {
-                root=self.connection.cached_row("SELECT f.id FROM files f WHERE f.path=?1 AND EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=f.id AND b.kind='workspace_root')",[path_bytes(&directory.join(manifest))],|r|r.get::<_,i64>(0)).optional()?;
-                if root.is_some() {
-                    break;
-                }
-            }
-            if let Some(root) = root {
-                self.load_workspace(root, directory)?;
-                self.connection.cached_execute("INSERT OR IGNORE INTO resolution_package_candidates SELECT ?1,manifest FROM resolution_workspace_packages WHERE root=?2 AND name=?3",params![depth,root,name])?;
-                break;
-            }
+        if let Some(root) = workspace {
+            self.load_workspace(root)?;
+            self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_package_candidates
+                 SELECT ?1,manifest FROM resolution_workspace_packages WHERE root=?2 AND name=?3",
+                params![depth, root, name],
+            )?;
         }
         let found: bool = self.connection.cached_row(
             "SELECT EXISTS(SELECT 1 FROM resolution_package_candidates WHERE depth=?1)",
@@ -85,7 +120,7 @@ impl Lookup<'_, '_> {
         Ok(declared || found)
     }
 
-    fn load_workspace(&self, root: i64, directory: &Path) -> Result<()> {
+    fn load_workspace(&self, root: i64) -> Result<()> {
         if self.connection.cached_execute(
             "INSERT OR IGNORE INTO resolution_workspace_seen VALUES(?1)",
             [root],
@@ -93,6 +128,7 @@ impl Lookup<'_, '_> {
         {
             return Ok(());
         }
+        let directory = self.package_directory(root)?;
         let mut patterns=self.connection.cached_prepare("SELECT name FROM bindings WHERE file_id=?1 AND kind='workspace_glob' ORDER BY start_byte,id")?;
         let patterns = patterns.query_map([root], |r| r.get::<_, String>(0))?;
         for pattern in patterns {
@@ -122,7 +158,7 @@ impl Lookup<'_, '_> {
             for package in packages {
                 let (manifest, path, name) = package?;
                 let path = path_from_bytes(&path)?;
-                let Some(relative) = path.parent().and_then(|p| p.strip_prefix(directory).ok())
+                let Some(relative) = path.parent().and_then(|p| p.strip_prefix(&directory).ok())
                 else {
                     continue;
                 };

@@ -11,6 +11,22 @@ use tree_sitter::Node;
 
 impl Extractor<'_> {
     pub(super) fn field(&mut self, node: Node<'_>, context: &Context) -> Result<()> {
+        // A macro can supply an entire array initializer. Keep the identifier
+        // under the enclosing namespace rather than interpreting a prototype.
+        if self.language == crate::Language::Cpp
+            && node.kind() == "init_declarator"
+            && node
+                .child_by_field_name("value")
+                .is_some_and(|v| v.kind() == "macro_initializer_value")
+            && let Some(decl) = node.parent()
+            && let Some(ty) = decl.child_by_field_name("type")
+            && let Some(name) = super::cxx::declarators::value_name(node)
+            && decl
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), "translation_unit" | "declaration_list"))
+        {
+            return self.field_definition(name, ty, context.owner, context);
+        }
         let Some(owner) = context.type_owner else {
             return Ok(());
         };

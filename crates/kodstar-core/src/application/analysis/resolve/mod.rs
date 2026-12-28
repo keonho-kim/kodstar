@@ -4,10 +4,12 @@
 // Related: crates/kodstar-core/src/application/analysis/mod.rs, crates/kodstar-core/src/application/analysis/resolve/lexical.rs.
 
 //! Resolve stored facts and publish their lookup dependencies in the same transaction.
+mod atoms;
 mod bindings;
+mod budget;
 mod builtins;
 mod callable_values;
-mod clang;
+mod catalog;
 mod cxx;
 mod dispatch;
 mod ejs;
@@ -28,7 +30,6 @@ mod lookup_context;
 mod members;
 mod modules;
 mod namespaces;
-mod native_macros;
 mod owners;
 mod php;
 mod preparation;
@@ -44,6 +45,7 @@ mod rust;
 mod scala;
 mod scope_imports;
 mod scopes;
+mod sets;
 mod source_quality;
 mod swift;
 
@@ -76,7 +78,7 @@ struct Binding {
 }
 
 pub(crate) fn run(
-    connection: &rusqlite::Connection,
+    database: &rusqlite::Connection,
     cancel: &Cancellation,
     selection: super::incremental::Resolution,
     progress: &mut dyn FnMut(&crate::domain::results::Progress) -> Result<()>,
@@ -84,7 +86,7 @@ pub(crate) fn run(
 ) -> Result<Option<crate::infrastructure::index::links::Counts>> {
     let _span = tracing::info_span!("resolve").entered();
     progress(&crate::domain::results::Progress::phase("resolve_prepare"))?;
-    let connection = &Connection::new(connection)?;
+    let connection = &Connection::new(database)?;
     let all = selection == super::incremental::Resolution::All;
     if all {
         crate::infrastructure::index::relations::clear_all(connection)?;
@@ -102,18 +104,19 @@ pub(crate) fn run(
     }
     preparation::scratch(connection)?;
     ejs::diagnostics(connection)?;
-    let mut prepared = prepared::Prepared::new(connection.connection())?;
-    native_macros::diagnostics(connection, prepared.native_macros)?;
+    let mut prepared = prepared::Prepared::new(database)?;
     {
         let _span = tracing::info_span!("prepare_lookup").entered();
         preparation::run(connection, cancel, &mut prepared, all)?;
     }
-    clang::prepare(connection)?;
     http::routes::prepare(connection, cancel, &prepared)?;
-    native_macros::requirements::validate(connection, cancel)?;
-    prepared
-        .partial_sources
-        .set(source_quality::prepare(connection)?);
+    cxx::macros::diagnostics(
+        connection,
+        prepared.native_macros,
+        prepared.directives.as_deref(),
+        cancel,
+    )?;
+    prepared.prepare_quality(connection, cancel)?;
     let lisp: bool = connection.cached_row(
         "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='commonlisp')",
         [],
@@ -139,7 +142,14 @@ pub(crate) fn run(
     )?;
     // Drop the scope graph and fixed statements before writing index pages.
     let edges = prepared.buffer.take().map(std::cell::RefCell::into_inner);
-    publication::flush(connection, all, prepared.finish(connection), edges, jobs)?;
+    publication::flush(
+        connection,
+        all,
+        prepared.finish(connection),
+        edges,
+        jobs,
+        cancel,
+    )?;
 
     // Dispatch and Go method-set inference only append candidates. They
     // preserve the IDs and coverage of all resolved and missing relations.
@@ -224,9 +234,13 @@ struct Lookup<'conn, 'operation> {
     external_scope_id: usize,
     scope_sequence: usize,
     external_present: bool,
+    pending_external: smallvec::SmallVec<[String; 2]>,
     reason: Option<&'static str>,
     rule: &'static str,
     source_override: Option<i64>,
+    forwarded_from: Option<(i64, bool)>,
+    position: Option<usize>,
+    expression_atom: Option<i64>,
     member_depth: usize,
     candidate_only: bool,
     language: Language,
@@ -272,9 +286,13 @@ impl<'conn, 'operation> Lookup<'conn, 'operation> {
             external_scope_id: 0,
             scope_sequence: 0,
             external_present: false,
+            pending_external: Default::default(),
             reason: None,
             rule: "lexical_binding",
             source_override: None,
+            forwarded_from: None,
+            position: None,
+            expression_atom: None,
             member_depth: 0,
             candidate_only: false,
             language: context.language,

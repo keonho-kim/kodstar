@@ -3,6 +3,7 @@
 // Usage: FactWriter가 transaction의 추출 단계 동안만 소유하고 rollback 전에 해제.
 // Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/atoms/mod.rs.
 
+use crate::domain::{languages::Language, relations::RelationKind};
 use rusqlite::{Connection, OptionalExtension, Result, Statement};
 use smol_str::SmolStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,6 +14,8 @@ pub(crate) struct Writer<'a> {
     find: Statement<'a>,
     insert: Statement<'a>,
     slots: Box<[Slot]>,
+    languages: [Option<i64>; Language::ALL.len()],
+    relations: [Option<i64>; RelationKind::ALL.len()],
 }
 
 impl<'a> Writer<'a> {
@@ -22,6 +25,8 @@ impl<'a> Writer<'a> {
         Ok(Self {
             find: c.prepare("SELECT id FROM atoms WHERE value=?1")?,
             insert: c.prepare("INSERT INTO atoms(value) VALUES(?1)")?,
+            languages: [None; Language::ALL.len()],
+            relations: [None; RelationKind::ALL.len()],
             slots: vec![None; limit / size_of::<Slot>()].into_boxed_slice(),
         })
     }
@@ -60,6 +65,26 @@ impl<'a> Writer<'a> {
         }
         Ok(id)
     }
+    // Discriminants are process-local slots only. Assign persistent atom IDs
+    // lazily on first use so insertion order is identical to the string path.
+    pub(crate) fn language(&mut self, language: Language) -> Result<i64> {
+        if let Some(id) = self.languages[language as usize] {
+            return Ok(id);
+        }
+        let id = self.intern(language.as_str())?;
+        self.languages[language as usize] = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) fn relation(&mut self, relation: RelationKind) -> Result<i64> {
+        if let Some(id) = self.relations[relation as usize] {
+            return Ok(id);
+        }
+        let id = self.intern(relation.as_str())?;
+        self.relations[relation as usize] = Some(id);
+        Ok(id)
+    }
+
     pub(crate) fn optional(&mut self, value: Option<&str>) -> Result<Option<i64>> {
         value.map(|v| self.intern(v)).transpose()
     }

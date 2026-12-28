@@ -1,11 +1,14 @@
 // Purpose: 객체 행의 제한된 배치 복원과 snapshot 안의 반복 객체 공유.
 // Pattern: Bounded Reader.
 // Usage: 관계 스트림이 하나를 소유하며 단일 객체 조회도 같은 행 계약 사용.
-// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/application/query/relationship_rows.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/application/query/relationships/rows.rs.
 
-use super::{SYMBOL_COLUMNS, complete_symbol, symbol_from_row};
+mod definitions;
+mod lisp_metadata;
+pub(crate) mod row;
 use crate::domain::diagnostics::Result;
 use crate::domain::symbols::Symbol;
+use row::SYMBOL_COLUMNS;
 use rusqlite::{Connection, Statement};
 use std::sync::Arc;
 
@@ -84,11 +87,9 @@ impl<'conn> SymbolReader<'conn> {
     }
 
     pub(crate) fn load(&mut self, id: i64) -> Result<Symbol> {
-        let (mut value, definitions) = self
-            .statement
-            .query_row([id], |row| Ok((symbol_from_row(row)?, row.get(20)?)))?;
-        complete_symbol(self.connection, &mut value, definitions)?;
-        Ok(value)
+        let mut rows = self.statement.query([id])?;
+        let symbol = rows.next()?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        row::decode(self.connection, symbol)
     }
 
     pub(crate) fn prefetch(
@@ -143,8 +144,7 @@ impl<'conn> SymbolReader<'conn> {
                 self.batch.push((id, value));
                 continue;
             }
-            let mut symbol = symbol_from_row(row)?;
-            complete_symbol(self.connection, &mut symbol, row.get(20)?)?;
+            let symbol = row::decode(self.connection, row)?;
             used = used.saturating_add(owned_bytes(&symbol) + 2 * std::mem::size_of::<usize>());
             if used > self.entry_limit {
                 break;
@@ -154,10 +154,6 @@ impl<'conn> SymbolReader<'conn> {
         self.batch.sort_unstable_by_key(|(id, _)| *id);
         Ok(())
     }
-}
-
-pub(crate) fn symbol(connection: &Connection, id: i64) -> Result<Symbol> {
-    SymbolReader::new(connection)?.load(id)
 }
 
 fn owned_bytes(symbol: &Symbol) -> usize {

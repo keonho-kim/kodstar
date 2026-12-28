@@ -22,7 +22,7 @@ pub(super) fn run(c: &Connection, cancel: &Cancellation, added: bool) -> Result<
     if added {
         let root: Vec<u8> = crate::infrastructure::index::metadata::root(c)?;
         let root = crate::infrastructure::cache::paths::path_from_bytes(&root)?;
-        crate::application::analysis::dotnet_projects::run(c, &root, cancel)?;
+        crate::application::analysis::configurations::dotnet::run(c, &root, cancel)?;
     }
     let mut statement=c.cached_prepare(&format!("SELECT s.id,s.syntax_key,f.package,s.qualified_name,s.kind,s.condition,
         (SELECT b.imported_name FROM bindings b JOIN dotnet_membership d ON d.file_id=b.file_id WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.kind='csharp_partial' AND d.merge_allowed=1 LIMIT 1)

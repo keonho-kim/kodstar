@@ -34,7 +34,7 @@ fn swift_target_members_share_a_module_across_nested_directories() -> TestResult
     p.write("Package.swift", &manifest("\"Core\""))?;
     p.write(
         "Sources/Core/Models/Worker.swift",
-        "public class Worker {\n public func run() {}\n}\n",
+        "public class Worker {\n public func run() {}\n public func end() {}\n}\n",
     )?;
     p.write(
         "Sources/Core/Calls/Main.swift",
@@ -47,6 +47,21 @@ fn swift_target_members_share_a_module_across_nested_directories() -> TestResult
     p.build(false)?;
     run_calls(&p, "Sources/Core/Calls/Main.swift")?;
     run_calls(&p, "Sources/App/Main.swift")?;
+    let file = "Sources/App/Main.swift";
+    p.write(
+        file,
+        "import Core\nfunc caller(value: Worker){ value.end() }\n",
+    )?;
+    p.build(false)?;
+    let updated = p.query(Query::Deps {
+        selector: selector(file, "caller"),
+    })?;
+    let calls = relationships(&updated)
+        .iter()
+        .filter(|r| r.relation == "calls" && r.resolution == "resolved")
+        .filter_map(|r| r.target.as_ref().map(|s| s.name.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, ["end"]);
     Ok(())
 }
 

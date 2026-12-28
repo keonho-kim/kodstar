@@ -204,6 +204,10 @@
         "named": true
       },
       {
+        "type": "conditional_chain",
+        "named": true
+      },
+      {
         "type": "conditional_expression",
         "named": true
       },
@@ -324,6 +328,10 @@
         "named": true
       },
       {
+        "type": "typeid_expression",
+        "named": true
+      },
+      {
         "type": "unary_expression",
         "named": true
       },
@@ -347,6 +355,10 @@
       },
       {
         "type": "break_statement",
+        "named": true
+      },
+      {
+        "type": "call_expression",
         "named": true
       },
       {
@@ -406,6 +418,10 @@
         "named": true
       },
       {
+        "type": "macro_control",
+        "named": true
+      },
+      {
         "type": "macro_statement",
         "named": true
       },
@@ -457,6 +473,10 @@
       },
       {
         "type": "enum_specifier",
+        "named": true
+      },
+      {
+        "type": "macro_field_type",
         "named": true
       },
       {
@@ -580,6 +600,14 @@
         },
         {
           "type": "gnu_asm_expression",
+          "named": true
+        },
+        {
+          "type": "macro_signature",
+          "named": true
+        },
+        {
+          "type": "macro_suffix",
           "named": true
         },
         {
@@ -835,7 +863,39 @@
           "named": true
         },
         {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
+          "named": true
+        },
+        {
           "type": "preproc_defined",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
           "named": true
         },
         {
@@ -1151,6 +1211,10 @@
           "named": true
         },
         {
+          "type": "decltype",
+          "named": true
+        },
+        {
           "type": "qualified_identifier",
           "named": true
         },
@@ -1360,6 +1424,10 @@
             "named": true
           },
           {
+            "type": "macro_callee",
+            "named": true
+          },
+          {
             "type": "operator_name",
             "named": true
           },
@@ -1408,6 +1476,10 @@
         },
         {
           "type": "break_statement",
+          "named": true
+        },
+        {
+          "type": "call_expression",
           "named": true
         },
         {
@@ -1464,6 +1536,10 @@
         },
         {
           "type": "macro_block",
+          "named": true
+        },
+        {
+          "type": "macro_control",
           "named": true
         },
         {
@@ -1755,6 +1831,10 @@
             "named": true
           },
           {
+            "type": "sized_type_specifier",
+            "named": true
+          },
+          {
             "type": "splice_type_specifier",
             "named": true
           },
@@ -1840,6 +1920,10 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
           "named": true
         },
@@ -1919,6 +2003,10 @@
       "required": true,
       "types": [
         {
+          "type": "call_expression",
+          "named": true
+        },
+        {
           "type": "identifier",
           "named": true
         },
@@ -1991,6 +2079,36 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "conditional_chain",
+    "named": true,
+    "fields": {
+      "argument": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -2332,6 +2450,10 @@
           "named": true
         },
         {
+          "type": "macro_signature",
+          "named": true
+        },
+        {
           "type": "ms_declspec_modifier",
           "named": true
         },
@@ -2376,6 +2498,10 @@
         },
         {
           "type": "function_definition",
+          "named": true
+        },
+        {
+          "type": "guarded_linkage",
           "named": true
         },
         {
@@ -2689,6 +2815,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "macro_attribute",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -2704,7 +2840,23 @@
           "named": true
         },
         {
+          "type": "macro_enum_gap",
+          "named": true
+        },
+        {
+          "type": "macro_enumerator",
+          "named": true
+        },
+        {
           "type": "preproc_call",
+          "named": true
+        },
+        {
+          "type": "preproc_def",
+          "named": true
+        },
+        {
+          "type": "preproc_function_def",
           "named": true
         },
         {
@@ -2872,6 +3024,10 @@
         },
         {
           "type": "function_definition",
+          "named": true
+        },
+        {
+          "type": "guarded_linkage",
           "named": true
         },
         {
@@ -3149,7 +3305,7 @@
     "fields": {
       "argument": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "expression",
@@ -3264,6 +3420,14 @@
       "types": [
         {
           "type": "field_initializer",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
           "named": true
         }
       ]
@@ -3698,6 +3862,14 @@
           "named": true
         },
         {
+          "type": "macro_signature",
+          "named": true
+        },
+        {
+          "type": "macro_suffix",
+          "named": true
+        },
+        {
           "type": "macro_type",
           "named": true
         },
@@ -3809,6 +3981,10 @@
         },
         {
           "type": "field_initializer_list",
+          "named": true
+        },
+        {
+          "type": "macro_signature",
           "named": true
         },
         {
@@ -4102,6 +4278,214 @@
     }
   },
   {
+    "type": "guarded_linkage",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "alias_declaration",
+          "named": true
+        },
+        {
+          "type": "attributed_statement",
+          "named": true
+        },
+        {
+          "type": "break_statement",
+          "named": true
+        },
+        {
+          "type": "case_statement",
+          "named": true
+        },
+        {
+          "type": "co_return_statement",
+          "named": true
+        },
+        {
+          "type": "co_yield_statement",
+          "named": true
+        },
+        {
+          "type": "compound_statement",
+          "named": true
+        },
+        {
+          "type": "concept_definition",
+          "named": true
+        },
+        {
+          "type": "consteval_block_declaration",
+          "named": true
+        },
+        {
+          "type": "continue_statement",
+          "named": true
+        },
+        {
+          "type": "declaration",
+          "named": true
+        },
+        {
+          "type": "do_statement",
+          "named": true
+        },
+        {
+          "type": "expansion_statement",
+          "named": true
+        },
+        {
+          "type": "export_declaration",
+          "named": true
+        },
+        {
+          "type": "expression_statement",
+          "named": true
+        },
+        {
+          "type": "for_range_loop",
+          "named": true
+        },
+        {
+          "type": "for_statement",
+          "named": true
+        },
+        {
+          "type": "function_definition",
+          "named": true
+        },
+        {
+          "type": "global_module_fragment_declaration",
+          "named": true
+        },
+        {
+          "type": "goto_statement",
+          "named": true
+        },
+        {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
+          "type": "if_statement",
+          "named": true
+        },
+        {
+          "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "labeled_statement",
+          "named": true
+        },
+        {
+          "type": "linkage_specification",
+          "named": true
+        },
+        {
+          "type": "macro_block",
+          "named": true
+        },
+        {
+          "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "module_declaration",
+          "named": true
+        },
+        {
+          "type": "namespace_alias_definition",
+          "named": true
+        },
+        {
+          "type": "namespace_definition",
+          "named": true
+        },
+        {
+          "type": "preproc_call",
+          "named": true
+        },
+        {
+          "type": "preproc_def",
+          "named": true
+        },
+        {
+          "type": "preproc_function_def",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
+          "named": true
+        },
+        {
+          "type": "preproc_include",
+          "named": true
+        },
+        {
+          "type": "private_module_fragment_declaration",
+          "named": true
+        },
+        {
+          "type": "return_statement",
+          "named": true
+        },
+        {
+          "type": "static_assert_declaration",
+          "named": true
+        },
+        {
+          "type": "switch_statement",
+          "named": true
+        },
+        {
+          "type": "template_declaration",
+          "named": true
+        },
+        {
+          "type": "template_instantiation",
+          "named": true
+        },
+        {
+          "type": "throw_statement",
+          "named": true
+        },
+        {
+          "type": "try_statement",
+          "named": true
+        },
+        {
+          "type": "type_definition",
+          "named": true
+        },
+        {
+          "type": "type_specifier",
+          "named": true
+        },
+        {
+          "type": "using_declaration",
+          "named": true
+        },
+        {
+          "type": "while_statement",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "identifier",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "if_statement",
     "named": true,
     "fields": {
@@ -4226,9 +4610,27 @@
           {
             "type": "initializer_list",
             "named": true
+          },
+          {
+            "type": "macro_initializer_value",
+            "named": true
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "gnu_asm_expression",
+          "named": true
+        },
+        {
+          "type": "macro_init_attribute",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -4276,6 +4678,26 @@
         },
         {
           "type": "initializer_pair",
+          "named": true
+        },
+        {
+          "type": "preproc_call",
+          "named": true
+        },
+        {
+          "type": "preproc_def",
+          "named": true
+        },
+        {
+          "type": "preproc_function_def",
+          "named": true
+        },
+        {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
           "named": true
         }
       ]
@@ -4442,6 +4864,10 @@
           "named": true
         },
         {
+          "type": "macro_suffix",
+          "named": true
+        },
+        {
           "type": "noexcept",
           "named": true
         },
@@ -4595,10 +5021,40 @@
           "named": true
         },
         {
+          "type": "raw_string_literal",
+          "named": true
+        },
+        {
           "type": "string_literal",
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "macro_attribute",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -4634,6 +5090,16 @@
             "named": true
           }
         ]
+      },
+      "parameters": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "parameter_list",
+            "named": true
+          }
+        ]
       }
     }
   },
@@ -4659,6 +5125,10 @@
         },
         {
           "type": "macro_brackets",
+          "named": true
+        },
+        {
+          "type": "raw_string_literal",
           "named": true
         },
         {
@@ -4693,10 +5163,60 @@
           "named": true
         },
         {
+          "type": "raw_string_literal",
+          "named": true
+        },
+        {
           "type": "string_literal",
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "macro_control",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "else_clause",
+            "named": true
+          }
+        ]
+      },
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "statement",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -4726,6 +5246,191 @@
     }
   },
   {
+    "type": "macro_decorator",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_direct_init",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "declarator": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "type_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_enum_gap",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_enumerator",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_field_type",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_initializer",
+    "named": true,
+    "fields": {
+      "declarator": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "primitive_type",
+            "named": true
+          },
+          {
+            "type": "sized_type_specifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "macro_operator",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "macro_statement",
     "named": true,
     "fields": {
@@ -4740,6 +5445,48 @@
         ]
       },
       "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_suffix",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "argument_list",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "macro_tag_argument",
+    "named": true,
+    "fields": {
+      "type": {
         "multiple": false,
         "required": true,
         "types": [
@@ -4775,6 +5522,25 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "macro_type_argument",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "primitive_type",
+          "named": true
+        },
+        {
+          "type": "sized_type_specifier",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -4868,9 +5634,13 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "argument_list",
+          "named": true
+        },
         {
           "type": "identifier",
           "named": true
@@ -5019,11 +5789,15 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
           "type": "new_declarator",
+          "named": true
+        },
+        {
+          "type": "type_qualifier",
           "named": true
         }
       ]
@@ -5201,15 +5975,11 @@
         "required": false,
         "types": [
           {
+            "type": "_abstract_declarator",
+            "named": true
+          },
+          {
             "type": "_declarator",
-            "named": true
-          },
-          {
-            "type": "abstract_pointer_declarator",
-            "named": true
-          },
-          {
-            "type": "abstract_reference_declarator",
             "named": true
           }
         ]
@@ -5749,6 +6519,10 @@
             "named": true
           },
           {
+            "type": "qualified_identifier",
+            "named": true
+          },
+          {
             "type": "unary_expression",
             "named": true
           }
@@ -5788,7 +6562,15 @@
           "named": true
         },
         {
+          "type": "expression",
+          "named": true
+        },
+        {
           "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "field_initializer",
           "named": true
         },
         {
@@ -5804,7 +6586,19 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "initializer_list",
+          "named": true
+        },
+        {
+          "type": "initializer_pair",
           "named": true
         },
         {
@@ -5813,6 +6607,30 @@
         },
         {
           "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
           "named": true
         },
         {
@@ -5952,7 +6770,15 @@
           "named": true
         },
         {
+          "type": "expression",
+          "named": true
+        },
+        {
           "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "field_initializer",
           "named": true
         },
         {
@@ -5968,7 +6794,19 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "initializer_list",
+          "named": true
+        },
+        {
+          "type": "initializer_pair",
           "named": true
         },
         {
@@ -5977,6 +6815,30 @@
         },
         {
           "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
           "named": true
         },
         {
@@ -6087,7 +6949,15 @@
           "named": true
         },
         {
+          "type": "expression",
+          "named": true
+        },
+        {
           "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "field_initializer",
           "named": true
         },
         {
@@ -6103,7 +6973,19 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "initializer_list",
+          "named": true
+        },
+        {
+          "type": "initializer_pair",
           "named": true
         },
         {
@@ -6112,6 +6994,30 @@
         },
         {
           "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
           "named": true
         },
         {
@@ -6276,6 +7182,10 @@
             "named": true
           },
           {
+            "type": "qualified_identifier",
+            "named": true
+          },
+          {
             "type": "unary_expression",
             "named": true
           }
@@ -6315,7 +7225,15 @@
           "named": true
         },
         {
+          "type": "expression",
+          "named": true
+        },
+        {
           "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "field_initializer",
           "named": true
         },
         {
@@ -6331,7 +7249,19 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "initializer_list",
+          "named": true
+        },
+        {
+          "type": "initializer_pair",
           "named": true
         },
         {
@@ -6340,6 +7270,30 @@
         },
         {
           "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
           "named": true
         },
         {
@@ -6444,6 +7398,20 @@
             "named": true
           }
         ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          },
+          {
+            "type": "initializer_list",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -6479,7 +7447,15 @@
           "named": true
         },
         {
+          "type": "expression",
+          "named": true
+        },
+        {
           "type": "field_declaration",
+          "named": true
+        },
+        {
+          "type": "field_initializer",
           "named": true
         },
         {
@@ -6495,7 +7471,19 @@
           "named": true
         },
         {
+          "type": "guarded_linkage",
+          "named": true
+        },
+        {
           "type": "import_declaration",
+          "named": true
+        },
+        {
+          "type": "initializer_list",
+          "named": true
+        },
+        {
+          "type": "initializer_pair",
           "named": true
         },
         {
@@ -6504,6 +7492,30 @@
         },
         {
           "type": "macro_declaration",
+          "named": true
+        },
+        {
+          "type": "macro_direct_init",
+          "named": true
+        },
+        {
+          "type": "macro_empty",
+          "named": true
+        },
+        {
+          "type": "macro_initializer",
+          "named": true
+        },
+        {
+          "type": "macro_operator",
+          "named": true
+        },
+        {
+          "type": "macro_tag_argument",
+          "named": true
+        },
+        {
+          "type": "macro_type_argument",
           "named": true
         },
         {
@@ -6636,7 +7648,7 @@
     "fields": {
       "name": {
         "multiple": true,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "dependent_name",
@@ -6722,6 +7734,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -7450,6 +8472,14 @@
           "named": true
         },
         {
+          "type": "preproc_if",
+          "named": true
+        },
+        {
+          "type": "preproc_ifdef",
+          "named": true
+        },
+        {
           "type": "requires_clause",
           "named": true
         },
@@ -7544,6 +8574,10 @@
           "named": true
         },
         {
+          "type": "macro_type",
+          "named": true
+        },
+        {
           "type": "ms_declspec_modifier",
           "named": true
         },
@@ -7596,6 +8630,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "macro_decorator",
+          "named": true
+        },
         {
           "type": "optional_parameter_declaration",
           "named": true
@@ -7834,6 +8872,10 @@
         },
         {
           "type": "goto_statement",
+          "named": true
+        },
+        {
+          "type": "guarded_linkage",
           "named": true
         },
         {
@@ -8081,6 +9123,10 @@
           "named": true
         },
         {
+          "type": "macro_decorator",
+          "named": true
+        },
+        {
           "type": "macro_type",
           "named": true
         },
@@ -8116,6 +9162,32 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "typeid_expression",
+    "named": true,
+    "fields": {
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_descriptor",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -8846,6 +9918,14 @@
     "named": false
   },
   {
+    "type": "__ptr32",
+    "named": false
+  },
+  {
+    "type": "__ptr64",
+    "named": false
+  },
+  {
     "type": "__restrict__",
     "named": false
   },
@@ -9059,10 +10139,6 @@
     "named": false
   },
   {
-    "type": "identifier",
-    "named": true
-  },
-  {
     "type": "if",
     "named": false
   },
@@ -9081,6 +10157,26 @@
   {
     "type": "long",
     "named": false
+  },
+  {
+    "type": "macro_callee",
+    "named": true
+  },
+  {
+    "type": "macro_empty",
+    "named": true
+  },
+  {
+    "type": "macro_init_attribute",
+    "named": true
+  },
+  {
+    "type": "macro_initializer_value",
+    "named": true
+  },
+  {
+    "type": "macro_signature",
+    "named": true
   },
   {
     "type": "module",
@@ -9276,6 +10372,10 @@
   },
   {
     "type": "typedef",
+    "named": false
+  },
+  {
+    "type": "typeid",
     "named": false
   },
   {

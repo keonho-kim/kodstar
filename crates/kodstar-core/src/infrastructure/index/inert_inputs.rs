@@ -3,7 +3,7 @@
 // Usage: 분석 pipeline과 삭제 조정자가 기존 행을 지우기 전에 확인.
 // Related: crates/kodstar-core/src/application/analysis/pipeline.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
-use super::FileRecord;
+use super::write::FileRecord;
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::cache::paths::path_bytes;
 use rusqlite::{Connection, OptionalExtension, params};

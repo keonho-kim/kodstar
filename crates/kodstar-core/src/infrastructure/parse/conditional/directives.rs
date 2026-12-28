@@ -22,10 +22,20 @@ pub(super) fn scan(source: &[u8], budget: usize, cancel: &Cancellation) -> Resul
     let mut output = Vec::new();
     let mut at = 0;
     let mut used = 0usize;
+    let mut next_check = 0;
     while at < source.len() {
-        cancel.check()?;
+        if at >= next_check {
+            cancel.check()?;
+            next_check = at + 1024;
+        }
         let start = at;
-        if source[at] == b'#' && line_prefix(source, at) {
+        if source[at] == b'#'
+            && source[..at]
+                .iter()
+                .rev()
+                .take_while(|&&b| b != b'\n')
+                .all(u8::is_ascii_whitespace)
+        {
             at += 1;
             let content = at;
             at = directive_end(source, at);
@@ -47,7 +57,7 @@ pub(super) fn scan(source: &[u8], budget: usize, cancel: &Cancellation) -> Resul
             at = quoted(source, at);
         } else if source[at..].starts_with(b"R\"") {
             at += 2;
-            let open = memchr::memchr(b'(', &source[at..]).filter(|n| *n <= 16);
+            let open = memchr::memchr(b'(', &source[at..source.len().min(at + 17)]);
             if let Some(length) = open {
                 let closing =
                     [b")".as_slice(), &source[at..at + length], b"\"".as_slice()].concat();
@@ -109,11 +119,6 @@ fn quoted(source: &[u8], mut at: usize) -> usize {
         }
     }
     at
-}
-
-fn line_prefix(source: &[u8], at: usize) -> bool {
-    let start = memchr::memrchr(b'\n', &source[..at]).map_or(0, |n| n + 1);
-    source[start..at].iter().all(u8::is_ascii_whitespace)
 }
 
 fn append(

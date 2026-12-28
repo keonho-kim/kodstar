@@ -4,7 +4,7 @@
 // Related: crates/kodstar-cli/src/session/mod.rs, crates/kodstar-cli/src/session/output.rs.
 
 use super::{
-    Job, Tokens,
+    dispatch::{Active, Job},
     output::{Output, Sink},
 };
 use kodstar_core::{Cancellation, Engine, Error, ErrorKind, Result};
@@ -14,7 +14,7 @@ pub(super) fn run(
     engine: Engine,
     jobs: mpsc::Receiver<Job>,
     output: Output,
-    tokens: Tokens,
+    active: &Active,
     stopped: Cancellation,
 ) -> Result<()> {
     for job in jobs {
@@ -45,10 +45,7 @@ pub(super) fn run(
                 error.kind.exit_code()
             }
         };
-        tokens
-            .lock()
-            .map_err(|_| Error::new(ErrorKind::Operation, "session request registry poisoned"))?
-            .remove(&job.id);
+        active.finish(&job.id)?;
         if let Err(error) = output.complete(Some(&job.id), code) {
             stopped.cancel();
             return Err(error);

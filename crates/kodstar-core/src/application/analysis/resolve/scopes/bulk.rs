@@ -3,7 +3,7 @@
 // Usage: Rust 전체 해석에서 Scopes::load가 완전한 결과 또는 SQL 폴백 신호를 반환.
 // Related: crates/kodstar-core/src/application/analysis/resolve/scopes.rs, crates/kodstar-core/src/application/analysis/resolve/mod.rs.
 
-use super::{Atoms, BINDINGS, Budget, Entry, FileContext, Lexical, ORDER, Scope, Scopes};
+use super::{ATOM_BINDINGS, Atoms, BINDINGS, Budget, FileContext, Lexical, Scope, Scopes};
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -15,38 +15,43 @@ use std::cmp::Reverse;
 
 const RUST_FILES: &str = "SELECT id FROM files_rows WHERE language IN (SELECT id FROM atoms WHERE value IN ('rust','auxiliary'))";
 
-impl Entry {
-    // Match SQLite BINARY text order and break position ties by the original
-    // binding ID. The atom ID itself does not encode lexical order.
-    fn order_key(&self) -> (u32, &str, Reverse<usize>, Reverse<i64>) {
-        (
-            self.binding.scope,
-            self.key.as_str(),
-            Reverse(self.binding.position),
-            Reverse(self.id),
-        )
-    }
-}
-
 impl Lexical {
-    // The slots must refer to the final ordering, while wildcard resolution
-    // independently follows declaration ID in ascending order.
-    pub(super) fn finish(&mut self, budget: &mut Budget, sort: bool) -> bool {
-        if sort {
-            self.entries
-                .sort_unstable_by(|a, b| a.order_key().cmp(&b.order_key()));
+    pub(super) fn finish(&mut self, budget: &mut Budget) -> bool {
+        // SQLite compares names as BINARY. Within an exact spelling, the
+        // most recent declaration and then the highest binding ID win.
+        let records = &self.records;
+        let text = &self.text;
+        self.entries.sort_unstable_by_key(|e| {
+            let b = &records[e.slot as usize];
+            (e.scope, e.key.get(text), Reverse(b.position), Reverse(b.id))
+        });
+        let mut at = 0;
+        for scope in &mut self.parents {
+            scope.start = at as u32;
+            while self.entries.get(at).is_some_and(|e| e.scope == scope.id) {
+                at += 1;
+            }
+            scope.end = at as u32;
         }
-        let stars = self
+        if at != self.entries.len() {
+            return false;
+        }
+        let imports = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.wildcard)
-            .map(|(slot, entry)| (entry.id, slot));
-        if !budget.reserve(&mut self.stars, stars.clone().count()) {
+            .filter(|(_, e)| records[e.slot as usize].import)
+            .map(|(slot, _)| slot as u32);
+        if !budget.reserve(&mut self.imports, imports.clone().count()) {
             return false;
         }
-        self.stars.extend(stars);
-        self.stars.sort_unstable();
+        self.imports.extend(imports);
+        let entries = &self.entries;
+        self.imports.sort_unstable_by_key(|&i| {
+            let e = &entries[i as usize];
+            (e.scope, records[e.slot as usize].id)
+        });
+        self.complete = true;
         true
     }
 }
@@ -125,11 +130,9 @@ impl Scopes {
             bytes: 0,
         };
         let query = if atoms.is_some() {
-            format!("SELECT b.scope_id,b.name_key,b.namespace,b.target_local,b.module_name,b.imported_name,
-                b.type_name,b.kind,b.start_byte,b.name IS (SELECT id FROM atoms WHERE value='*'),b.file_id,b.id
-             FROM bindings_rows b NOT INDEXED WHERE b.file_id IN ({RUST_FILES})")
+            format!("{ATOM_BINDINGS} NOT INDEXED WHERE b.file_id IN ({RUST_FILES})")
         } else {
-            format!("{BINDINGS} WHERE b.file_id IN ({RUST_FILES}) {ORDER}")
+            format!("{BINDINGS} WHERE b.file_id IN ({RUST_FILES})")
         };
         let mut bindings = c.prepare(&query)?;
         let mut rows = bindings.query([])?;
@@ -148,15 +151,14 @@ impl Scopes {
         while let Some(row) = rows.next()? {
             cancel.check()?;
             let file = scopes.index(row.get(0)?)?;
-            scopes.files[file].1.parents.push(Scope {
-                id: row.get(1)?,
-                parent: row.get(2)?,
-                ruby_barrier: false,
-            });
+            scopes.files[file]
+                .1
+                .parents
+                .push(Scope::new(row.get(1)?, row.get(2)?));
         }
         for (_, data) in &mut scopes.files {
             cancel.check()?;
-            if !data.finish(&mut budget, atoms.is_some()) {
+            if !data.finish(&mut budget) {
                 return Ok(None);
             }
         }
@@ -222,12 +224,14 @@ mod tests {
                     pos,key='*',1,id FROM sample",
         )?;
         let mut budget = Budget(16 * 1024);
-        let mut data = Lexical::new(1, 7, 0, &mut budget).ok_or(rusqlite::Error::InvalidQuery)?;
+        let mut data = Lexical::new(1, 7, 2, &mut budget).ok_or(rusqlite::Error::InvalidQuery)?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             assert!(data.push(row, &mut budget, None)?);
         }
-        assert!(data.finish(&mut budget, true));
+        data.parents
+            .extend([Scope::new(0, None), Scope::new(1, Some(0))]);
+        assert!(data.finish(&mut budget));
         let target = |scope, ns| {
             data.binding(
                 1,

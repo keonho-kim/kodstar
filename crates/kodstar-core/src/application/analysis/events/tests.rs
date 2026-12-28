@@ -19,8 +19,7 @@ fn cancellation_releases_a_full_queue_without_waiting_for_the_receiver() -> Resu
     };
     let event = || Event::End {
         partial: None,
-        fragments: Vec::new(),
-        native: None,
+        notes: Vec::new(),
         path: Arc::default(),
         fingerprints: Fingerprints {
             all: [0; 32],
@@ -68,8 +67,7 @@ fn closing_the_writer_releases_queued_and_waiting_producers() -> Result<()> {
     let worker = thread::spawn(move || {
         events.send(Event::End {
             partial: None,
-            fragments: Vec::new(),
-            native: None,
+            notes: Vec::new(),
             path: Arc::default(),
             fingerprints: Fingerprints {
                 all: [0; 32],
@@ -81,8 +79,7 @@ fn closing_the_writer_releases_queued_and_waiting_producers() -> Result<()> {
             .map_err(|error| Error::caused_by("test producer ready", error))?;
         events.send(Event::End {
             partial: None,
-            fragments: Vec::new(),
-            native: None,
+            notes: Vec::new(),
             path: Arc::default(),
             fingerprints: Fingerprints {
                 all: [0; 32],

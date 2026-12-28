@@ -147,7 +147,10 @@ fn higher_priority_javascript_candidates_invalidate_existing_imports() -> TestRe
     p.write("api.js", "export function target() {}")?;
     p.write(
         "caller.ts",
-        "import { target } from './api'; function caller() { target(); }",
+        "import { target } from './api';
+         import { target as jsTarget } from './api.js';
+         function caller() { target(); }
+         function explicit() { jsTarget(); }",
     )?;
     p.write(
         "stable.js",
@@ -161,6 +164,17 @@ fn higher_priority_javascript_candidates_invalidate_existing_imports() -> TestRe
             std::fs::remove_file(p.root.join("api.ts"))?;
         }
         let partial = p.build(false)?;
+        for (caller, file) in [
+            ("caller", if source.is_some() { "api.ts" } else { "api.js" }),
+            ("explicit", "api.js"),
+        ] {
+            let rows = p.query(Query::Deps {
+                selector: selector("caller.ts", caller),
+            })?;
+            let edges = relationships(&rows);
+            assert_eq!(edges.len(), 1, "{:?}", rows.rows);
+            assert_eq!(edges[0].target.as_ref().ok_or("target")?.file, file);
+        }
         assert_eq!(
             normalized_index(&partial)?,
             normalized_index(&p.build(true)?)?

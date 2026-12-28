@@ -179,7 +179,7 @@ impl<'a> Context<'a> {
         }
         let leader = self.leader.take();
         let shared = leader.as_ref().map_or(cancel, |leader| &leader.cancel);
-        let _scope = index::BusyScope::enter(shared);
+        let _scope = index::runtime::BusyScope::enter(shared);
         let mut delivery = Ok(());
         let result = project.update(
             self.store,
@@ -245,7 +245,7 @@ impl ProjectContext {
         if let Some(saved) = expected
             && (state.generation != saved.generation
                 || state.source_token.as_deref() != Some(&saved.token)
-                || state.config != analysis::fingerprint(&self.selected.settings)?
+                || state.config != self.selected.settings.fingerprint()?
                 || state.error.is_some())
         {
             return Err(Error::operation(

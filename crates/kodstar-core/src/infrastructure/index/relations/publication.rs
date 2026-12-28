@@ -11,7 +11,23 @@ const COLUMNS: &str =
 const SOURCE: &str = "resolution_relationships r JOIN facts_rows f ON f.id=r.fact_id
     JOIN relation_texts t ON t.value=r.rule LEFT JOIN relation_texts reason ON reason.value=r.reason";
 
+pub(crate) fn publish_full(
+    c: &Connection,
+    cancel: &crate::Cancellation,
+) -> crate::domain::diagnostics::Result<()> {
+    let routes = super::routing::initial::Pages::staged(c)?;
+    write(c, true, routes.is_some())?;
+    if let Some(routes) = routes {
+        routes.finish(c, cancel)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn publish(c: &Connection, full: bool) -> Result<()> {
+    write(c, full, false)
+}
+
+fn write(c: &Connection, full: bool, append_only: bool) -> Result<()> {
     c.execute_batch("INSERT OR IGNORE INTO relation_texts(value) SELECT rule FROM resolution_relationships UNION SELECT reason FROM resolution_relationships WHERE reason IS NOT NULL;")?;
     let mut prior = Prior::new(c)?;
     let differential = prior.active();
@@ -25,7 +41,9 @@ pub(crate) fn publish(c: &Connection, full: bool) -> Result<()> {
         "SELECT {COLUMNS},r.id FROM {SOURCE} ORDER BY f.file_id,r.source_id,r.id"
     ))?;
     let mut input = select.query([])?;
-    let mut blocks = (!differential).then(|| Blocks::new(c, full)).transpose()?;
+    let mut blocks = (!differential)
+        .then(|| Blocks::open(c, full, append_only))
+        .transpose()?;
     while let Some(row) = input.next()? {
         let (file, mut value) = read(row)?;
         let stage = value.id;

@@ -34,8 +34,12 @@ impl Lookup<'_, '_> {
         {
             return Ok(ValueOrigin::Other);
         }
-        let marked:Option<bool>=self.connection.cached_row("SELECT b.module_name='getattr' FROM bindings b JOIN facts f ON f.file_id=b.file_id
-            WHERE f.id=?1 AND b.scope_id=?2 AND b.name_key='@callable-value' AND b.start_byte=?3 AND b.kind='callable_value' LIMIT 1",params![self.fact,scope,position],|r|r.get(0)).optional()?;
+        let marked:Option<bool>=self.connection.cached_row(
+            "SELECT coalesce(module_name=(SELECT id FROM atoms WHERE value='getattr'),0)
+             FROM bindings_rows WHERE file_id=?1 AND scope_id=?2
+             AND name_key=(SELECT id FROM atoms WHERE value='@callable-value')
+             AND start_byte=?3 AND kind=(SELECT id FROM atoms WHERE value='callable_value') LIMIT 1",
+             params![self.origin_file,scope,position],|r|r.get(0)).optional()?;
         match marked {
             None => Ok(ValueOrigin::Other),
             Some(false) => Ok(ValueOrigin::Name),
@@ -44,6 +48,7 @@ impl Lookup<'_, '_> {
                 self.expression(context, scope, position, "getattr", 0)?;
                 // getattr must observe shadowing recorded by this very lookup.
                 self.prepared.journal.borrow_mut().prepare_read()?;
+                self.materialize_externals()?;
                 let builtin:bool=self.connection.cached_row("SELECT
                     NOT EXISTS(SELECT 1 FROM resolution_candidates)
                     AND EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key='builtin:python:getattr')

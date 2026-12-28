@@ -3,11 +3,14 @@
 // Usage: 정상 tree를 얻지 못한 native 입력을 parser가 분기별로 추출.
 // Related: crates/kodstar-core/src/infrastructure/parse/mod.rs, crates/kodstar-core/src/infrastructure/parse/conditional/facts.rs.
 
+mod bundles;
 mod choices;
 mod coverage;
 mod directives;
 mod expressions;
 mod extraction;
+mod projection;
+pub(super) use extraction::Selection;
 pub(super) mod facts;
 mod spill;
 mod syntax;
@@ -24,9 +27,13 @@ use std::sync::Arc;
 use syntax::parse;
 use tree_sitter::Node;
 
+const INDIVIDUAL_LIMIT: usize = 128;
+
 struct Region {
     range: Range<usize>,
     guard: Guard,
+    independent_constant: bool,
+    has_code: bool,
 }
 struct Frame {
     parent: Guard,
@@ -37,17 +44,16 @@ struct Frame {
 
 pub(super) struct Plan {
     regions: Vec<Region>,
+    bundles: Option<Vec<Arc<[u64]>>>,
     directives: Vec<Range<usize>>,
-    variables: Vec<String>,
+    single_outer: bool,
     budget: usize,
-    name_bytes: usize,
 }
 
 pub(super) struct Projection<'a> {
-    pub source: Vec<u8>,
-    position: usize,
+    pub source: &'a [u8],
     plan: &'a Plan,
-    values: Values,
+    last_guard: std::cell::RefCell<Option<(usize, Arc<str>)>>,
 }
 
 impl Plan {
@@ -63,25 +69,38 @@ impl Plan {
         ) {
             return Ok(None);
         }
+        if memchr::memchr(b'#', source).is_none() {
+            return Ok(None);
+        }
         let directives = directives::scan(source, budget, cancel)?;
         if directives.is_empty() {
             return Ok(None);
         }
         let mut plan = Self {
             regions: Vec::new(),
+            bundles: None,
             directives: Vec::new(),
+            single_outer: true,
             budget,
-            name_bytes: 0,
-            variables: Vec::new(),
         };
+        let native = matches!(language, Language::C | Language::Cpp);
         let mut stack: Vec<Frame> = Vec::new();
         let mut guard = Arc::new(Expr::Constant(true));
         let mut start = 0;
         for directive in directives {
             cancel.check()?;
+            // Masking erases the distinction between one enclosing frame
+            // and separate or competing top-level branches.
+            if stack.is_empty() && !plan.directives.is_empty()
+                || stack.len() == 1 && matches!(directive.kind, Kind::ElseIf(_) | Kind::Else)
+            {
+                plan.single_outer = false;
+            }
             plan.regions.push(Region {
+                has_code: coverage::has_code(&source[start..directive.range.start], native),
                 range: start..directive.range.start,
                 guard: Arc::clone(&guard),
+                independent_constant: false,
             });
             start = directive.range.end;
             plan.directives.push(directive.range);
@@ -132,34 +151,71 @@ impl Plan {
             return Err(unmatched());
         }
         plan.regions.push(Region {
+            has_code: coverage::has_code(&source[start..], native),
             range: start..source.len(),
             guard,
+            independent_constant: false,
         });
-        let mut defaults = Values::new();
-        for region in &plan.regions {
-            region.guard.atoms(&mut defaults);
+        if native {
+            if plan.regions.len() > INDIVIDUAL_LIMIT {
+                plan.bundles = Some(plan.bundle(cancel)?);
+            } else {
+                plan.mark_independent_constants(source, cancel)?;
+                // Try a compact cover first. Keep room for all independent
+                // witnesses when a combined projection is syntactically invalid.
+                if plan.regions.len() > 8 {
+                    let groups = plan.bundle(cancel)?;
+                    let bound = groups.len() + plan.regions.len() * 2;
+                    if groups.len() > 2
+                        && bound <= 256
+                        && bound * (128 + plan.regions.len().div_ceil(64) * 8) <= budget
+                    {
+                        plan.bundles = Some(groups);
+                    }
+                }
+            }
         }
-        if defaults.len() > 1024 {
-            return Err(limit("condition names"));
-        }
-        plan.name_bytes = defaults.keys().map(|key| key.len() + 64).sum();
-        if plan.name_bytes.saturating_mul(2) > budget {
-            return Err(limit("condition name bytes"));
-        }
-        plan.variables = defaults.into_keys().collect();
         Ok(Some(plan))
     }
 
-    pub(super) fn projections<'a>(
-        &'a self,
-        source: &'a [u8],
-        cancel: &'a Cancellation,
-    ) -> choices::Choices<'a> {
-        choices::Choices::new(self, source, cancel)
+    pub(super) fn projections<'a>(&'a self, cancel: &'a Cancellation) -> choices::Choices<'a> {
+        choices::Choices::new(self, cancel)
     }
 }
 
 impl Projection<'_> {
+    pub(super) fn before_conditionals(&self, offset: usize) -> bool {
+        self.plan.regions[0].range.contains(&offset)
+    }
+
+    pub(super) fn header_guard(&self, definition: Node<'_>) -> Option<&str> {
+        let first = self.plan.regions.get(1)?;
+        if !self.plan.single_outer || !first.range.contains(&definition.start_byte()) {
+            return None;
+        }
+        let Expr::Not(inner) = first.guard.as_ref() else {
+            return None;
+        };
+        let Expr::Atom(atom) = inner.as_ref() else {
+            return None;
+        };
+        let name = atom.strip_prefix("defined(")?.strip_suffix(')')?;
+        // The regions before and after the single outer frame are never
+        // masked. Only comments may surround the guarded declarations.
+        let parent = definition
+            .parent()
+            .filter(|n| n.kind() == "translation_unit")?;
+        let mut cursor = parent.walk();
+        let mut content = parent
+            .children(&mut cursor)
+            .filter(|n| n.kind() != "comment");
+        if content.next() != Some(definition) {
+            return None;
+        }
+        let end = self.plan.directives.last()?.start;
+        (!content.any(|n| n.end_byte() > end)).then_some(name)
+    }
+
     pub(super) fn condition(&self, node: Node<'_>, limit_bytes: usize) -> Result<Option<String>> {
         let end = node
             .child_by_field_name("header")
@@ -179,20 +235,45 @@ impl Projection<'_> {
         self.condition_in(node.start_byte()..end, limit_bytes)
     }
 
-    pub(super) fn at(&self, offset: usize, limit_bytes: usize) -> Result<Option<String>> {
-        self.condition_in(
-            offset..offset.saturating_add(1).min(self.source.len()),
-            limit_bytes,
-        )
+    pub(super) fn at(&self, offset: usize, limit_bytes: usize) -> Result<Option<Arc<str>>> {
+        if self.source.get(offset).is_none_or(u8::is_ascii_whitespace) {
+            return Ok(None);
+        }
+        let regions = &self.plan.regions;
+        // Adjacent syntax nodes usually share the same guard. Keep at most
+        // one bounded spelling, scoped to this immutable projection.
+        if let Some((i, guard)) = self.last_guard.borrow().as_ref()
+            && regions[*i].range.contains(&offset)
+            && guard.len() <= limit_bytes
+        {
+            return Ok(Some(guard.clone()));
+        }
+        let i = regions.partition_point(|r| r.range.end <= offset);
+        let Some(region) = regions.get(i).filter(|r| r.range.start <= offset) else {
+            return Ok(None);
+        };
+        if matches!(region.guard.as_ref(), Expr::Constant(true)) {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        region.guard.describe(&mut text, limit_bytes)?;
+        let guard: Arc<str> = text.into();
+        self.last_guard.replace(Some((i, guard.clone())));
+        Ok(Some(guard))
     }
 
     fn condition_in(&self, range: Range<usize>, limit_bytes: usize) -> Result<Option<String>> {
         let mut condition = Arc::new(Expr::Constant(true));
-        for region in &self.plan.regions {
+        // Regions are non-overlapping and ordered by source byte offset.
+        let regions = &self.plan.regions;
+        let first = regions.partition_point(|r| r.range.end <= range.start);
+        for region in &regions[first..] {
+            if region.range.start >= range.end {
+                break;
+            }
             let start = range.start.max(region.range.start);
             let end = range.end.min(region.range.end);
             if start < end
-                && region.guard.evaluate(&self.values) == Some(true)
                 && self.source[start..end]
                     .iter()
                     .any(|b| !b.is_ascii_whitespace())

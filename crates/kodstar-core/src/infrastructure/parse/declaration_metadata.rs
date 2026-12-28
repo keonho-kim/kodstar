@@ -93,7 +93,12 @@ impl Extractor<'_> {
             .map(|node| self.type_text(node))
             .transpose()?
             .unwrap_or_default();
-        self.append_signature(&mut text, &[")", &result])?;
+        if matches!(self.language, Language::C | Language::Cpp) {
+            self.append_signature(&mut text, &[")"])?;
+            self.cxx_result_type(node, &result, &mut text)?;
+        } else {
+            self.append_signature(&mut text, &[")", &result])?;
+        }
         Ok(text)
     }
     pub(super) fn append_signature(&self, text: &mut String, parts: &[&str]) -> Result<()> {

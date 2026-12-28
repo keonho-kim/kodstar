@@ -44,7 +44,7 @@ impl Extractor<'_> {
                 .named_children(&mut cursor)
                 .filter(|n| matches!(n.kind(), "simple_identifier" | "identifier"))
             {
-                self.case_definition(name, node, context)?;
+                self.enum_case(text(name, self.source), node, context)?;
             }
         } else if let Some(name) = (matches!(node.kind(), "property_identifier" | "identifier"))
             .then_some(node)
@@ -62,14 +62,19 @@ impl Extractor<'_> {
                 )
             })
         {
-            self.case_definition(name, node, context)?;
+            self.enum_case(text(name, self.source), node, context)?;
         }
         Ok(())
     }
 
-    fn case_definition(&mut self, name: Node<'_>, node: Node<'_>, context: &Context) -> Result<()> {
+    pub(super) fn enum_case(
+        &mut self,
+        name: &str,
+        node: Node<'_>,
+        context: &Context,
+    ) -> Result<()> {
         let local_id = self.allocate()?;
-        let name = self.bounded_text(text(name, self.source))?;
+        let name = self.bounded_text(name)?;
         let qualified_name = context.prefix.child(&name, self.fact_limit)?.render()?;
         (self.emit)(Fact::Definition(Definition {
             local_id,

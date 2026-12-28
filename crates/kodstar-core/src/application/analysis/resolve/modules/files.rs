@@ -40,9 +40,12 @@ impl Lookup<'_, '_> {
             }
             return Ok(Location::Project);
         }
-        if let Some(include) = raw.strip_prefix("@include:") {
-            if let Some(path) = normalize(parent, include) {
-                self.indexed_path(&path, PathKind::Include, depth)?;
+        if raw.starts_with("@include:") && matches!(context.language, Language::C | Language::Cpp) {
+            if let Some((_, Some(target), _)) = self.visible_include(context.id, scope, raw)? {
+                self.connection.cached_execute(
+                    "INSERT OR IGNORE INTO resolution_modules VALUES(?1,?2)",
+                    params![depth, target],
+                )?;
             }
             return Ok(Location::Project);
         }

@@ -12,7 +12,10 @@ use crate::domain::diagnostics::{Error, Result};
 use crate::domain::query::{Query, Selector};
 use crate::domain::results::{QueryRow, QuerySink, QuerySummary};
 use crate::infrastructure::cache::paths::{path_bytes, relative_source};
-use crate::infrastructure::index::{self, SYMBOL_COLUMNS};
+use crate::infrastructure::index::{
+    self,
+    reader::row::{SYMBOL_COLUMNS, decode},
+};
 
 use crate::application::workspace::SelectedProject;
 
@@ -113,16 +116,13 @@ pub(super) fn select(
         "SELECT {SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id=s.file_id
          WHERE {predicate} ORDER BY s.line,s.column_byte,s.qualified_name"
     ))?;
-    for row in statement.query_map(arguments, |row| {
-        Ok((index::symbol_from_row(row)?, row.get::<_, u64>(20)?))
-    })? {
+    let mut rows = statement.query(arguments)?;
+    while let Some(row) = rows.next()? {
         cancel.check()?;
         if reached(limit, summary) {
             break;
         }
-        let (mut symbol, definitions) = row?;
-        index::complete_symbol(connection, &mut symbol, definitions)?;
-        sink.row(&QueryRow::Symbol(symbol))?;
+        sink.row(&QueryRow::Symbol(decode(connection, row)?))?;
         summary.result_count += 1;
     }
     Err(Error::not_found(
@@ -162,9 +162,7 @@ pub(super) fn stream_symbols(
         if reached(limit, summary) {
             break;
         }
-        let mut symbol = index::symbol_from_row(row)?;
-        index::complete_symbol(connection, &mut symbol, row.get(20)?)?;
-        sink.row(&QueryRow::Symbol(symbol))?;
+        sink.row(&QueryRow::Symbol(decode(connection, row)?))?;
         summary.result_count += 1;
     }
     Ok(())

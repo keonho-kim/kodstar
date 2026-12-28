@@ -1,7 +1,7 @@
 // Purpose: 잘못된 설정의 격리·가까운 설정 경계·복구 후 증분 일치 검증.
 // Pattern: Differential Regression Test.
 // Usage: engine 통합 검사에서 원문 실행 없이 잘못된 설정을 교체.
-// Related: crates/kodstar-core/src/application/analysis/configuration_input.rs, crates/kodstar-core/src/application/analysis/resolve/javascript/configurations.rs.
+// Related: crates/kodstar-core/src/application/analysis/configurations/input.rs, crates/kodstar-core/src/application/analysis/resolve/javascript/configurations.rs.
 
 use crate::support::{snapshot::normalized_index, *};
 use kodstar_core::*;

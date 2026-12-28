@@ -11,10 +11,10 @@ use rusqlite::params;
 
 impl Binding {
     // Keep the visibility priority used by the BINDINGS query in prepared.rs.
-    pub(super) fn visible_at(&self, position: usize) -> bool {
-        self.position <= position
+    pub(super) fn visible(kind: &str, start: usize, position: usize) -> bool {
+        start <= position
             || matches!(
-                self.kind.as_str(),
+                kind,
                 "function"
                     | "lisp_local_function"
                     | "type"
@@ -61,14 +61,29 @@ impl<'operation> Lookup<'_, 'operation> {
         key: &str,
     ) -> Result<Option<Binding>> {
         let lexical = self.preloaded_lexical(context.id)?;
-        let ruby_method=context.language==Language::Ruby && self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbols s WHERE s.id=?1 AND s.kind IN ('method','function'))",[self.source],|r|r.get::<_,bool>(0))?;
+        let ruby_method = if context.language == Language::Ruby {
+            let cached = self.source.and_then(|id| {
+                self.prepared
+                    .lexical
+                    .borrow()
+                    .for_file(context.id)?
+                    .method(id)
+            });
+            match cached {
+                Some(value) => value,
+                None => self.connection.cached_row(
+                    "SELECT EXISTS(SELECT 1 FROM symbols s WHERE s.id=?1 AND s.kind IN ('method','function'))",
+                    [self.source],|r|r.get::<_,bool>(0))?,
+            }
+        } else {
+            false
+        };
         let module = if context.language == Language::Elixir {
-            crate::application::analysis::resolve::namespaces::nearest_module(
-                self.connection,
-                context.id,
-                scope,
-            )?
-            .map(|m| m.0)
+            match self.prepared.lexical.borrow().for_file(context.id) {
+                Some(data) => data.nearest_module(scope),
+                None => super::namespaces::nearest_module(self.connection, context.id, scope)?
+                    .map(|m| m.0),
+            }
         } else {
             None
         };
@@ -97,7 +112,7 @@ impl<'operation> Lookup<'_, 'operation> {
                 result
             } else {
                 self.prepared.reuse.borrow_mut().binding(
-                    self.connection.connection(),
+                    self.connection,
                     context.id,
                     request,
                     || {
@@ -145,9 +160,16 @@ impl<'operation> Lookup<'_, 'operation> {
                 }
                 if binding.kind == "go_import"
                     && let Some(module) = binding.module.as_deref()
-                    && !self.go_import_matches(context, module, name)?
                 {
-                    return Ok(None);
+                    self.module_files(context, 0, module, 64)?;
+                    let matches = self.connection.cached_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM resolution_modules WHERE depth=64)
+                         OR EXISTS(SELECT 1 FROM resolution_modules m CROSS JOIN files f ON m.id=f.id
+                             WHERE m.depth=64 AND f.declared_module=?1)",
+                        [name],|r|r.get::<_,bool>(0))?;
+                    if !matches {
+                        return Ok(None);
+                    }
                 }
                 if binding.kind == "commonjs_import"
                     && name != "require"
@@ -165,7 +187,7 @@ impl<'operation> Lookup<'_, 'operation> {
                         position: binding.position,
                     }));
                 }
-                if !binding.visible_at(position)
+                if !Binding::visible(&binding.kind, binding.position, position)
                     && !matches!(
                         context.language,
                         Language::Python | Language::JavaScript | Language::TypeScript

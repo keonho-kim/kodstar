@@ -13,7 +13,7 @@ fn cancelled_resolution_preserves_the_previous_graph_and_retry_matches_one_worke
     let previous = project.build(false)?;
     let published = normalized_index(&previous)?;
 
-    // Both files contain calls only, with no base classes to resolve first.
+    // Include staged bases and external targets as well as ordinary calls.
     let calls = "target();\n".repeat(2100);
     project.write(
         "main.rs",
@@ -22,6 +22,27 @@ fn cancelled_resolution_preserves_the_previous_graph_and_retry_matches_one_worke
     project.write(
         "widget.js",
         &format!("function target() {{}} function caller() {{ {calls} }}"),
+    )?;
+
+    project.write("inherit.ts", "import { send } from 'remote'; class Base { run() {} } class Child extends Base { work(){ this.run(); send(); } }")?;
+
+    // Indirect declarations are shared. Macro visibility changes at #undef
+    // within a file and must not leak into another reader or generation.
+    project.write(
+        "api.h",
+        "#pragma once\nvoid run(void);\n#define TASK() run()\n",
+    )?;
+    project.write("adapter.h", "#include \"api.h\"\n")?;
+    project.write(
+        "worker.cpp",
+        concat!(
+            "#include \"adapter.h\"\nvoid first() { TASK(); TASK(); run(); }\n",
+            "#undef TASK\nvoid second() { TASK(); run(); }\n",
+        ),
+    )?;
+    project.write(
+        "worker.c",
+        "#include \"api.h\"\nvoid other(void) { TASK(); run(); }\n",
     )?;
 
     // Keep source paths identical for logical symbol identities without

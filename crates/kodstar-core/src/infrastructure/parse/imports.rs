@@ -152,15 +152,16 @@ pub(crate) fn unquote(text: &str) -> &str {
     text.trim().trim_matches(['\'', '"', '`', '<', '>'])
 }
 
-pub(crate) fn extract(
-    language: Language,
+pub(super) fn extract(
+    parser: &mut super::Extractor<'_>,
     node: Node<'_>,
-    source: &[u8],
-    original_source: Option<&[u8]>,
     context: &Context,
-    emit: &mut dyn FnMut(Fact) -> Result<()>,
-    limit: usize,
 ) -> Result<()> {
+    let language = parser.language;
+    let source = parser.source;
+    let original_source = parser.original_source;
+    let limit = parser.fact_limit;
+    let emit = &mut *parser.emit;
     let mut imports = Imports {
         source,
         original_source,

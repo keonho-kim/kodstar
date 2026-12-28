@@ -3,7 +3,7 @@
 // Usage: analysis는 commit 전에 refresh하고 읽기 snapshot은 read를 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/schema.rs, crates/kodstar-core/src/application/analysis/mod.rs.
 
-use super::schema::{coverage as stats, diagnostics, metadata, native_analysis};
+use super::schema::{coverage as stats, diagnostics, metadata};
 use crate::domain::diagnostics::{Coverage, Error, Result};
 use crate::infrastructure::orm;
 use diesel::{dsl::exists, prelude::*};
@@ -94,7 +94,6 @@ struct Totals {
     relationships: i64,
     unresolved: i64,
     diagnostics: bool,
-    native: bool,
 }
 
 pub(crate) fn read(connection: &Connection) -> Result<Coverage> {
@@ -114,7 +113,6 @@ pub(crate) fn read(connection: &Connection) -> Result<Coverage> {
                 stats::relationships,
                 stats::unresolved,
                 exists(diagnostics::table.select(diagnostics::file_id)),
-                exists(native_analysis::table.select(native_analysis::file_id)),
             )),
     )?;
     let count =
@@ -139,15 +137,10 @@ pub(crate) fn read(connection: &Connection) -> Result<Coverage> {
                 ('source_syntax_error','source_encoding_error','source_analysis_limit',
                  'unsupported_source_construct','configuration_invalid')),
              COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_syntax_partial','source_macro_incomplete')),
-             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_fragment_context','unexpanded_native_macros')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_fragment_context','unexpanded_native_macros','source_external_macro')),
              COUNT(DISTINCT file_id) FILTER (WHERE code IN ('configuration_incomplete','external_configuration'))
              FROM diagnostics",
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    }
-    if totals.native {
-        (coverage.native_incomplete_files, coverage.native_limited_files) = connection.query_row(
-            "SELECT COALESCE(SUM(status='incomplete'),0),COALESCE(SUM(status='limited'),0) FROM native_analysis",
-            [], |r| Ok((r.get(0)?,r.get(1)?)))?;
     }
     Ok(coverage)
 }

@@ -29,7 +29,7 @@ pub(crate) use removal::partial;
 pub(crate) use verification::verify;
 #[cfg(test)]
 mod tests;
-pub(crate) use publication::publish;
+pub(crate) use publication::{publish, publish_full};
 
 use super::packed::{Filter, Rows, codec::invalid};
 use rusqlite::{Connection, OptionalExtension, Result, params, types::Value};

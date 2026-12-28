@@ -106,7 +106,9 @@ def generate(directory, binary):
             target = directory / relative_path(name)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(work / name, target)
-    manifest["files"] = {name: digest((directory / name).read_bytes())
+    # Local scanner sources are versioned inputs, never generated or fetched.
+    files.extend(manifest.get("local_sources", []))
+    manifest["files"] = {name: digest((directory / relative_path(name)).read_bytes())
                          for name in [*files, "patch.json"]}
     (directory / "SOURCE.json").write_text(json.dumps(manifest, indent=2) + "\n")
     verify(directory)

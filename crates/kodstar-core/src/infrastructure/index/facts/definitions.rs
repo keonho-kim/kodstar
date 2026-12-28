@@ -31,7 +31,7 @@ impl FileFacts {
         if local == 0 {
             self.root_symbol = Some(id);
         } else {
-            self.last_source = Some((local, id));
+            self.sources[local as usize % self.sources.len()] = Some((local, id));
         }
     }
 }
@@ -43,7 +43,7 @@ impl FactWriter<'_> {
         {
             return Ok(root);
         }
-        if let Some((previous, id)) = context.last_source
+        if let Some((previous, id)) = context.sources[local as usize % context.sources.len()]
             && previous == local
         {
             return Ok(id);
@@ -91,7 +91,7 @@ impl FactWriter<'_> {
         let kind = self.atoms.intern(definition.kind.as_str())?;
         let signature = self.atoms.intern(&definition.signature)?;
         let condition = self.atoms.optional(definition.condition.as_deref())?;
-        let language_id = self.atoms.intern(language.as_str())?;
+        let language_id = self.atoms.language(language)?;
         let ordinal = if context.first_name(qualified) {
             0
         } else {

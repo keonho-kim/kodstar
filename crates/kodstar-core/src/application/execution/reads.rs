@@ -10,7 +10,7 @@ use crate::domain::{
     diagnostics::{Diagnostic, Error, Result},
     languages::Language,
     query::{Query, QueryOptions},
-    results::{QueryMetadata, QueryRow, QuerySink, QuerySummary, Status},
+    results::{QueryMetadata, QueryRow, QuerySink, QuerySummary, RESULT_SCHEMA_VERSION, Status},
 };
 use crate::infrastructure::{cache::paths::encoding, index, languages};
 
@@ -21,7 +21,7 @@ pub(super) fn query(
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
 ) -> Result<QuerySummary> {
-    index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
+    index::runtime::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
     let transaction = project
         .connection
         .is_autocommit()
@@ -39,7 +39,7 @@ pub(super) fn query(
         cancel,
         sink,
     );
-    let _cleanup = index::BusyScope::cleanup();
+    let _cleanup = index::runtime::BusyScope::cleanup();
     if let Some(tx) = transaction {
         tx.finish()?;
     } else {
@@ -54,7 +54,7 @@ pub(super) fn status(
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
 ) -> Result<QuerySummary> {
-    index::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
+    index::runtime::limit_reads(&project.connection, project.selected.settings.memory_budget)?;
     let transaction = project
         .connection
         .is_autocommit()
@@ -93,7 +93,7 @@ pub(super) fn status(
     };
     sink.begin(&QueryMetadata {
         maintenance: project.maintenance.clone(),
-        schema_version: 2,
+        schema_version: RESULT_SCHEMA_VERSION,
         relation_registry_version,
         engine_version: crate::VERSION,
         root: Some(project.selected.root.to_string_lossy().into_owned()),
@@ -143,7 +143,7 @@ pub(super) fn status(
         summary.reasons.push("analysis_unpublished");
     }
     sink.finish(&summary)?;
-    let _cleanup = index::BusyScope::cleanup();
+    let _cleanup = index::runtime::BusyScope::cleanup();
     if let Some(tx) = transaction {
         tx.finish()?;
     } else {

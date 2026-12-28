@@ -10,10 +10,15 @@ CLI, JSONL, MCP는 입력과 권한을 확인한 뒤 같은 [명령](../crates/k
 |---|---|
 | [kodstar-cli](../crates/kodstar-cli/src) | 인자와 도구 입력 검증, 권한, 설치, 출력과 세션 수명 |
 | [kodstar-core](../crates/kodstar-core/src) | 파일 변경 감지, 정의·관계 분석, 인덱스 갱신과 조회 |
-| [kodstar-clang](../crates/kodstar-clang) | 내장 헤더와 검증한 프로젝트 파일을 사용한 C/C++ 의미 분석 |
 
 코어의 [domain](../crates/kodstar-core/src/domain)은 요청·결과와 관계의 의미를 정의한다.
 [application](../crates/kodstar-core/src/application)은 작업 순서를 결정하고, [infrastructure](../crates/kodstar-core/src/infrastructure)는 파일·DB·파서 접근을 담당한다.
+
+| 모듈 | 책임 경계 |
+|---|---|
+| 분석 | [설정](../crates/kodstar-core/src/application/analysis/configurations)은 프로젝트 소속을 결정한다. [추출 작업자](../crates/kodstar-core/src/application/analysis/workers/extraction.rs)는 파일별 사실을 만들고 [쓰기 담당자](../crates/kodstar-core/src/application/analysis/pipeline/writer.rs)가 갱신을 마무리한다. |
+| 관계 해석 | [입력 분류](../crates/kodstar-core/src/application/analysis/resolve/inputs.rs)는 언어와 표기를 구분한다. [파일 참조](../crates/kodstar-core/src/application/analysis/resolve/inputs/files.rs)와 [템플릿 참조](../crates/kodstar-core/src/application/analysis/resolve/inputs/templates.rs)는 각자 후보와 판정 근거를 정한다. |
+| 조회 | [그래프 조회](../crates/kodstar-core/src/application/query/graph.rs)는 시작점과 탐색 범위를 정한다. [관계 행](../crates/kodstar-core/src/application/query/relationships/rows.rs)은 [심볼 복원](../crates/kodstar-core/src/infrastructure/index/reader/row.rs)을 거쳐 출력된다. |
 
 ## 로컬 저장소
 
@@ -37,7 +42,7 @@ CLI, JSONL, MCP는 입력과 권한을 확인한 뒤 같은 [명령](../crates/k
 
 1. [실행기](../crates/kodstar-core/src/application/execution)가 프로젝트와 설정을 확인한다. 저장 조회는 파일 검사를 생략하고 마지막으로 공개된 분석 세대를 읽는다.
 2. [파일 검사](../crates/kodstar-core/src/infrastructure/inventory/refresh.rs)는 경로와 메타데이터를 대조하고 변경 후보의 해시를 계산한다. `--verify`는 전체 파일의 해시를 다시 계산한다. 분석에 사용할 파일을 읽을 때 [원본](../crates/kodstar-core/src/infrastructure/inventory/source.rs)이 바뀌었으면 갱신을 중단한다.
-3. [분석기](../crates/kodstar-core/src/application/analysis)가 Tree-sitter와 내장 Clang에서 얻은 정의와 사용 위치를 연결한다. 변경의 영향 범위가 불확실하면 재분석 범위를 넓힌다.
+3. [분석기](../crates/kodstar-core/src/application/analysis)가 Tree-sitter의 구문 트리에서 얻은 정의와 사용 위치를 연결한다. 변경의 영향 범위가 불확실하면 관계 해석 범위를 넓힌다.
 4. [조회](../crates/kodstar-core/src/application/query)는 한 분석 세대에서 심볼과 관계를 읽고 `QuerySink`에 메타데이터, 결과 행, 요약을 보낸다.
 
 [파일 목록 재사용](../crates/kodstar-core/src/infrastructure/inventory/listing.rs)은 디렉터리 구성과 제외 규칙, 경로 목록을 검증한 경우에만 허용한다. 이때도 파일별 메타데이터는 모두 확인한다. 하위 디렉터리에 별도 무시 규칙이 있거나 검사 한도를 넘으면 전체 트리를 순회한다. `--verify`는 항상 전체 순회를 사용한다.
@@ -46,13 +51,35 @@ CLI, JSONL, MCP는 입력과 권한을 확인한 뒤 같은 [명령](../crates/k
 
 Rust 단일 언어 프로젝트에서 함수 선언이 바뀌면 [변경 범위](../crates/kodstar-core/src/infrastructure/index/invalidation/static_modules.rs)를 확인해 해당 함수와 관련된 참조를 다시 해석한다. 이전에 대상을 찾지 못한 참조도 포함한다. 타입 소유권이나 가져오기 경로가 바뀔 수 있으면 전체 관계와 조회 근거 사전을 다시 계산한다.
 
-모든 언어에서 [파일별 스코프](../crates/kodstar-core/src/application/analysis/resolve/scopes.rs), 이름, 로컬 심볼을 메모리에 준비한다. 혼합 프로젝트에서는 구문마다 해당 언어의 가시성·가져오기 규칙을 적용한다. 파일이 메모리 한도를 넘거나 다른 파일의 선언이 필요하면 SQLite에서 확인한다. Rust 단일 언어 분석은 조건이 맞으면 [프로젝트 전체 선언](../crates/kodstar-core/src/application/analysis/resolve/rust/index.rs)을 한 번에 읽는다.
+C/C++은 헤더와 구현 파일을 각각 파싱한다. [헤더 해석기](../crates/kodstar-core/src/application/analysis/resolve/cxx/headers.rs)는 직접 포함한 경로와 검색 루트에서 추정한 경로를 구분한다. `<pkg/header.h>`는 상위 디렉터리의 `pkg/include/pkg/header.h`도 확인한다. 추정 경로가 충돌하면 선택하지 않는다. 확정된 포함 경로는 [강결합 요소](../crates/kodstar-core/src/application/analysis/resolve/cxx/components.rs)별로 묶는다. 순환에 속한 헤더는 도달 가능한 파일 집합을 공유한다. 조건부 경로나 추정 경로는 이 집합을 넓히지 않는다. [전역 함수 조회](../crates/kodstar-core/src/application/analysis/resolve/cxx/wildcard.rs)는 호출 위치보다 앞선 포함 경로를 사용한다. 경로 의존성은 해당 include에 기록하고 호출마다 이름의 일치 여부를 남긴다. 다른 헤더의 조건은 해당 이름이 있는 경우에만 영향을 준다. 직접 연결되지 않은 경로는 후보로만 남긴다. 추정한 헤더에만 클래스가 보이면 [가시 멤버](../crates/kodstar-core/src/application/analysis/resolve/cxx/visibility.rs)를 후보로 남기고 소유자를 합치지 않는다. 클래스 외부에서 구현한 메서드는 [필드 타입](../crates/kodstar-core/src/application/analysis/resolve/cxx/fields.rs)을 통해 보이는 멤버를 후보로 찾는다.
 
-상속·구현 관계를 확정하고 PHP trait의 별칭과 제외 규칙을 한 번 계산한다. 대규모 전체 분석에서는 [관계 해석 작업자](../crates/kodstar-core/src/application/analysis/resolve/facts/parallel.rs)가 구문을 나눠 처리한다. 쓰기 연결 하나가 결과를 구문 순서대로 합치며 취소·실패 시 기존 세대를 유지한다.
+[C 문법](../vendor/tree-sitter-c/grammar.js)과 [C++ 문법](../vendor/tree-sitter-cpp/grammar.js)은 선언 수식어, 함수 원형, 열거자 생성, 연산자·타입·빈 인자를 첫 구문 트리에 남긴다. [공통 스캐너](../vendor/tree-sitter-c/src/macro_scanner.h)는 문법이 허용한 위치에서 [주석과 리터럴을 구분하며](../vendor/tree-sitter-c/src/macro_lookahead.h) 최대 4,096자 앞까지 확인하고 식별자만 소비한다. 스캐너는 파일 간 상태를 보관하지 않는다. [열거자 추출기](../crates/kodstar-core/src/infrastructure/parse/cxx/enumerators.rs)는 같은 파일에서 순서와 조건이 맞는 정의를 빌리고, X 매크로의 모든 항목을 검증한 후 호출 위치에 필드를 기록한다.
+
+[지역 매크로 치환](../crates/kodstar-core/src/infrastructure/parse/cxx/expansion.rs)은 같은 파일 안에서 확인한 함수 선언과 복수 호출 등을 제한된 구문으로 변환한다. 각 호출은 별도 스코프에서 인자형을 확인한 뒤 원래 호출의 바이트 범위로 돌려놓는다. [오버로드 판정](../crates/kodstar-core/src/application/analysis/resolve/cxx/overloads.rs)은 인자형, 수신자의 상수성, 앞서 포함한 헤더의 타입 별칭을 사용한다. 헤더에서 쓰인 숫자 매크로는 직접 포함한 파일들이 한 타입에 동의해야 쓸 수 있다.
+
+[매크로 가시성](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/visibility.rs)은 사용 위치 앞의 정의와 해제, 헤더 포함과 가드를 소스 순서대로 적용한다. 작업자들은 [지시문 색인](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/directives.rs)을 공유한다. 각 작업자는 한 파일에서 지시문 경계를 넘지 않은 동안만 판정을 재사용한다. 중첩 64단계 또는 지시문 2,048건 한도에 닿으면 관계를 확정하지 않는다.
+
+[호출 위치](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/sites.rs)는 포함 경로를 해석한 뒤 결정한다. 포인터 타입 인자를 받는 대문자 호출은 이름 앞부분과 일치하는 미인덱스 시스템 헤더가 앞에 있으면 외부 매크로 후보가 될 수 있다. [요구 조건 검사](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/requirements.rs)와 [호출 판정](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/lookup.rs)은 같은 위치 정보를 사용한다. C 함수 [선언 래퍼](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/headers.rs)는 조건 양쪽과 전달 대상까지 확인한다. C++의 [멤버 호출](../crates/kodstar-core/src/application/analysis/resolve/cxx/macros/members.rs)은 겹치는 수식어나 템플릿 제약이 이름을 가리지 않는지 검사한다.
+
+[C/C++ 구문 복구](../crates/kodstar-core/src/infrastructure/parse/cxx/repair/mod.rs)는 [손상된 값 버림 문장](../crates/kodstar-core/src/infrastructure/parse/cxx/repair/discard.rs)의 끝 토큰을 메모리에서만 바꾼다. 재파싱한 트리에 오류가 없고 같은 바이트 범위에 단일 형 변환 문장이 복원됐을 때만 결과를 채택한다. 원문 위치는 파일 진단에 남긴다.
+
+모든 언어의 [파싱 작업자](../crates/kodstar-core/src/application/analysis/workers.rs)는 같은 크기 제한 큐에서 파일을 가져온다. 자동 설정에서는 쓰기 대기열이 차면 동시 처리 수를 줄이고, 입력이 쌓이고 대기열이 비면 하나씩 복귀한다. 메모리 예산은 작업 할당 기준이며 운영체제의 프로세스 RSS 제한과 다르다.
+
+[조건부 구문 분석](../crates/kodstar-core/src/infrastructure/parse/conditional/extraction.rs)은 원래 구문 트리에 오류가 있을 때만 분기별 복구를 시도한다. C/C++에서는 [충돌하지 않는 조건을 묶고](../crates/kodstar-core/src/infrastructure/parse/conditional/bundles.rs) 활성 영역 비트맵으로 중복과 누락을 검사한다. [분기별 사실 병합](../crates/kodstar-core/src/infrastructure/parse/conditional/facts.rs)은 열거자 참조를 포함한 지역 ID를 파일 기준으로 통일한 뒤 중복을 제거한다. [입력 버퍼](../crates/kodstar-core/src/infrastructure/parse/conditional/projection.rs)에는 변경된 구간만 다시 쓰고, 입력이 바뀌면 새 트리를 만든다. [중복 판정](../crates/kodstar-core/src/infrastructure/parse/conditional/spill/registry.rs)은 인코딩한 전체 키를 비교하고 예산을 넘는 키만 임시 저장소에 기록한다. 한도 안에서 확인하지 못한 영역은 부분 분석으로 보고한다. 이전 분석 지문이 없는 파일은 모든 언어에서 [구문 사실을 한 번에 한 묶음씩 전달](../crates/kodstar-core/src/application/analysis/workers/extraction.rs)한다. 추출이 실패하면 같은 트랜잭션에서 해당 파일의 기록을 회수한다.
+
+[파일별 스코프](../crates/kodstar-core/src/application/analysis/resolve/scopes.rs)는 이름·위치와 바인딩 세부 정보를 분리해 저장한다. C/C++의 파일별 입력이 섞이면 [해당 스캔 안에서 재방문한 파일](../crates/kodstar-core/src/application/analysis/resolve/scopes/recent.rs)의 색인을 작업자 예산 안에서 재사용한다. 큰 파일은 상위 스코프만 보관하고 이름을 SQLite에서 찾을 수 있다. Rust 단일 언어 프로젝트는 조건이 맞으면 [전용 인덱스](../crates/kodstar-core/src/application/analysis/resolve/rust/index.rs)에서 기반 관계부터 해석한다.
+
+전체 분석의 공통 경로에서는 상속·구현 관계를 확정한 뒤 [읽기 전용 인덱스](../crates/kodstar-core/src/application/analysis/resolve/catalog.rs)를 작업자들이 공유한다. [PHP](../crates/kodstar-core/src/application/analysis/resolve/catalog/php.rs)는 이름 공간과 멤버 접근 권한을 확인한다. [Java·Kotlin](../crates/kodstar-core/src/application/analysis/resolve/catalog/jvm.rs)은 import 순서와 외부 모듈 후보를 보존한다. 헤더 도달 여부와 부분 분석된 파일·심볼의 [ID 집합](../crates/kodstar-core/src/application/analysis/resolve/sets.rs)은 분포에 따라 정렬 배열과 비트맵 중 작은 쪽을 사용한다. 메모리 예산 안에서 색인을 완성하지 못하거나 상속 탐색이 복잡하면 SQLite에서 확인한다. 증분 분석은 갱신 중인 관계를 직접 읽는다.
+
+[관계 해석 작업자](../crates/kodstar-core/src/application/analysis/resolve/facts/parallel.rs)는 독립된 범위의 결과를 각각 [제한된 버퍼](../crates/kodstar-core/src/infrastructure/index/relations/bulk.rs)에 담는다. 내부 대상은 심볼 ID로, 반복되는 외부 이름은 버퍼 안의 위치로 저장한다. 버퍼가 가득 차거나 ID 범위를 넘으면 SQLite 임시 테이블로 옮긴다.
+
+큰 프로젝트의 최초 분석에서는 조회 근거를 작업자별 익명 파일에 [정렬해 저장](../crates/kodstar-core/src/infrastructure/index/dependencies/runs.rs)한다. 쓰기 연결은 묶음을 병합하며 같은 참조와 키의 마지막 판정을 보존한다. 중간 조회가 필요하거나 병합 예산을 넘으면 SQLite에서 처리한다. 취소·실패 시 임시 파일을 닫고 기존 세대를 유지한다.
 
 작업자는 쓰기 트랜잭션의 [읽기 전용 스냅샷](../crates/kodstar-core/src/infrastructure/index/snapshot.rs) 하나를 공유한다. 현재 인덱스 크기만큼 임시 공간을 사용할 수 있다. 모든 연결을 연 뒤 파일 이름을 지우고 페이지를 옮기며, 마지막 연결이 닫히면 공간이 반환된다. 작업자 수는 `jobs`와 메모리 예산으로 제한한다. 처리 순서가 결과에 영향을 주거나 임시 공간이 부족하면 순차 처리한다.
 
-빈 관계 저장소에 대량으로 기록할 때는 [역조회 페이지](../crates/kodstar-core/src/infrastructure/index/relations/routing/initial.rs)를 모아 한 번씩 쓴다. 이때 [조회 근거 정렬](../crates/kodstar-core/src/infrastructure/index/dependencies/initial.rs)은 별도 작업자에서 병행할 수 있다. SQLite 쓰기는 한 연결이 담당한다. 부분 갱신이나 예산이 부족한 경우에는 트리거가 블록별로 페이지를 갱신한다.
+전체 분석에서 관계를 대량으로 기록하면 먼저 확정한 상속 관계까지 포함해 [역조회 페이지](../crates/kodstar-core/src/infrastructure/index/relations/routing/initial.rs)와 공유 집합의 참조 수를 같은 트랜잭션에서 일괄 구성한다. 부분 갱신이나 메모리 예산이 부족한 경우에는 트리거가 블록별로 페이지를 갱신한다.
+
+[조회 근거 사전](../crates/kodstar-core/src/infrastructure/index/dictionary/initial.rs)을 처음 만들 때는 정렬된 키마다 ID를 하나 발급한다. SQLite에 모은 근거는 파일·키·사용 위치 ID와 검색 성공 여부가 [64비트에 들어가는 경우](../crates/kodstar-core/src/infrastructure/index/dependencies/compact.rs)에 한해 정수로 묶어 정렬한다. 크기나 메모리 한도를 넘으면 SQLite 정렬을 사용한다.
 
 재수출 해석은 파일과 이름에 맞는 선언을 찾고, 소유 범위를 확인한 뒤 이름을 명시한 선언을 와일드카드(`*`) 선언보다 우선한다.
 
@@ -70,5 +97,5 @@ Rust 단일 언어 프로젝트에서 함수 선언이 바뀌면 [변경 범위]
 
 [파일 감시](../crates/kodstar-core/src/infrastructure/watch.rs)는 변경 신호를 모아 다시 스캔한다. macOS에서는 감시를 시작할 때만 FSEvents를 불러오고 Linux에서는 `notify`를 사용한다.
 
-[JSONL](../crates/kodstar-cli/src/session)은 요청을 순서대로 실행한다.
-[MCP](../crates/kodstar-cli/src/mcp)는 최대 4개 작업을 실행하고 16개를 대기시킨다. 갱신 등은 동시에 2개까지만 실행한다. 대기열이 가득 차도 저장된 코드와 상태를 읽는 요청은 빈 작업자가 있으면 바로 실행한다. 프로그램을 제거하기 전에 다른 세션이 실행 중인지 확인한다.
+[JSONL](../crates/kodstar-cli/src/session/dispatch.rs)은 활성 요청 ID를 등록하고 작업을 순서대로 실행한다. 대기열에 넣지 못한 요청은 즉시 등록을 회수한다.
+[MCP 전송](../crates/kodstar-cli/src/mcp/transport/mod.rs)은 연결과 종료 신호를 관리한다. [실행기](../crates/kodstar-cli/src/mcp/execution.rs)는 최대 4개 작업을 실행하고 16개를 대기시킨다. 갱신 등은 동시에 2개까지만 실행한다. 대기열이 가득 차도 저장된 코드와 상태를 읽는 요청은 빈 작업자가 있으면 바로 실행한다. 프로그램을 제거하기 전에 다른 세션이 실행 중인지 확인한다.

@@ -6,7 +6,7 @@
 pub(super) mod index;
 pub(super) mod work;
 
-use crate::application::analysis::resolve::Lookup;
+use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use crate::domain::resolve::namespaces::Namespace;
@@ -179,5 +179,35 @@ impl Lookup<'_, '_> {
             [saved],
         )?;
         Ok(true)
+    }
+}
+
+impl Lookup<'_, '_> {
+    pub(super) fn trait_implementation(
+        &mut self,
+        context: &FileContext,
+        scope: u32,
+        position: usize,
+        implementation: &str,
+    ) -> Result<()> {
+        if let Some((owner, contract)) = implementation.split_once('#') {
+            self.expression(context, scope, position, owner, 0)?;
+            self.source_override = if let Some(work) = &mut self.ram {
+                let index = work.catalog;
+                work.restrict(|id| index.is_type(id, true))?;
+                (work.ids.len() == 1).then(|| work.ids[0])
+            } else {
+                self.connection.cached_row("SELECT CASE WHEN COUNT(*)=1 THEN MIN(c.id) END FROM resolution_candidates c CROSS JOIN symbols s ON s.id=c.id WHERE s.kind IN ('class','struct','enum','type')",[],|r|r.get(0))?
+            };
+            self.reset_targets()?;
+            if self.source_override.is_some() {
+                self.expression(context, scope, position, contract, 0)?;
+                self.rule = "explicit_trait_implementation";
+            } else {
+                self.reason = Some("implementation owner has no unique identified type");
+            }
+        }
+
+        Ok(())
     }
 }

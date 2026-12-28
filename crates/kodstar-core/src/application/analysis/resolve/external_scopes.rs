@@ -24,6 +24,7 @@ impl Lookup<'_, '_> {
 
     pub(super) fn external_scope(&mut self) -> Result<Frame> {
         let child = if self.external_present {
+            self.materialize_externals()?;
             self.allocate_scope()?
         } else {
             self.external_scope_id
@@ -63,6 +64,8 @@ impl Lookup<'_, '_> {
                 "DELETE FROM resolution_externals WHERE scope=?1",
                 [self.external_scope_id],
             )?;
+        } else if present && !keep && !self.pending_external.is_empty() {
+            self.pending_external.clear();
         } else if present && !keep {
             self.connection.cached_execute(
                 "DELETE FROM resolution_externals WHERE scope=?1",
@@ -72,6 +75,34 @@ impl Lookup<'_, '_> {
         self.external_scope_id = frame.parent;
         self.external_present = frame.present || keep && present;
         Ok(())
+    }
+
+    // Root-scope results normally go directly to the relation buffer. Nested
+    // scopes, SQL readers, large keys and spills use one authoritative table.
+    pub(super) fn materialize_externals(&mut self) -> Result<()> {
+        for key in self.pending_external.drain(..) {
+            self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_externals VALUES(0,?1)",
+                [key],
+            )?;
+            self.prepared.externals_dirty.set(true);
+        }
+        Ok(())
+    }
+
+    fn can_defer(&self, extra: usize) -> bool {
+        self.external_scope_id == 0
+            && self.fact.is_some()
+            && self.prepared.buffer.is_some()
+            && !self.prepared.externals_dirty.get()
+            && self.pending_external.len() < 32
+            && self
+                .pending_external
+                .iter()
+                .map(String::capacity)
+                .sum::<usize>()
+                .saturating_add(extra)
+                <= 8192
     }
 
     pub(super) fn external_target(&mut self, key: &str) -> Result<()> {
@@ -84,7 +115,15 @@ impl Lookup<'_, '_> {
                 work.charge(key.len().saturating_add(4 * size_of::<(usize, String)>()))?;
                 work.external.insert(at, (scope, key.to_owned()));
             }
+        } else if self.can_defer(key.len()) {
+            if let Err(i) = self
+                .pending_external
+                .binary_search_by(|v| v.as_str().cmp(key))
+            {
+                self.pending_external.insert(i, key.to_owned());
+            }
         } else {
+            self.materialize_externals()?;
             self.connection.cached_execute(
                 "INSERT OR IGNORE INTO resolution_externals VALUES(?1,?2)",
                 params![scope, key],
@@ -104,6 +143,8 @@ impl Lookup<'_, '_> {
             let current = self.external_scope_id;
             if let Some(work) = &mut self.ram {
                 work.external.retain(|(scope, _)| *scope != current);
+            } else if !self.pending_external.is_empty() {
+                self.pending_external.clear();
             } else {
                 self.connection
                     .cached_execute("DELETE FROM resolution_externals WHERE scope=?1", [current])?;
@@ -136,7 +177,18 @@ impl Lookup<'_, '_> {
             }
             // Appending a suffix can reorder two keys when one prefixes the other.
             work.external.sort_unstable();
+        } else if !self.pending_external.is_empty()
+            && self.can_defer((name.len() + 2).saturating_mul(self.pending_external.len()))
+        {
+            for key in &mut self.pending_external {
+                key.try_reserve_exact(name.len() + 2)
+                    .map_err(|e| Error::caused_by("reserve external member path", e))?;
+                key.push_str("::");
+                key.push_str(name);
+            }
+            self.pending_external.sort_unstable();
         } else {
+            self.materialize_externals()?;
             self.connection.cached_execute(
                 "UPDATE resolution_externals SET key=key||'::'||?2 WHERE scope=?1",
                 params![self.external_scope_id, name],

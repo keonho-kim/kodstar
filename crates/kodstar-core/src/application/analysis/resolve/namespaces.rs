@@ -9,11 +9,12 @@ use crate::domain::languages::Language;
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::{OptionalExtension, params};
 
-mod cxx;
+pub(super) mod cxx;
 #[cfg(test)]
 mod tests;
 
 pub(super) fn prepare_paths(connection: &Connection) -> Result<()> {
+    super::swift::reset(connection)?;
     // A declaration can establish a namespace even in a non-analyzed file.
     // Rust reads this table directly as a list of importable providers.
     connection.execute_batch(
@@ -31,6 +32,19 @@ pub(super) fn prepare_paths(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn jvm_tables(c: &Connection<'_>) -> Result<()> {
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS resolution_jvm(
+            language INTEGER,package INTEGER,module INTEGER,name INTEGER,id INTEGER,
+            declared INTEGER,importable INTEGER,
+            PRIMARY KEY(language,package,module,name,id)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS resolution_jvm_files(
+            language INTEGER,package INTEGER,module INTEGER,id INTEGER,
+            PRIMARY KEY(language,package,module,id)) WITHOUT ROWID;",
+    )?;
+    Ok(())
+}
+
 // Build after owner resolution. Package peers include module-owned declarations
 // and partial files, while imports see only file-owned, analyzed declarations.
 pub(super) fn prepare_jvm(c: &Connection<'_>) -> Result<()> {
@@ -43,12 +57,9 @@ pub(super) fn prepare_jvm(c: &Connection<'_>) -> Result<()> {
     if !needed {
         return Ok(());
     }
+    jvm_tables(c)?;
     c.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS resolution_jvm(
-            language INTEGER,package INTEGER,module INTEGER,name INTEGER,id INTEGER,
-            declared INTEGER,importable INTEGER,
-            PRIMARY KEY(language,package,module,name,id)) WITHOUT ROWID;
-         DELETE FROM resolution_jvm;
+        "DELETE FROM resolution_jvm;
          INSERT INTO resolution_jvm
          SELECT f.language,f.package,f.module,s.name_key,s.id,f.declared_module,
                 o.kind_value=(SELECT id FROM atoms WHERE value='file')
@@ -57,9 +68,7 @@ pub(super) fn prepare_jvm(c: &Connection<'_>) -> Result<()> {
          CROSS JOIN symbols_rows o ON o.id=s.owner_id
          WHERE f.language IN (SELECT id FROM atoms WHERE value IN ('java','kotlin'))
            AND o.kind_value IN (SELECT id FROM atoms WHERE value IN ('file','module'));
-         CREATE TEMP TABLE IF NOT EXISTS resolution_jvm_files(
-            language INTEGER,package INTEGER,module INTEGER,id INTEGER,
-            PRIMARY KEY(language,package,module,id)) WITHOUT ROWID;
+
          DELETE FROM resolution_jvm_files;
          INSERT INTO resolution_jvm_files
          SELECT f.language,f.package,f.module,s.id
@@ -91,6 +100,22 @@ impl Lookup<'_, '_> {
         ) && context.declared_namespace.is_empty()
         {
             return Ok(false);
+        }
+        if self.language == Language::Scala
+            && context.language == Language::Scala
+            && context.input_format == Some(Language::Scala)
+            && self.fact.is_some()
+        {
+            return self.scala_peers(context, name);
+        }
+        if let Some(index) = &self.prepared.catalog
+            && self.language == context.language
+            && matches!(
+                context.language,
+                Language::Java | Language::Kotlin | Language::Go | Language::Swift
+            )
+        {
+            return index.package_peers(self.connection, context, name);
         }
         if self.jvm_lookup(context) {
             let inserted = self.connection.cached_execute(
@@ -157,7 +182,14 @@ impl Lookup<'_, '_> {
         }
         let normalized = module.replace(['.', '\\'], "::");
         if context.language == Language::Cpp {
-            cxx::owners(self.connection, &context.package, &normalized, depth)?;
+            cxx::owners(
+                self.connection,
+                context.id,
+                &context.package,
+                &normalized,
+                cxx::cutoff(self, context.id)?,
+                depth,
+            )?;
         } else {
             self.connection.cached_execute(
                 "INSERT OR IGNORE INTO resolution_module_owners
@@ -177,11 +209,14 @@ impl Lookup<'_, '_> {
     }
 
     pub(super) fn namespace_peers(
-        &self,
+        &mut self,
         context: &FileContext,
         scope: u32,
         name: &str,
     ) -> Result<bool> {
+        if context.language == Language::Cpp {
+            return self.cpp_peers(context, scope, name);
+        }
         if !matches!(context.language, Language::CSharp | Language::Php) {
             return Ok(false);
         }
@@ -233,7 +268,13 @@ impl Lookup<'_, '_> {
         }
         let name = name.replace(['.', '\\'], "::");
         if context.language == Language::Cpp {
-            return cxx::declared(self.connection, &context.package, &name);
+            return cxx::declared(
+                self.connection,
+                context.id,
+                &context.package,
+                &name,
+                cxx::cutoff(self, context.id)?,
+            );
         }
         Ok(self.connection.cached_row(
             "SELECT EXISTS(SELECT 1 FROM namespace_paths

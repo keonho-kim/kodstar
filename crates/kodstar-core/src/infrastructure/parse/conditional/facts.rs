@@ -3,24 +3,20 @@
 // Usage: conditional 추출이 각 투영의 사실을 전달하고 파일 종료 시 해제.
 // Related: crates/kodstar-core/src/infrastructure/parse/conditional/mod.rs, crates/kodstar-core/src/domain/facts.rs.
 
-use super::spill::Spill;
+use super::spill::registry::Registry;
 #[cfg(test)]
 mod tests;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, ErrorKind, Result};
-use crate::domain::facts::{Definition, Fact, Scope};
-use std::collections::{HashMap, HashSet};
+use crate::domain::facts::{Fact, Scope};
+use std::collections::HashMap;
 
 pub(in crate::infrastructure::parse) struct Merger<'a> {
-    definitions: HashMap<(Definition, Option<Scope>), u32>,
-    scopes: HashMap<Scope, u32>,
-    facts: HashSet<Fact>,
+    registry: Registry,
     mapping: HashMap<u32, u32>,
     pending: Option<Scope>,
     next: u32,
-    bytes: usize,
     limit: usize,
-    spill: Option<Spill>,
     cancel: &'a Cancellation,
     emit: &'a mut dyn FnMut(Fact) -> Result<()>,
 }
@@ -28,19 +24,16 @@ pub(in crate::infrastructure::parse) struct Merger<'a> {
 impl<'a> Merger<'a> {
     pub(in crate::infrastructure::parse) fn new(
         limit: usize,
+        source_bytes: usize,
         cancel: &'a Cancellation,
         emit: &'a mut dyn FnMut(Fact) -> Result<()>,
     ) -> Self {
         Self {
-            definitions: HashMap::new(),
-            scopes: HashMap::new(),
-            facts: HashSet::new(),
+            registry: Registry::new(limit, source_bytes),
             mapping: HashMap::new(),
             pending: None,
             next: 0,
-            bytes: 0,
             limit,
-            spill: None,
             cancel,
             emit,
         }
@@ -66,37 +59,10 @@ impl<'a> Merger<'a> {
             .ok_or_else(|| Error::operation("conditional fact references an unknown local object"))
     }
 
-    fn allocate(&mut self) -> Result<u32> {
-        self.next = self
-            .next
+    fn next_id(&self) -> Result<u32> {
+        self.next
             .checked_add(1)
-            .ok_or_else(|| Error::new(ErrorKind::Limit, "too many conditional syntax objects"))?;
-        Ok(self.next)
-    }
-
-    fn reserve(&mut self, bytes: usize) -> Result<()> {
-        self.cancel.check()?;
-        if self.spill.is_some() {
-            return Ok(());
-        }
-        // Include hash-table spare capacity, ID maps and insertion reallocation overhead.
-        self.bytes = self
-            .bytes
-            .saturating_add(bytes.saturating_add(256).saturating_mul(2));
-        if self.bytes > self.limit {
-            let spill = Spill::new(self.limit)?;
-            for (key, value) in std::mem::take(&mut self.definitions) {
-                spill.insert(&key, value, self.cancel)?;
-            }
-            for (key, value) in std::mem::take(&mut self.scopes) {
-                spill.insert(&key, value, self.cancel)?;
-            }
-            for key in std::mem::take(&mut self.facts) {
-                spill.insert(&key, 0, self.cancel)?;
-            }
-            self.spill = Some(spill);
-        }
-        Ok(())
+            .ok_or_else(|| Error::new(ErrorKind::Limit, "too many conditional syntax objects"))
     }
 
     fn flush_scope(&mut self) -> Result<()> {
@@ -106,21 +72,11 @@ impl<'a> Merger<'a> {
         let local = scope.local_id;
         scope.local_id = 0;
         scope.parent = scope.parent.map(|id| self.id(id)).transpose()?;
-        let existing = if let Some(spill) = &self.spill {
-            spill.find(&scope, self.cancel)?
+        let id = self.next_id()?;
+        let canonical = if let Some(previous) = self.registry.record(&scope, id, self.cancel)? {
+            previous
         } else {
-            self.scopes.get(&scope).copied()
-        };
-        let canonical = if let Some(id) = existing {
-            id
-        } else {
-            self.reserve(std::mem::size_of::<Scope>())?;
-            let id = self.allocate()?;
-            if let Some(spill) = &self.spill {
-                spill.insert(&scope, id, self.cancel)?;
-            } else {
-                self.scopes.insert(scope.clone(), id);
-            }
+            self.next = id;
             scope.local_id = id;
             (self.emit)(Fact::Scope(scope))?;
             id
@@ -151,42 +107,30 @@ impl<'a> Merger<'a> {
                     scope.parent = scope.parent.map(|id| self.id(id)).transpose()?;
                 }
                 let key = (definition, scope);
-                let existing = if let Some(spill) = &self.spill {
-                    spill.find(&key, self.cancel)?
-                } else {
-                    self.definitions.get(&key).copied()
-                };
-                let canonical = if let Some(id) = existing {
-                    id
-                } else {
-                    self.reserve(
-                        std::mem::size_of::<Fact>()
-                            + key.0.payload_bytes()
-                            + std::mem::size_of::<Scope>(),
-                    )?;
-                    let id = self.allocate()?;
-                    if let Some(spill) = &self.spill {
-                        spill.insert(&key, id, self.cancel)?;
+                let id = self.next_id()?;
+                let canonical =
+                    if let Some(previous) = self.registry.record(&key, id, self.cancel)? {
+                        previous
                     } else {
-                        self.definitions.insert(key.clone(), id);
-                    }
-                    let (mut definition, mut scope) = key;
-                    if let Some(scope) = &mut scope {
-                        scope.local_id = id;
-                    }
-                    if let Some(scope) = scope {
-                        (self.emit)(Fact::Scope(scope))?;
-                    }
-                    definition.local_id = id;
-                    (self.emit)(Fact::Definition(definition))?;
-                    id
-                };
+                        self.next = id;
+                        let (mut definition, mut scope) = key;
+                        if let Some(scope) = &mut scope {
+                            scope.local_id = id;
+                        }
+                        if let Some(scope) = scope {
+                            (self.emit)(Fact::Scope(scope))?;
+                        }
+                        definition.local_id = id;
+                        (self.emit)(Fact::Definition(definition))?;
+                        id
+                    };
                 self.map(local, canonical)?;
                 return Ok(());
             }
             Fact::Use(ref mut usage) => {
                 usage.source = self.id(usage.source)?;
                 usage.scope = self.id(usage.scope)?;
+                usage.remap_local_target(|local| self.id(local))?;
             }
             Fact::Binding(ref mut binding) => {
                 binding.scope = self.id(binding.scope)?;
@@ -194,18 +138,7 @@ impl<'a> Merger<'a> {
             }
             Fact::Module { .. } => {}
         }
-        let existing = if let Some(spill) = &self.spill {
-            spill.find(&fact, self.cancel)?.is_some()
-        } else {
-            self.facts.contains(&fact)
-        };
-        if !existing {
-            self.reserve(fact.owned_bytes())?;
-            if let Some(spill) = &self.spill {
-                spill.insert(&fact, 0, self.cancel)?;
-            } else {
-                self.facts.insert(fact.clone());
-            }
+        if self.registry.record(&fact, 0, self.cancel)?.is_none() {
             (self.emit)(fact)?;
         }
         Ok(())

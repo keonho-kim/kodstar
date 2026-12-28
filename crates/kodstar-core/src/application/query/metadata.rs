@@ -7,7 +7,7 @@ use crate::application::workspace::SelectedProject;
 use crate::domain::{
     diagnostics::Result,
     query::Refresh,
-    results::{MaintenanceReport, QueryMetadata},
+    results::{MaintenanceReport, QueryMetadata, RESULT_SCHEMA_VERSION},
 };
 use crate::infrastructure::{cache::paths::encoding, index};
 use rusqlite::Connection;
@@ -22,7 +22,7 @@ pub(crate) fn read(
     let coverage = index::statistics::read(connection)?;
     Ok(QueryMetadata {
         maintenance,
-        schema_version: 2,
+        schema_version: RESULT_SCHEMA_VERSION,
         relation_registry_version,
         engine_version: crate::VERSION,
         root: Some(selected.root.to_string_lossy().into_owned()),
@@ -38,7 +38,7 @@ pub(crate) fn read(
 pub(crate) fn detached() -> QueryMetadata {
     QueryMetadata {
         maintenance: None,
-        schema_version: 2,
+        schema_version: RESULT_SCHEMA_VERSION,
         relation_registry_version: crate::domain::relations::RELATION_REGISTRY_VERSION,
         engine_version: crate::VERSION,
         root: None,

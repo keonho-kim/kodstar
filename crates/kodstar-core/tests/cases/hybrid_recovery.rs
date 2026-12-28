@@ -1,4 +1,4 @@
-// Purpose: 기본 구문 그래프·부분 복구·선택적 native 보강의 독립성과 증분 일치 검증.
+// Purpose: 기본 구문 그래프·부분 복구의 독립성과 증분 일치 검증.
 // Pattern: Integration Test.
 // Usage: engine 통합 검사에서 외부 SDK나 빌드 실행 없이 검증.
 // Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/infrastructure/parse/mod.rs.
@@ -7,12 +7,11 @@ use crate::support::{snapshot::normalized_index, *};
 use kodstar_core::*;
 
 #[test]
-fn missing_sdk_keeps_a_usable_syntax_graph_and_separate_native_diagnostics() -> TestResult {
+fn missing_sdk_keeps_a_usable_syntax_graph() -> TestResult {
     let p = Project::new()?;
     p.write("main.cpp", "#include <missing_project_sdk.hpp>\nint target() { return 1; }\nint caller() { return target(); }\n")?;
     let report = p.build(false)?;
     assert_eq!(report.coverage.failed_files, 0);
-    assert!(report.coverage.native_incomplete_files > 0);
     let rows = p.query(Query::Deps {
         selector: selector("main.cpp", "caller"),
     })?;

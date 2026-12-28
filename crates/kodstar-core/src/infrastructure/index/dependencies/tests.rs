@@ -95,7 +95,7 @@ fn selected_fact_replacement_preserves_other_consumers_of_each_key() -> Result<(
         "INSERT INTO dependent_files VALUES(1); INSERT INTO affected_facts VALUES(1);
         DELETE FROM resolution_dependencies;",
     )?;
-    prepare_selected(&c)?;
+    selection::prepare_selected(&c)?;
     assert_eq!(
         c.query_row("SELECT sum(count) FROM lookup_blocks", [], |r| r
             .get::<_, usize>(0))?,
@@ -121,7 +121,12 @@ fn selected_fact_replacement_preserves_other_consumers_of_each_key() -> Result<(
 
 #[test]
 fn fresh_publication_preserves_hits_and_misses_for_wide_and_compact_ids() -> Result<()> {
-    for (first, buffered) in [(1_i64, true), (1, false), (i64::from(u32::MAX) + 1, false)] {
+    for (first, buffered) in [
+        (1_i64, true),
+        (1, false),
+        (i64::from(u32::MAX) + 1, false),
+        (i64::MAX - 1, false),
+    ] {
         let mut c = Connection::open_in_memory()?;
         register(&c)?;
         super::super::packed::register(&c)?;
@@ -192,7 +197,7 @@ fn fresh_lookup_pages_keep_dense_ids_and_last_write_across_sql_and_parallel_sort
     use crate::Cancellation;
     use rusqlite::types::Value;
 
-    fn publish(buffered: bool, parallel: bool) -> Result<Vec<Vec<Value>>> {
+    fn publish(buffered: bool, parallel: bool, mixed: bool) -> Result<Vec<Vec<Value>>> {
         let mut c = Connection::open_in_memory()?;
         packed::register(&c)?;
         register(&c)?;
@@ -214,6 +219,9 @@ fn fresh_lookup_pages_keep_dense_ids_and_last_write_across_sql_and_parallel_sort
         let tx = c.transaction()?;
         let mut journal = journal::Journal::new(&tx, 1 << 20);
         let cancel = Cancellation::default();
+        if mixed {
+            tx.execute("UPDATE atoms SET value='kotlin'", [])?;
+        }
         if buffered {
             let budget = Budget::new(&tx, "lookup budget")?;
             journal.buffer_initial(&budget, &cancel)?;
@@ -222,9 +230,22 @@ fn fresh_lookup_pages_keep_dense_ids_and_last_write_across_sql_and_parallel_sort
             let file = id % 2 + 1;
             let name = format!("한글/기호_{}", id % 137);
             journal.record(file, id, "scope", &name, true)?;
-            journal.record(file, id, "name", "common", false)?;
+            journal.record(file, id, "name", "common", mixed && id == 1)?;
             if id % 3 == 0 {
-                journal.record(file, id, "scope", &name, false)?;
+                journal.record(file, id, "scope", &name, mixed && id == 3)?;
+            }
+        }
+        if mixed {
+            // The second range repeats a previous key, with the last outcome
+            // in the opposite direction. A later SQL read must see it too.
+            let mut more = journal::Journal::new(&tx, 1 << 20);
+            more.start_runs(Budget::new(&tx, "range")?.as_ref(), &cancel)?;
+            more.record(2, 1, "name", "common", true)?;
+            more.record(2, 1, "name", "common", false)?;
+            more.record(2, 3, "scope", "한글/기호_3", false)?;
+            journal.append(more.into_ranges()?)?;
+            if !parallel {
+                journal.prepare_read()?;
             }
         }
         journal.publish(parallel, || Ok(()))?;
@@ -245,9 +266,11 @@ fn fresh_lookup_pages_keep_dense_ids_and_last_write_across_sql_and_parallel_sort
         }
         Ok(result)
     }
-    let sql = publish(false, false)?;
+    let sql = publish(false, false, false)?;
     assert!(!sql.is_empty());
-    assert_eq!(publish(true, false)?, sql);
-    assert_eq!(publish(true, true)?, sql);
+    assert_eq!(publish(true, false, false)?, sql);
+    assert_eq!(publish(true, true, false)?, sql);
+    assert_eq!(publish(true, true, true)?, sql);
+    assert_eq!(publish(true, false, true)?, sql);
     Ok(())
 }

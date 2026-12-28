@@ -7,6 +7,33 @@ use crate::support::*;
 use kodstar_core::*;
 
 #[test]
+fn scala_package_peers_distinguish_companions_and_unrelated_packages() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "Base.scala",
+        "package app\nclass Parent\nobject Parent {}\n",
+    )?;
+    p.write("Other.scala", "package other\nclass Parent\n")?;
+    p.write("Child.scala", "package app\nclass Child extends Parent\n")?;
+    p.build(false)?;
+    let rows = p.query(Query::Deps {
+        selector: selector("Child.scala", "Child"),
+    })?;
+    assert!(
+        relationships(&rows).iter().any(|edge| {
+            edge.relation == "inherits"
+                && edge.resolution == "resolved"
+                && edge.target.as_ref().is_some_and(|target| {
+                    target.kind == "class" && target.file == "Base.scala" && target.name == "Parent"
+                })
+        }),
+        "{:?}",
+        rows.rows
+    );
+    Ok(())
+}
+
+#[test]
 fn scala_flat_and_variant_type_parameters_shadow_same_named_global_types() -> TestResult {
     let p = Project::new()?;
     p.write("Main.scala","class T\ntrait Show[A]\nclass Base\nclass Box[+T <: Base : Show](val value: T)\ndef use[T: Show](value: T): T = value\n")?;

@@ -73,8 +73,20 @@ pub(super) fn absolute(page: i64, slot: i64) -> Result<i64> {
 }
 
 pub(super) fn pairs(bytes: &[u8]) -> Result<Vec<(i64, i64)>> {
-    let mut input = Input(bytes);
     let mut pairs = Vec::new();
+    visit_pairs(bytes, |kind, entity| {
+        pairs.push((kind, entity));
+        Ok(())
+    })?;
+    Ok(pairs)
+}
+
+pub(super) fn visit_pairs(
+    bytes: &[u8],
+    mut visit: impl FnMut(i64, i64) -> Result<()>,
+) -> Result<()> {
+    let mut input = Input(bytes);
+    let mut total = 0;
     let mut previous_kind = 0;
     while !input.0.is_empty() {
         let kind = input.id()?;
@@ -83,7 +95,7 @@ pub(super) fn pairs(bytes: &[u8]) -> Result<Vec<(i64, i64)>> {
             || kind <= previous_kind
             || count == 0
             || count > 256
-            || pairs.len() as u64 + count > 512
+            || total + count > 512
         {
             return Err(codec::invalid());
         }
@@ -94,9 +106,10 @@ pub(super) fn pairs(bytes: &[u8]) -> Result<Vec<(i64, i64)>> {
             if gap == 0 {
                 return Err(codec::invalid());
             }
-            pairs.push((kind, entity));
+            visit(kind, entity)?;
         }
+        total += count;
         previous_kind = kind;
     }
-    Ok(pairs)
+    Ok(())
 }

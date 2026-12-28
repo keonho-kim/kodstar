@@ -17,6 +17,7 @@ impl Lookup<'_, '_> {
     ) -> Result<bool> {
         let frame = self.external_scope()?;
         self.type_expression(context, scope, position, "Environment", depth + 1)?;
+        self.materialize_externals()?;
         let established: bool = self.connection.cached_row(
             "SELECT NOT EXISTS(SELECT 1 FROM resolution_candidates)
              AND EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key=?2)

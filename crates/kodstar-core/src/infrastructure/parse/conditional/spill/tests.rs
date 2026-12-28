@@ -17,14 +17,16 @@ fn module(name: impl Into<String>) -> Fact {
 fn digest_collision_still_compares_every_key_byte() -> Result<()> {
     let cancel = Cancellation::default();
     let spill = Spill::new(8192)?;
-    spill.insert(&module("abcd"), 9, &cancel)?;
-    let (digest, _) = stream::digest(&module("abce"), &cancel)?;
+    let a = module("abcd".repeat(5000));
+    let b = module("abce".repeat(5000));
+    spill.insert(&a, 9, &cancel)?;
+    let (digest, _) = stream::digest(&b, &cancel)?;
     spill
         .connection
         .execute("UPDATE keys SET digest=?1", [digest.as_bytes().as_slice()])?;
-    assert_eq!(spill.find(&module("abce"), &cancel)?, None);
-    spill.insert(&module("abce"), 10, &cancel)?;
-    assert_eq!(spill.find(&module("abce"), &cancel)?, Some(10));
+    assert_eq!(spill.find(&b, &cancel)?, None);
+    spill.insert(&b, 10, &cancel)?;
+    assert_eq!(spill.find(&b, &cancel)?, Some(10));
     Ok(())
 }
 
@@ -64,5 +66,20 @@ fn optional_fields_and_chunk_boundaries_distinguish_binding_targets() -> Result<
         None
     );
     assert_eq!(spill.find(&binding(None, None), &cancel)?, Some(8));
+    Ok(())
+}
+
+#[test]
+fn similar_keys_at_the_inline_boundary_remain_distinct() -> Result<()> {
+    let cancel = Cancellation::default();
+    let spill = Spill::new(8192)?;
+    for n in 500..520 {
+        let key = module("x".repeat(n));
+        assert_eq!(spill.find(&key, &cancel)?, None);
+        spill.insert(&key, n as u32, &cancel)?;
+    }
+    for n in 500..520 {
+        assert_eq!(spill.find(&module("x".repeat(n)), &cancel)?, Some(n as u32));
+    }
     Ok(())
 }

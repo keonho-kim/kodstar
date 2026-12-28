@@ -29,6 +29,10 @@ fn main() {
     c_config.file(&parser_path);
     println!("cargo:rerun-if-changed={}", parser_path.to_str().unwrap());
 
+    c_config.file(src_dir.join("scanner.c"));
+    println!("cargo:rerun-if-changed=src/macro_lookahead.h");
+    println!("cargo:rerun-if-changed=src/scanner.c");
+    println!("cargo:rerun-if-changed=src/macro_scanner.h");
     c_config.compile("tree-sitter-c");
 
     println!("cargo:rustc-check-cfg=cfg(with_highlights_query)");

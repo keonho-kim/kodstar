@@ -5,14 +5,19 @@
 
 use crate::application::analysis::resolve::modules::export_records::Export;
 use crate::application::analysis::resolve::{FileContext, Lookup};
-use crate::domain::diagnostics::Result;
+use crate::domain::{diagnostics::Result, languages::Language};
 use rusqlite::params;
 
 #[cfg(test)]
 mod tests;
 
-fn candidate_name_guard(language: crate::domain::languages::Language) -> &'static str {
-    use crate::domain::languages::Language;
+fn candidate_query(language: Language) -> &'static str {
+    static INDEXED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        CANDIDATES.replace(
+            "/* indexed name guard */",
+            "s.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?4)) AND",
+        )
+    });
     if matches!(
         language,
         Language::Rust
@@ -21,10 +26,14 @@ fn candidate_name_guard(language: crate::domain::languages::Language) -> &'stati
             | Language::Java
             | Language::Kotlin
             | Language::Swift
+            | Language::Scala
+            | Language::Ruby
+            | Language::JavaScript
+            | Language::TypeScript
     ) {
-        "s.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?4)) AND"
+        &INDEXED
     } else {
-        ""
+        CANDIDATES
     }
 }
 
@@ -48,35 +57,31 @@ impl Lookup<'_, '_> {
         name: &str,
         depth: usize,
     ) -> Result<()> {
-        if context.language == crate::domain::languages::Language::Python {
+        if context.language == Language::Python {
             return self.python_module_name(name, depth);
         }
         let (head, tail) = name
             .split_once("::")
             .map_or((name, None), |(a, b)| (a, Some(b)));
         let previous = self.namespace;
-        if self.language == crate::domain::languages::Language::Rust && tail.is_some() {
+        if self.language == Language::Rust && tail.is_some() {
             self.namespace = crate::domain::resolve::namespaces::Namespace::Types;
         }
-        let head = if matches!(
-            self.language,
-            crate::domain::languages::Language::Rust | crate::domain::languages::Language::Erlang
-        ) {
+        let head = if matches!(self.language, Language::Rust | Language::Erlang) {
             head.trim_end_matches('!')
         } else {
             head
         };
-        let (head, arity) = if context.language == crate::domain::languages::Language::Elixir {
+        let (head, arity) = if context.language == Language::Elixir {
             head.rsplit_once('/')
                 .and_then(|(n, a)| a.parse::<u32>().ok().map(|a| (n, Some(a))))
                 .unwrap_or((head, None))
         } else {
             (head, None)
         };
-        let name_filter = candidate_name_guard(context.language);
         let key = context.language.lookup_key(head);
         self.connection.cached_execute(
-            &CANDIDATES.replace("/* indexed name guard */", name_filter),
+            candidate_query(context.language),
             params![head, depth, arity, key, context.id, self.namespace.as_str()],
         )?;
         self.scala_targets()?;
@@ -95,26 +100,25 @@ impl Lookup<'_, '_> {
             }
             return Ok(());
         }
-        let rust_key =
-            (self.language == crate::domain::languages::Language::Rust).then_some(key.as_ref());
-        if !self.prepared.module_exports
-            || match rust_key {
-                Some(key) => !self.rust_export_possible(depth, head, key)?,
-                None => false,
-            }
-        {
+        let rust_key = (self.language == Language::Rust).then_some(key.as_ref());
+        let indexed = rust_key.is_some()
+            || matches!(
+                context.language,
+                Language::JavaScript | Language::TypeScript
+            );
+        if !self.prepared.module_exports || (indexed && !self.export_possible(depth, head, &key)?) {
             self.rule = "explicit_module_export";
             return self.component_default(head, depth);
         }
         // Explicit names win over star exports. Star exports never forward `default`.
-        if let Some(record) = self.single_export(head, rust_key, depth)? {
+        if let Some(record) = self.single_export(head, rust_key, depth, indexed)? {
             self.resolve_export(context, &record, head, tail, depth)?;
             self.component_default(head, depth)?;
             self.rule = "explicit_module_export";
             return Ok(());
         }
         let snapshot = self.snapshot_modules(depth)?;
-        let name_filter = if rust_key.is_some() {
+        let name_filter = if indexed {
             "e.name_key IN (SELECT id FROM atoms WHERE value IN (?1,?3,'*')) AND"
         } else {
             ""
@@ -223,9 +227,7 @@ impl Lookup<'_, '_> {
             self.candidate_only = true;
             self.reason = Some("conditional module export may not be defined");
         }
-        if target_context.language == crate::domain::languages::Language::Rust
-            && record.module.as_deref() == Some("")
-        {
+        if target_context.language == Language::Rust && record.module.as_deref() == Some("") {
             if let Some(local) = record.imported.as_deref() {
                 self.local_export(
                     target_context,
@@ -276,7 +278,7 @@ impl Lookup<'_, '_> {
         tail: Option<&str>,
         depth: usize,
     ) -> Result<()> {
-        if context.language == crate::domain::languages::Language::Rust {
+        if context.language == Language::Rust {
             let local = if self.namespace == crate::domain::resolve::namespaces::Namespace::Macros {
                 format!("{}!", local.trim_end_matches('!'))
             } else {
@@ -316,7 +318,7 @@ SELECT s.id FROM symbols s JOIN resolution_modules m ON m.id=s.file_id
 JOIN symbols o ON o.id=s.owner_id
 WHERE /* indexed name guard */ m.depth=?2 AND (s.name=?1 OR s.language IN ('rust','kotlin') AND s.name_key=?4) AND o.kind_id IN (SELECT id FROM atoms WHERE value IN ('file','module'))
 AND (s.language NOT IN ('javascript','typescript','erlang','elixir','go') OR s.exported=1)
-AND (s.language<>'rust' OR s.kind<>'macro')
+AND (s.language NOT IN ('rust','c','cpp') OR s.kind<>'macro')
 AND (s.language<>'erlang' OR EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND b.namespace IN ('any',?6)))
 AND (s.language<>'zig' OR s.exported=1 OR s.file_id=?5)
 AND (s.language<>'swift' OR s.exported=1 OR EXISTS(SELECT 1 FROM files caller JOIN files target ON target.id=s.file_id WHERE caller.id=?5 AND caller.module=target.module AND caller.package=target.package))

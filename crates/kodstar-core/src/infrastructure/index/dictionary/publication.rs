@@ -3,7 +3,7 @@
 // Usage: dependencies가 생성된 ID를 직접 사용하거나 dictionary_pending을 소비.
 // Related: crates/kodstar-core/src/infrastructure/index/dictionary/mod.rs, crates/kodstar-core/src/infrastructure/index/dependencies/mod.rs.
 
-use super::super::packed::codec::invalid;
+use super::super::packed::{codec::invalid, statements};
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
 struct Pending {
@@ -30,14 +30,27 @@ impl Pending {
     }
 
     fn load(c: &Connection, kind: String, key: &str) -> Result<Self> {
-        let old:Option<(i64,String,usize,Vec<u8>)>=c.query_row("SELECT id,last,count,payload FROM dictionary_blocks WHERE kind=?1 AND first<=?2 ORDER BY first DESC LIMIT 1",params![kind,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let old: Option<(i64, String, usize, Vec<u8>)> = statements::row(
+            c,
+            "SELECT id,last,count,payload FROM dictionary_blocks
+             WHERE kind=?1 AND first<=?2 ORDER BY first DESC LIMIT 1",
+            params![kind, key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
         let (block, keys) = match old {
             Some((id, last, count, bytes)) if count < 32 || last.as_str() >= key => {
                 (id, super::codec::decode(&bytes, count)?)
             }
             _ => (0, Vec::new()),
         };
-        let next=c.query_row("SELECT first FROM dictionary_blocks WHERE kind=?1 AND first>?2 ORDER BY first LIMIT 1",params![kind,key],|r|r.get(0)).optional()?;
+        let next = statements::row(
+            c,
+            "SELECT first FROM dictionary_blocks WHERE kind=?1 AND first>?2 ORDER BY first LIMIT 1",
+            params![kind, key],
+            |r| r.get(0),
+        )
+        .optional()?;
         Ok(Self {
             block,
             kind,
@@ -98,7 +111,7 @@ pub(crate) fn publish(c: &Connection) -> Result<()> {
 }
 
 /// Input must be sorted by (kind, lookup_key). Finish before publishing postings.
-pub(in crate::infrastructure::index) struct SortedKeys<'a> {
+struct SortedKeys<'a> {
     c: &'a Connection,
     next: i64,
     fresh: bool,

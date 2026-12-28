@@ -1,4 +1,4 @@
-// Purpose: SQLite connection·저장 버전과 공개 결과 행 읽기.
+// Purpose: SQLite 연결 설정과 저장 형식·공개 세대의 유효성 검사.
 // Pattern: Storage Adapter.
 // Usage: 분석·조회 실행이 connection을 열고 빌림.
 // Related: crates/kodstar-core/src/infrastructure/index/schema.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
@@ -10,59 +10,41 @@ pub(crate) mod append_reuse;
 pub(crate) mod atoms;
 pub(crate) mod body_reuse;
 pub(crate) mod cached;
-mod definitions;
 pub(crate) mod dependencies;
 pub(crate) mod dictionary;
 mod display_path;
 mod fact_statements;
-mod facts;
+pub(crate) mod facts;
 pub(crate) mod failures;
 pub(crate) mod fixed;
 pub(crate) mod idle;
 pub(crate) mod inert_inputs;
 pub(crate) mod invalidation;
 pub(crate) mod links;
-mod lisp_metadata;
 pub(crate) mod metadata;
-pub(crate) mod native;
+
 mod packed;
 pub(crate) mod previous;
 pub(crate) mod ranked_terms;
 pub(crate) mod reader;
 pub(crate) mod records;
 pub(crate) mod relations;
-mod runtime;
+pub(crate) mod runtime;
 mod schema;
 pub(crate) mod snapshot;
 pub(crate) mod statistics;
-mod write;
+pub(crate) mod write;
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite::{Connection, OpenFlags};
 
 use crate::domain::diagnostics::{Error, Result};
-use crate::domain::source::SourceSpan;
-use crate::domain::symbols::Symbol;
-use crate::infrastructure::cache::paths::{encoding, path_bytes, path_from_bytes};
+use crate::infrastructure::cache::paths::path_bytes;
 
-pub(crate) use facts::{FactWriter, FileFacts};
-pub(crate) use runtime::{BusyScope, bind_wait, limit_reads};
-pub(crate) use write::{FileRecord, clear_file};
-
-pub(crate) const STORAGE_VERSION: u32 = 20;
-pub(crate) const EXTRACTION_VERSION: u32 = 61;
+pub(crate) const STORAGE_VERSION: u32 = 22;
+pub(crate) const EXTRACTION_VERSION: u32 = 65;
 const APPLICATION_ID: u32 = 0x4b535441;
-
-pub(crate) const SYMBOL_COLUMNS: &str = "
-    COALESCE((SELECT canonical_id FROM symbol_aliases WHERE symbol_id=s.id),s.id),
-    s.logical_key,s.name,s.qualified_name,s.kind,s.language,f.display_path,
-    s.start_byte,s.end_byte,s.line,s.column_byte,s.end_line,s.end_column_byte,
-    s.signature,s.condition,
-    COALESCE((SELECT canonical_id FROM symbol_aliases WHERE symbol_id=s.owner_id),s.owner_id),
-    f.path,f.module,f.package,s.scope_id,
-    (1+(SELECT COUNT(*) FROM symbol_aliases WHERE canonical_id=
-        COALESCE((SELECT canonical_id FROM symbol_aliases WHERE symbol_id=s.id),s.id)))";
 
 pub(crate) fn open(
     path: &Path,
@@ -151,69 +133,16 @@ pub(crate) fn prepare_write(connection: &Connection) -> Result<()> {
 
 pub(crate) fn require_committed(connection: &Connection) -> Result<(i64, u64, u32)> {
     let metadata = metadata::revision(connection)?;
-    check_generation(metadata.0)?;
-    Ok(metadata)
-}
-
-fn check_generation(generation: i64) -> Result<()> {
-    if generation == 0 {
+    if metadata.0 == 0 {
         return Err(Error::not_found(
             "no completed index found; run kodstar init first",
         ));
     }
-    Ok(())
-}
-
-pub(crate) fn symbol_from_row(row: &Row<'_>) -> rusqlite::Result<Symbol> {
-    let raw: Vec<u8> = row.get(16)?;
-    let path = path_from_bytes(&raw).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(16, rusqlite::types::Type::Blob, Box::new(error))
-    })?;
-    Ok(Symbol {
-        id: row.get(0)?,
-        logical_key: row.get(1)?,
-        name: row.get(2)?,
-        qualified_name: row.get(3)?,
-        kind: row.get(4)?,
-        language: row.get(5)?,
-        file: row.get(6)?,
-        file_encoding: encoding(&path),
-        definition: SourceSpan {
-            start_byte: row.get(7)?,
-            end_byte: row.get(8)?,
-            line: row.get(9)?,
-            column: row.get(10)?,
-            end_line: row.get(11)?,
-            end_column: row.get(12)?,
-        },
-        definitions: Vec::new(),
-        signature: row.get(13)?,
-        condition: row.get(14)?,
-        owner: row.get(15)?,
-        module: row.get(17)?,
-        package: row.get(18)?,
-        scope: row.get(19)?,
-    })
-}
-
-pub(crate) fn complete_symbol(
-    connection: &Connection,
-    symbol: &mut Symbol,
-    definitions: u64,
-) -> Result<()> {
-    definitions::attach(connection, symbol, definitions)?;
-    lisp_metadata::attach(connection, symbol)
-}
-
-/// Hex is kept at domain boundaries; persisted input and extraction digests use 32 bytes.
-pub(crate) fn hash_bytes(hash: &str) -> Result<[u8; 32]> {
-    blake3::Hash::from_hex(hash)
-        .map(|hash| *hash.as_bytes())
-        .map_err(|e| Error::caused_by("invalid stored analysis digest", e))
+    Ok(metadata)
 }
 
 fn configure(connection: &mut Connection, writable: bool, cache_bytes: usize) -> Result<()> {
-    bind_wait(connection)?;
+    runtime::bind_wait(connection)?;
     // The snapshot reader needs sqlite_dbpage SELECT, never page writes.
     connection.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     // Indexed lookups change keys on every row. Keep their plans stable across

@@ -53,7 +53,7 @@ impl View {
     // Discovery moves the pinned transaction to a worker with its own
     // cancellation scope after selection has completed on the writer.
     pub(crate) fn bind_scanner(&mut self) -> Result<()> {
-        index::bind_wait(&mut self.connection)
+        index::runtime::bind_wait(&mut self.connection)
     }
 }
 
@@ -206,7 +206,7 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
         .join("inventory.sqlite");
     let mut connection =
         Connection::open_with_flags(database, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-    index::bind_wait(&mut connection)?;
+    index::runtime::bind_wait(&mut connection)?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=FILE;")?;
     let kib = if write {
         CACHE_BYTES

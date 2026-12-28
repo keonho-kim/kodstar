@@ -1,10 +1,44 @@
 // Purpose: 조건부 주석·상속 설정 부재·복합 타입 오버로드의 입력 경계 검증.
 // Pattern: Integration Test.
 // Usage: engine 통합 검사에서 유효 입력 보존과 설정 복구를 확인.
-// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/application/analysis/configurations.rs.
+// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/application/analysis/configurations/mod.rs.
 
 use crate::support::{snapshot::normalized_index, *};
 use kodstar_core::*;
+
+#[test]
+fn independent_constant_guards_preserve_macro_conditions_and_report_broken_code() -> TestResult {
+    let p = Project::new()?;
+    let mut source = String::from("#ifndef CODES_H\n#define CODES_H\ntypedef long Code;\n");
+    for i in 0..320 {
+        source.push_str(&format!(
+            "#ifndef CODE_{i}\n# define CODE_{i} ((Code) 0x{i:08X}L)\n#endif\n"
+        ));
+    }
+    source.push_str(
+        "#if BROKEN\nint broken( {\n#else\nint intact(void) { return 1; }\n#endif\n#endif\n",
+    );
+    p.write("codes.h", &source)?;
+    let report = p.build(false)?;
+    assert_eq!(report.coverage.failed_files, 0);
+    assert_eq!(report.coverage.partial_files, 1);
+    let rows = p.query(Query::Symbols {
+        file: "codes.h".into(),
+    })?;
+    for name in ["CODE_0", "CODE_319"] {
+        assert!(
+            rows.rows.iter().any(|row| matches!(row,
+                QueryRow::Symbol(s) if s.kind == "macro" && s.name == name
+                && s.condition.as_deref().is_some_and(|c| c.contains(name) && c.contains("CODES_H"))
+            )),
+            "{name}"
+        );
+    }
+    assert!(rows.rows.iter().any(|row| matches!(row,
+        QueryRow::Symbol(s) if s.kind == "function" && s.name == "intact"
+    )));
+    Ok(())
+}
 
 #[test]
 fn multiline_directive_comments_preserve_both_conditional_regions() -> TestResult {

@@ -16,6 +16,20 @@ use crate::infrastructure::cache::paths::path_from_bytes;
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
 
+// These answers depend only on the immutable input inventory for this pass.
+// Do not cache package conditions, depth-local targets or per-fact evidence.
+pub(super) fn reset(c: &crate::infrastructure::index::cached::Sql<'_>) -> Result<()> {
+    c.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS resolution_js_paths(
+            path BLOB PRIMARY KEY,target INTEGER) WITHOUT ROWID;
+         CREATE TEMP TABLE IF NOT EXISTS resolution_js_manifests(
+            file INTEGER PRIMARY KEY,package INTEGER,workspace INTEGER);
+         DELETE FROM resolution_js_paths;
+         DELETE FROM resolution_js_manifests;",
+    )?;
+    Ok(())
+}
+
 impl Lookup<'_, '_> {
     pub(in crate::application::analysis::resolve) fn javascript_paths(
         &mut self,

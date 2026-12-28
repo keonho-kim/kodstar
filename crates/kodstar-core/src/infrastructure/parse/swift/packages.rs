@@ -1,7 +1,7 @@
 // Purpose: Package.swift의 정적 target·경로·소스·dependency 구문 사실 추출.
 // Pattern: Simple Module.
 // Usage: Swift manifest의 AST 순회가 target 생성 호출을 전달.
-// Related: crates/kodstar-core/src/infrastructure/parse/declarations.rs, crates/kodstar-core/src/application/analysis/swift_projects.rs.
+// Related: crates/kodstar-core/src/infrastructure/parse/declarations.rs, crates/kodstar-core/src/application/analysis/configurations/swift.rs.
 
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::{Binding, Fact};

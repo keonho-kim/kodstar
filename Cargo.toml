@@ -1,17 +1,16 @@
 [workspace]
-members = ["crates/kodstar-core", "crates/kodstar-cli", "crates/kodstar-clang"]
+members = ["crates/kodstar-core", "crates/kodstar-cli"]
 exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
 kodstar-core = { path = "crates/kodstar-core" }
-kodstar-clang = { path = "crates/kodstar-clang" }
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 prost = { version = "=0.14.6", default-features = false, features = ["std"] }
@@ -26,7 +25,6 @@ html-escape = "=0.3.0"
 shlex = "=2.0.1"
 smallvec = { version = "=1.16.4", features = ["union"] }
 smol_str = "=0.3.7"
-string-interner = { version = "=0.20.0", default-features = false, features = ["std", "backends"] }
 roaring = "=0.12.0"
 petgraph = { version = "=0.8.3", default-features = false, features = ["std"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }

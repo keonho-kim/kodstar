@@ -6,17 +6,11 @@
 use crate::domain::{
     diagnostics::Result,
     facts::{Binding, Fact},
-    languages::Language,
 };
 use crate::infrastructure::parse::{Extractor, span, text};
 use tree_sitter::Node;
 
 impl Extractor<'_> {
-    pub(in crate::infrastructure::parse) fn class_expression(&self, node: Node<'_>) -> bool {
-        matches!(self.language, Language::JavaScript | Language::TypeScript)
-            && node.kind() == "class"
-    }
-
     pub(in crate::infrastructure::parse) fn class_assignment(
         &mut self,
         node: Node<'_>,

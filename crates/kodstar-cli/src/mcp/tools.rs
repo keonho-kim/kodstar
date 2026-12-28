@@ -41,7 +41,7 @@ pub(super) struct Call {
 }
 
 fn confirm(args: &mut JsonObject) -> Input<()> {
-    if !flag(args, "confirm") {
+    if args.remove("confirm") != Some(Value::Bool(true)) {
         return Err(
             "This operation requires explicit approval before setting confirm=true.".into(),
         );
@@ -49,13 +49,9 @@ fn confirm(args: &mut JsonObject) -> Input<()> {
     Ok(())
 }
 
-fn flag(args: &mut JsonObject, key: &str) -> bool {
-    args.remove(key) == Some(Value::Bool(true))
-}
-
 pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<Call> {
     schema::validate(name, access, &args)?;
-    let all = name != "cache" && flag(&mut args, "all");
+    let all = name != "cache" && args.remove("all") == Some(Value::Bool(true));
     if all && args.contains_key("limit") {
         return Err("Omit limit when all=true.".into());
     }
@@ -79,14 +75,14 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<C
             confirm(&mut args)?;
             Command::Init(InitOptions {
                 path: None,
-                full: flag(&mut args, "full"),
-                verify: flag(&mut args, "verify"),
+                full: args.remove("full") == Some(Value::Bool(true)),
+                verify: args.remove("verify") == Some(Value::Bool(true)),
             })
         }
         "watch" => Command::Watch,
         "cache" => {
-            let all = flag(&mut args, "all");
-            let dry_run = flag(&mut args, "dry_run");
+            let all = args.remove("all") == Some(Value::Bool(true));
+            let dry_run = args.remove("dry_run") == Some(Value::Bool(true));
             let request = match args.remove("action").as_ref().and_then(Value::as_str) {
                 Some("list") if !dry_run && all => CacheRequest::List,
                 Some("list") if !dry_run => CacheRequest::ListProject,
@@ -133,7 +129,7 @@ pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<C
 }
 
 fn query_command(name: &str, mut args: JsonObject, all: bool, limit: usize) -> Input<Command> {
-    if flag_set(&args, "transitive") && args.contains_key("depth") {
+    if args.get("transitive") == Some(&Value::Bool(true)) && args.contains_key("depth") {
         return Err("Omit depth when transitive=true.".into());
     }
     if let Some(path) = args.get("file").and_then(Value::as_str) {
@@ -204,10 +200,6 @@ fn query_command(name: &str, mut args: JsonObject, all: bool, limit: usize) -> I
     Ok(Command::Query(Box::new(query)))
 }
 
-fn flag_set(args: &JsonObject, key: &str) -> bool {
-    args.get(key).and_then(Value::as_bool) == Some(true)
-}
-
 fn inspect_options(args: &JsonObject) -> Input<()> {
     let kind = args.get("kind").and_then(Value::as_str);
     let direction = args.get("direction").and_then(Value::as_str);
@@ -224,8 +216,8 @@ fn inspect_options(args: &JsonObject) -> Input<()> {
                     .get("relations")
                     .and_then(Value::as_array)
                     .is_some_and(|v| !v.is_empty())
-                || flag_set(args, "include_external")
-                || flag_set(args, "include_candidates") =>
+                || args.get("include_external") == Some(&Value::Bool(true))
+                || args.get("include_candidates") == Some(&Value::Bool(true)) =>
         {
             return Err("Omit direction and relationship filters for symbols.".into());
         }
@@ -234,14 +226,14 @@ fn inspect_options(args: &JsonObject) -> Input<()> {
     if matches!(kind, Some("symbols" | "list"))
         && (args.contains_key("name")
             || args.contains_key("at")
-            || flag_set(args, "sites")
-            || flag_set(args, "members"))
+            || args.get("sites") == Some(&Value::Bool(true))
+            || args.get("members") == Some(&Value::Bool(true)))
     {
         return Err("For symbols and list omit name, at, sites and members.".into());
     }
     if matches!(kind, Some("symbols" | "list" | "explain"))
         && (args.contains_key("depth")
-            || flag_set(args, "transitive")
+            || args.get("transitive") == Some(&Value::Bool(true))
             || args.contains_key("max_nodes"))
     {
         return Err("Use depth, transitive and max_nodes only with refs, deps or related.".into());

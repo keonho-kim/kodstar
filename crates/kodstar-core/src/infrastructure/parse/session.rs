@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/parse/mod.rs, crates/kodstar-core/src/infrastructure/parse/validation.rs.
 
 use crate::domain::cancellation::Cancellation;
-use crate::domain::diagnostics::{Error, Result};
+use crate::domain::diagnostics::{Error, Result, SourceNote};
 use crate::domain::languages::Language;
 use crate::infrastructure::parse::validation;
 use std::ops::ControlFlow;
@@ -15,12 +15,12 @@ use tree_sitter::{ParseOptions, Parser};
 mod tests;
 
 pub(crate) struct ParseSession {
-    pub(super) native: Option<crate::infrastructure::clang::Session>,
     parser: Parser,
-    pub(super) fact_limit: usize,
+    pub(in crate::infrastructure) fact_limit: usize,
     replay: Replay,
+    pub(super) selection: Option<super::conditional::Selection>,
     tree: Option<(tree_sitter::Language, blake3::Hash, tree_sitter::Tree)>,
-    pub(crate) fragments: Vec<usize>,
+    pub(crate) notes: Vec<SourceNote>,
     pub(crate) partial: Option<crate::domain::source::SourceSpan>,
 }
 
@@ -41,28 +41,22 @@ pub(crate) struct ParseSyntax<'a> {
 }
 
 impl ParseSession {
-    pub(crate) fn fact_limit(&self) -> usize {
-        self.fact_limit
-    }
-
-    pub(crate) fn native_report(&self) -> Option<std::sync::Arc<crate::domain::native::Report>> {
-        self.native.as_ref().and_then(|s| s.report())
-    }
     pub(crate) fn new(fact_limit: usize) -> Self {
         Self {
-            native: None,
             parser: Parser::new(),
             // Embedded adapters remove a short synthetic qualifier before applying the final fact budget.
             fact_limit: fact_limit.saturating_add(128),
             replay: Replay::Disabled,
+            selection: None,
             tree: None,
-            fragments: Vec::new(),
+            notes: Vec::new(),
             partial: None,
         }
     }
 
     pub(crate) fn begin_file(&mut self, replay: bool) {
-        self.fragments.clear();
+        self.selection = None;
+        self.notes.clear();
         self.partial = None;
         self.tree = None;
         self.replay = if replay {
@@ -81,22 +75,13 @@ impl ParseSession {
     }
 
     pub(crate) fn end_file(&mut self) {
-        if let Some(native) = &mut self.native {
-            native.clear();
-        }
+        self.selection = None;
         self.reset_syntax();
     }
 
     pub(super) fn reset_syntax(&mut self) {
         self.tree = None;
         self.replay = Replay::Disabled;
-    }
-
-    pub(crate) fn configure_native(
-        &mut self,
-        configuration: crate::infrastructure::clang::Configuration,
-    ) {
-        self.native = Some(crate::infrastructure::clang::Session::new(configuration));
     }
 
     pub(crate) fn parse_tree(

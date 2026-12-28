@@ -3,7 +3,7 @@
 // Usage: packed virtual table과 dependency publication이 같은 transaction에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/codec.rs, crates/kodstar-core/src/infrastructure/index/dependencies/mod.rs.
 
-mod codec;
+pub(in crate::infrastructure::index) mod codec;
 mod mutation;
 pub(super) mod publication;
 use crate::infrastructure::index::packed::{Filter, Rows, codec::invalid, statements};
@@ -14,15 +14,6 @@ use rusqlite::{
     types::{Value, ValueRef},
 };
 
-pub(in crate::infrastructure::index) fn visit_keys(
-    group: i64,
-    count: usize,
-    payload: &[u8],
-    mut visit: impl FnMut(i64) -> Result<()>,
-) -> Result<()> {
-    codec::visit(group, count, payload, |_, key, _, _, _| visit(key))
-}
-
 pub(in crate::infrastructure::index) fn register(c: &Connection) -> Result<()> {
     super::super::packed::expansion::register(c, c"kodstar_lookup_page_keys", |bytes, parameter| {
         if parameter < 0 {
@@ -30,11 +21,11 @@ pub(in crate::infrastructure::index) fn register(c: &Connection) -> Result<()> {
         }
         // Seven low bits hold the count; a group owns exactly 128 key IDs.
         let mut rows = Vec::new();
-        visit_keys(
+        codec::visit(
             parameter / 128,
             (parameter % 128 + 1) as usize,
             bytes,
-            |key| {
+            |_, key, _, _, _| {
                 rows.push([key, 0]);
                 Ok(())
             },
@@ -136,10 +127,6 @@ pub(in crate::infrastructure::index) fn value_at<'a>(
         5 => ValueRef::Blob(&row.payload),
         _ => ValueRef::Null,
     }
-}
-
-pub(in crate::infrastructure::index) fn identity(page: i64, row: &Row) -> Result<i64> {
-    codec::rowid(page, row.slot)
 }
 
 pub(crate) fn clear_all(c: &Connection) -> Result<()> {

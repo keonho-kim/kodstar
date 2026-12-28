@@ -3,7 +3,7 @@
 // Usage: pipeline과 configuration 추출이 transaction 안에서 writer를 소유.
 // Related: crates/kodstar-core/src/infrastructure/index/fact_statements.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
 
-use super::{FileRecord, body_reuse::matcher::Matcher, fact_statements::Statements};
+use super::{body_reuse::matcher::Matcher, fact_statements::Statements, write::FileRecord};
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::Fact;
 use crate::domain::languages::Language;
@@ -20,7 +20,7 @@ pub(crate) struct FileFacts {
     pub(super) module: String,
     preserve: bool,
     root_symbol: Option<i64>,
-    last_source: Option<(u32, i64)>,
+    sources: [Option<(u32, i64)>; 8],
     seen_names: [u64; 4],
     pub(crate) call_reuse: bool,
     pub(crate) addition: Option<super::append_reuse::RetainedRows>,
@@ -42,7 +42,7 @@ impl FileFacts {
             module: record.module.clone(),
             preserve,
             root_symbol: None,
-            last_source: None,
+            sources: [None; 8],
             seen_names: [0; 4],
             call_reuse: false,
             addition: None,
@@ -131,7 +131,7 @@ impl<'conn> FactWriter<'conn> {
             }
             Fact::Definition(definition) => self.definition(context, language, definition)?,
             Fact::Binding(binding) => {
-                if context.preserve && binding.kind != "clang_call" {
+                if context.preserve {
                     if matches!(binding.kind, "function" | "go_signature") {
                         self.statements.update_callable_span.execute(params![
                             binding.span.start_byte,
@@ -186,9 +186,9 @@ impl<'conn> FactWriter<'conn> {
                 let source = self.local_symbol(context, usage.source)?;
                 let span = usage.span;
                 let expression = self.atoms.intern(&usage.expression)?;
-                let relation = self.atoms.intern(usage.relation.as_str())?;
+                let relation = self.atoms.relation(usage.relation)?;
                 let condition = self.atoms.optional(usage.condition.as_deref())?;
-                let language_id = self.atoms.intern(language.as_str())?;
+                let language_id = self.atoms.language(language)?;
                 if context.call_reuse {
                     let values = [
                         file,
@@ -205,18 +205,6 @@ impl<'conn> FactWriter<'conn> {
                         span.end_line as i64,
                         span.end_column as i64,
                         language_id,
-                        if matches!(language, Language::C | Language::Cpp)
-                            && usage.relation == crate::domain::relations::RelationKind::Calls
-                        {
-                            self.statements.native_call_module.integer(params![
-                                file,
-                                usage.scope,
-                                span.start_byte,
-                                span.end_byte
-                            ])?
-                        } else {
-                            0
-                        },
                     ];
                     let matcher = match &mut self.body {
                         Some(matcher) => matcher,
@@ -243,7 +231,7 @@ impl<'conn> FactWriter<'conn> {
                         span.column,
                         span.end_line,
                         span.end_column,
-                        language_id
+                        language_id,
                     ],
                     context.can_batch(),
                 )?;

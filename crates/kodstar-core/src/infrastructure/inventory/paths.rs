@@ -1,6 +1,6 @@
 // Purpose: 인벤토리와 문서 참조의 프로젝트 상대 경로 검사.
 // Pattern: Boundary Parser.
-// Usage: 인벤토리 입력·Clang·문서 조회가 경로를 확인.
+// Usage: 인벤토리 입력·문서 조회가 경로를 확인.
 // Related: crates/kodstar-core/src/infrastructure/inventory/source.rs.
 
 use crate::domain::diagnostics::{Error, Result};

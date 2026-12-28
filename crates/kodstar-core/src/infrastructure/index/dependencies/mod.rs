@@ -4,18 +4,16 @@
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/codec.rs.
 
 mod codec;
+mod compact;
 mod initial;
 pub(crate) mod journal;
-pub(in crate::infrastructure::index) mod pages;
-pub(crate) use pages::{clear_all, clear_file};
+pub(crate) mod pages;
 mod publication;
-mod read;
-mod selection;
-mod writer;
-pub(crate) use read::{affect, affect_imports};
-pub(crate) use selection::prepare_selected;
+pub(crate) mod runs;
+pub(super) mod selection;
 #[cfg(test)]
 mod tests;
+mod writer;
 
 use crate::domain::diagnostics::Result;
 use rusqlite::Connection;

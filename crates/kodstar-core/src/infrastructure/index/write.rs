@@ -78,8 +78,7 @@ impl FileRecord {
 }
 
 pub(crate) fn clear_file(connection: &super::cached::Sql<'_>, id: i64) -> Result<()> {
-    super::native::replace(connection, id, None)?;
-    super::dependencies::clear_file(connection, id)?;
+    super::dependencies::pages::clear_file(connection, id)?;
     connection.cached_execute("DELETE FROM relation_blocks WHERE file_id=?1", [id])?;
     connection.cached_execute(
         "UPDATE files SET module=path_module,declared_module='',facts_hash=X'',environment_hash=X'' WHERE id=?1",

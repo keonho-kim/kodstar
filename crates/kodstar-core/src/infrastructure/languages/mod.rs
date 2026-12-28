@@ -48,6 +48,16 @@ pub(crate) fn grammar(language: Language, path: &Path) -> Result<tree_sitter::La
     })
 }
 
+pub(crate) fn is_header(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["h", "hh", "hpp", "hxx", "inl", "ipp", "tpp", "inc", "h++"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s))
+        })
+}
+
 pub(crate) fn detect(path: &Path, prefix: &[u8]) -> Option<Language> {
     let name = path.file_name()?.to_string_lossy();
     if matches!(name.as_ref(), "Gemfile" | "Rakefile" | "Guardfile") {
@@ -104,7 +114,7 @@ pub(crate) fn capability(language: Language) -> LanguageCapability {
         Language::Go => "go.mod/go.work, indexed local replacements, exported package access, receiver/field embedding and interface name/arity candidates supported; MVS/version selection, complete signature and pointer method sets remain incomplete",
         Language::Java => "annotation class literals and indexed package qualification supported; explicit imports, typed fields, constructors/annotated return chains and interface/override candidates supported; overloads, access checks and transitive dispatch remain incomplete",
         Language::CSharp => "block/file namespaces, non-generic partial types within static SDK/Compile membership, linked sources, XAML project context and constructor/annotated return chains supported; conditional/dynamic/imported membership is diagnosed and isolated; per-project source instances, generic/partial methods, overloads, access checks and transitive dispatch remain incomplete",
-        Language::C | Language::Cpp => "header namespaces, typed receivers, include-backed top-level forward types/free functions, canonical whole-header guards and exact-signature C++ member declarations supported; internal linkage stays file-local and conflicting definitions stay ambiguous; nested forward, conditional includes, compiler modules and complete type equivalence remain incomplete; statically linked Clang proves successful-TU callee selection, templates and generated function definitions in its observed context; absent SDK/headers, unsupported arguments, resource limits and unevaluated conditional declarations are diagnosed or retain syntax candidates",
+        Language::C | Language::Cpp => "header namespaces, typed receivers, include-backed top-level forward types/free functions, canonical whole-header guards and exact-signature C++ member declarations supported; internal linkage stays file-local and conflicting definitions stay ambiguous; nested forward, conditional includes, compiler modules and complete type equivalence remain incomplete; syntax only, no build flags or general macro expansion",
         Language::Ruby => "static require_relative, Class/Struct/Data factories, constructor locals, singleton/instance sides and explicit mixin candidates supported; dynamic lookup, refinements, visibility mutations, runtime ordering and load paths remain incomplete",
         Language::Swift => "annotated parameters/returns, constructors, typed/factory properties, optional receivers and proven SwiftUI Environment wrappers supported; static SwiftPM targets/sources/excludes/dependencies and selected imports supported; generic extensions, local package products, dynamic manifests, testable imports, access and overload selection remain incomplete",
         Language::Kotlin => "escaped names, AST import aliases, annotation names and static class-literal arguments supported; declared package/FQN, object/companion owners, aliased imports, constructor locals and annotated return chains supported; extension selection, type aliases, complete generic/access and Gradle module semantics remain incomplete",
@@ -155,7 +165,7 @@ pub(crate) fn capability(language: Language) -> LanguageCapability {
                 | Language::Elixir
         ),
         provider: if matches!(language, Language::C | Language::Cpp) {
-            "tree-sitter + embedded Clang"
+            "tree-sitter + source-level C/C++ resolution"
         } else if language.is_component() {
             "tree-sitter + embedded-range scanner"
         } else {

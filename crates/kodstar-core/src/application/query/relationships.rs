@@ -3,6 +3,7 @@
 // Usage: 조회 조정자가 선택한 결과 집합을 전달.
 // Related: crates/kodstar-core/src/application/query/mod.rs, crates/kodstar-core/src/application/query/selection.rs.
 
+pub(super) mod rows;
 use rusqlite::{Connection, params};
 
 use crate::domain::cancellation::Cancellation;
@@ -72,7 +73,7 @@ pub(super) fn stream_relationships(
          ORDER BY {order},f.relation,COALESCE(t.path,s.path),COALESCE(t.line,s.line),
                   COALESCE(t.qualified_name,s.qualified_name),q.direction,{last} LIMIT ?1"
     ))?;
-    let mut reader = super::relationship_rows::Reader::new(connection)?;
+    let mut reader = rows::Reader::new(connection)?;
     let mut rows = statement.query([super::sql_limit(limit)])?;
     let mut batch = Vec::with_capacity(32);
     loop {

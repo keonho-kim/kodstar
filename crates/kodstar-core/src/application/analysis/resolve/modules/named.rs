@@ -21,6 +21,7 @@ impl Lookup<'_, '_> {
         scope: u32,
         module: &str,
         imported: Option<&str>,
+        depth: usize,
     ) -> Result<Named> {
         if !matches!(
             context.language,
@@ -89,11 +90,21 @@ impl Lookup<'_, '_> {
                 )?
             }
             Target::Unmapped => {
+                let jvm = self.jvm_lookup(context);
+                let known = if jvm {
+                    self.jvm_import(context, module)?
+                } else {
+                    None
+                };
+                if known == Some(false) && depth + module.split('.').count() <= 32 {
+                    self.jvm_external(context, module, name)?;
+                    return Ok(Named::Complete);
+                }
                 let path = self.module_path(context, scope, module)?;
-                if !self.package_exists(context, &path)? {
+                if known != Some(true) && !self.package_exists(context, &path)? {
                     return Ok(Named::Missing(Location::Unmapped));
                 }
-                if self.jvm_lookup(context) {
+                if jvm {
                     self.connection.cached_execute(
                         "INSERT OR IGNORE INTO resolution_candidates
                          SELECT id FROM resolution_jvm WHERE language=(SELECT id FROM atoms WHERE value=?1)

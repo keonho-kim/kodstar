@@ -22,6 +22,10 @@ pub(super) struct Blocks<'a> {
 
 impl<'a> Blocks<'a> {
     pub fn new(c: &'a Connection, bulk: bool) -> Result<Self> {
+        Self::open(c, bulk, false)
+    }
+
+    pub fn open(c: &'a Connection, bulk: bool, append_only: bool) -> Result<Self> {
         let limit = c.query_row("SELECT coalesce(max(id),0) FROM relation_blocks", [], |r| {
             r.get(0)
         })?;
@@ -33,7 +37,9 @@ impl<'a> Blocks<'a> {
         Ok(Self {
             connection: c, writer: Writer::new(c)?,
             next: c.prepare("SELECT id FROM relation_blocks WHERE file_id=?1 AND source_id=?2 AND id>?3 AND id<=?4 AND count<128 ORDER BY id LIMIT 1")?,
-            limit,batch,
+            // During a routing rebuild existing bases stay immutable. The
+            // batch still allocates block IDs above their original maximum.
+            limit: if append_only {0} else {limit},batch,
             group: None, after: 0, block: 0, rows: Vec::with_capacity(128), bytes: 0, dirty: false,
         })
     }

@@ -54,7 +54,7 @@ fn registry(store: &CacheStore, registration: Option<(&Path, &str)>) -> Result<C
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
     let mut connection = Connection::open_with_flags(&path, flags)?;
-    crate::infrastructure::index::bind_wait(&mut connection)?;
+    crate::infrastructure::index::runtime::bind_wait(&mut connection)?;
     connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 65536)?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cache_size=-256;")?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;

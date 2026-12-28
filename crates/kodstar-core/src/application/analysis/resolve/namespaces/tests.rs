@@ -73,7 +73,10 @@ fn cpp_namespace_queries_do_not_scan_unrelated_symbols() -> Result<(), Box<dyn s
         1024 * 1024,
     )?;
     c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
-    let package: String = c.query_row("SELECT package FROM files LIMIT 1", [], |row| row.get(0))?;
+    let (file, package): (i64, String) =
+        c.query_row("SELECT id,package FROM files LIMIT 1", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let mut calls = 0;
     c.progress_handler(
         100,
@@ -83,10 +86,29 @@ fn cpp_namespace_queries_do_not_scan_unrelated_symbols() -> Result<(), Box<dyn s
         }),
     )?;
     let sql = Sql::new(&c)?;
-    assert!(cxx::declared(&sql, &package, "App::Target")?);
-    assert!(!cxx::declared(&sql, &package, "App::Missing")?);
-    assert!(!cxx::declared(&sql, "other package", "App::Target")?);
-    cxx::owners(&sql, &package, "App::Target", 7)?;
+    assert!(cxx::declared(
+        &sql,
+        file,
+        &package,
+        "App::Target",
+        i64::MAX
+    )?);
+    assert!(!cxx::declared(
+        &sql,
+        file,
+        &package,
+        "App::Missing",
+        i64::MAX
+    )?);
+    assert!(!cxx::declared(
+        &sql,
+        file,
+        "other package",
+        "App::Target",
+        i64::MAX
+    )?);
+    assert!(!cxx::declared(&sql, file, &package, "App::Target", 0)?);
+    cxx::owners(&sql, file, &package, "App::Target", i64::MAX, 7)?;
     assert_eq!(
         c.query_row(
             "SELECT count(*) FROM resolution_module_owners WHERE depth=7",

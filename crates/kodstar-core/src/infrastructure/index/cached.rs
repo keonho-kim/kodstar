@@ -42,10 +42,6 @@ impl<'conn> Sql<'conn> {
         })
     }
 
-    pub(crate) fn connection(&self) -> &'conn Connection {
-        self.connection
-    }
-
     // The sample excludes evicted plans and active cursors.
     pub(crate) fn visit_idle(&self, mut visit: impl FnMut(&Statement<'_>)) {
         for entry in self.idle.borrow().iter() {

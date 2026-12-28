@@ -17,7 +17,7 @@ pub(super) enum Expr {
 }
 
 pub(super) type Guard = Arc<Expr>;
-pub(super) type Values = std::collections::BTreeMap<String, bool>;
+pub(super) type Values<'a> = std::collections::BTreeMap<&'a str, bool>;
 
 pub(super) fn and(left: Guard, right: Guard) -> Guard {
     match (left.as_ref(), right.as_ref()) {
@@ -38,56 +38,43 @@ pub(super) fn not(value: Guard) -> Guard {
 }
 
 impl Expr {
-    pub(super) fn atoms(&self, values: &mut Values) {
-        match self {
-            Self::Atom(name) => {
-                values.entry(name.clone()).or_insert(false);
-            }
-            Self::Not(inner) => inner.atoms(values),
-            Self::And(left, right) | Self::Or(left, right) => {
-                left.atoms(values);
-                right.atoms(values);
-            }
-            Self::Constant(_) => {}
-        }
-    }
-    pub(super) fn evaluate(&self, values: &Values) -> Option<bool> {
+    pub(super) fn evaluate(&self, values: &Values, default: Option<bool>) -> Option<bool> {
         match self {
             Self::Constant(value) => Some(*value),
-            Self::Atom(name) => values.get(name).copied(),
-            Self::Not(inner) => inner.evaluate(values).map(|v| !v),
-            Self::And(a, b) => match (a.evaluate(values), b.evaluate(values)) {
-                (Some(false), _) | (_, Some(false)) => Some(false),
-                (Some(true), Some(true)) => Some(true),
-                _ => None,
+            Self::Atom(name) => values.get(name.as_str()).copied().or(default),
+            Self::Not(inner) => inner.evaluate(values, default).map(|v| !v),
+            Self::And(a, b) => match a.evaluate(values, default) {
+                Some(false) => Some(false),
+                Some(true) => b.evaluate(values, default),
+                None => b.evaluate(values, default).filter(|v| !*v),
             },
-            Self::Or(a, b) => match (a.evaluate(values), b.evaluate(values)) {
-                (Some(true), _) | (_, Some(true)) => Some(true),
-                (Some(false), Some(false)) => Some(false),
-                _ => None,
+            Self::Or(a, b) => match a.evaluate(values, default) {
+                Some(true) => Some(true),
+                Some(false) => b.evaluate(values, default),
+                None => b.evaluate(values, default).filter(|v| *v),
             },
         }
     }
 
     fn unknown<'a>(&'a self, values: &Values) -> Option<&'a str> {
         match self {
-            Self::Atom(name) if !values.contains_key(name) => Some(name),
+            Self::Atom(name) if !values.contains_key(name.as_str()) => Some(name),
             Self::Not(inner) => inner.unknown(values),
             Self::And(a, b) | Self::Or(a, b) => a.unknown(values).or_else(|| b.unknown(values)),
             _ => None,
         }
     }
 
-    pub(super) fn witness(&self, cancel: &Cancellation) -> Result<Option<Values>> {
+    pub(super) fn witness(&self, cancel: &Cancellation) -> Result<Option<Values<'_>>> {
         let mut values = Values::new();
         let mut steps = 0;
         self.search(&mut values, &mut steps, cancel)
             .map(|found| found.then_some(values))
     }
 
-    fn search(
-        &self,
-        values: &mut Values,
+    fn search<'a>(
+        &'a self,
+        values: &mut Values<'a>,
         steps: &mut usize,
         cancel: &Cancellation,
     ) -> Result<bool> {
@@ -96,20 +83,19 @@ impl Expr {
             return Err(limit());
         }
         cancel.check()?;
-        if let Some(value) = self.evaluate(values) {
+        if let Some(value) = self.evaluate(values, None) {
             return Ok(value);
         }
         let name = self
             .unknown(values)
-            .ok_or_else(|| Error::operation("conditional expression has no unresolved atom"))?
-            .to_owned();
+            .ok_or_else(|| Error::operation("conditional expression has no unresolved atom"))?;
         for value in [false, true] {
-            values.insert(name.clone(), value);
+            values.insert(name, value);
             if self.search(values, steps, cancel)? {
                 return Ok(true);
             }
         }
-        values.remove(&name);
+        values.remove(name);
         Ok(false)
     }
 

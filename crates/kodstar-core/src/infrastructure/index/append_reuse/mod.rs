@@ -3,7 +3,7 @@
 // Usage: writer가 기존 파일을 지우기 전에 후보와 실제 이름 소비자를 확인.
 // Related: crates/kodstar-core/src/domain/facts/append.rs, crates/kodstar-core/src/application/analysis/pipeline/start.rs.
 
-use super::{FileFacts, FileRecord, cached::Sql};
+use super::{cached::Sql, facts::FileFacts, write::FileRecord};
 use crate::domain::{diagnostics::Result, facts::append::Candidate};
 use std::ops::Range;
 

@@ -53,14 +53,6 @@ impl Lookup<'_, '_> {
         )? {
             return self.finish_returns(self.has_externals());
         }
-        self.connection.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS resolution_returns(
-                depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)
-             );
-             CREATE TEMP TABLE IF NOT EXISTS resolution_return_results(
-                depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)
-             );",
-        )?;
         self.connection
             .cached_execute("DELETE FROM resolution_returns WHERE depth=?1", [depth])?;
         self.connection.cached_execute(

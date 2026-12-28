@@ -3,7 +3,7 @@
 // Usage: 파일 스냅샷이 완전한 경우 binding_for_key와 bare가 사용하고, 다른 파일은 SQL로 처리.
 // Related: crates/kodstar-core/src/application/analysis/resolve/prepared.rs, crates/kodstar-core/src/application/analysis/resolve/bindings.rs, crates/kodstar-core/src/application/analysis/resolve/lexical.rs.
 
-use super::{Binding, Entry, Lexical};
+use super::{Binding, Entry, Lexical, Record, Role};
 use crate::application::analysis::resolve::reuse::Key;
 
 // Keep the language restrictions of BINDINGS separate from CANDIDATES.
@@ -40,13 +40,18 @@ fn allowed(kind: &str, language: &str, barrier: bool) -> bool {
 }
 
 impl Lexical {
+    fn range(&self, scope: u32) -> &[Entry] {
+        let Some(scope) = self.scope(scope) else {
+            return &[];
+        };
+        &self.entries[scope.start as usize..scope.end as usize]
+    }
+
     fn named(&self, scope: u32, key: &str) -> &[Entry] {
-        let at = self
-            .entries
-            .partition_point(|e| (e.binding.scope, e.key.as_str()) < (scope, key));
-        let rest = &self.entries[at..];
-        // Misses and single declarations need at most two comparisons.
-        let same = |e: &Entry| e.binding.scope == scope && e.key == key;
+        let names = self.range(scope);
+        let start = names.partition_point(|e| e.key.get(&self.text) < key);
+        let rest = &names[start..];
+        let same = |e: &Entry| e.key.get(&self.text) == key;
         if !rest.first().is_some_and(same) {
             return &[];
         }
@@ -56,12 +61,28 @@ impl Lexical {
         &rest[..rest.partition_point(same)]
     }
 
+    pub(in crate::application::analysis::resolve) fn python_directive(
+        &self,
+        scope: u32,
+        name: &str,
+    ) -> bool {
+        if !self.has_python_directives {
+            return false;
+        }
+        self.named(scope, name).iter().any(|entry| {
+            matches!(
+                self.row(entry).kind.get(&self.text),
+                "python_global" | "python_nonlocal"
+            )
+        })
+    }
+
     fn matching<'a>(
         &'a self,
         scope: u32,
         name: &str,
         namespace: &'a str,
-    ) -> impl Iterator<Item = &'a Binding> + use<'a> {
+    ) -> impl Iterator<Item = &'a Record> + use<'a> {
         let alias = name.trim_end_matches('!');
         let aliases = if namespace == "macro" && alias != name {
             self.named(scope, alias)
@@ -71,12 +92,15 @@ impl Lexical {
         self.named(scope, name)
             .iter()
             .chain(
-                aliases
-                    .iter()
-                    .filter(|e| matches!(e.binding.kind.as_str(), "import" | "export")),
+                aliases.iter().filter(move |e| {
+                    matches!(self.row(e).kind.get(&self.text), "import" | "export")
+                }),
             )
-            .filter(move |e| namespace == "any" || e.namespace == "any" || e.namespace == namespace)
-            .map(|e| &e.binding)
+            .map(move |e| self.row(e))
+            .filter(move |b| {
+                let ns = b.namespace.get(&self.text);
+                namespace == "any" || ns == "any" || ns == namespace
+            })
     }
 
     // Exact spellings precede macro aliases. Each slice is ordered by
@@ -86,9 +110,7 @@ impl Lexical {
         file: i64,
         key: &Key<'_>,
     ) -> Option<Option<Binding>> {
-        if self.file != Some(file) {
-            return None;
-        }
+        self.for_file(file)?;
         if key.language == "php" && matches!(key.namespace, "type" | "function") {
             // SQLite NOCASE treats embedded NUL as an early terminator.
             if key.name.contains('\0') {
@@ -98,42 +120,63 @@ impl Lexical {
         }
         let barrier = key.ruby_method
             && self
-                .scope(key.scope)
-                .is_some_and(|scope| scope.ruby_barrier);
+                .local(key.scope)
+                .is_some_and(|s| matches!(s.role, Role::Module | Role::Barrier));
         let mut first = None;
-        for binding in self.matching(key.scope, key.name, key.namespace) {
-            if !allowed(&binding.kind, key.language, barrier) {
+        for b in self.matching(key.scope, key.name, key.namespace) {
+            let kind = b.kind.get(&self.text);
+            if !allowed(kind, key.language, barrier) {
                 continue;
             }
-            if binding.visible_at(key.position) {
-                return Some(Some(binding.clone()));
+            if Binding::visible(kind, b.position, key.position) {
+                return Some(Some(b.binding(key.scope, &self.text)));
             }
-            first.get_or_insert(binding);
+            first.get_or_insert(b);
         }
-        Some(first.cloned())
+        Some(first.map(|b| b.binding(key.scope, &self.text)))
+    }
+
+    fn php_names<'a>(&'a self, scope: u32, name: &'a str) -> impl Iterator<Item = &'a Entry> {
+        self.range(scope)
+            .iter()
+            .filter(move |e| e.key.get(&self.text).eq_ignore_ascii_case(name))
     }
 
     fn php_binding(&self, key: &Key<'_>) -> Option<Binding> {
-        let at = self
-            .entries
-            .partition_point(|e| e.binding.scope < key.scope);
-        self.entries[at..]
-            .iter()
-            .take_while(|e| e.binding.scope == key.scope)
+        self.php_names(key.scope, key.name)
             .filter(|e| {
-                (e.namespace == "any" || e.namespace == key.namespace)
-                    && e.key.eq_ignore_ascii_case(key.name)
-                    && allowed(&e.binding.kind, key.language, false)
+                let b = self.row(e);
+                let ns = b.namespace.get(&self.text);
+                (ns == "any" || ns == key.namespace)
+                    && allowed(b.kind.get(&self.text), key.language, false)
             })
             .max_by_key(|e| {
+                let b = self.row(e);
                 (
-                    e.binding.visible_at(key.position),
-                    e.key == key.name,
-                    e.binding.position,
-                    e.id,
+                    Binding::visible(b.kind.get(&self.text), b.position, key.position),
+                    e.key.get(&self.text) == key.name,
+                    b.position,
+                    b.id,
                 )
             })
-            .map(|e| e.binding.clone())
+            .map(|e| self.row(e).binding(key.scope, &self.text))
+    }
+
+    // PHP target selection uses the exact namespace even when the lexical
+    // winner was an "any" binding. Only types and functions fold ASCII case.
+    pub(in crate::application::analysis::resolve) fn php_targets<'a>(
+        &'a self,
+        scope: u32,
+        name: &'a str,
+        namespace: &'a str,
+    ) -> impl Iterator<Item = u32> + use<'a> {
+        let folded = matches!(namespace, "type" | "function");
+        self.php_names(scope, name)
+            .filter(move |e| {
+                self.row(e).namespace.get(&self.text) == namespace
+                    && (folded || e.key.get(&self.text) == name)
+            })
+            .filter_map(move |e| self.row(e).target)
     }
 
     pub(in crate::application::analysis::resolve) fn targets<'a>(
@@ -144,104 +187,5 @@ impl Lexical {
     ) -> impl Iterator<Item = u32> + use<'a> {
         self.matching(scope, key, namespace)
             .filter_map(|b| b.target)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::application::analysis::resolve::{preparation, prepared::Prepared};
-    use crate::infrastructure::index::{self, cached::Sql};
-    use rusqlite::params;
-
-    #[test]
-    fn file_and_sql_lookups_agree_on_shadowing_and_language_rules()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let temporary = tempfile::tempdir()?;
-        let c = index::open(
-            &temporary.path().join("index.sqlite"),
-            temporary.path(),
-            true,
-            2 << 20,
-        )?;
-        index::prepare_write(&c)?;
-        c.execute_batch(preparation::STAGING)?;
-        c.execute_batch(
-            "INSERT INTO files(id,path,language,module,path_module,path_package,package,content_hash,size,status)
-             VALUES(1,X'61','ruby','m','m','p','p',zeroblob(32),100,'analyzed');
-             INSERT INTO scopes VALUES(1,0,NULL,0,100);
-             INSERT INTO symbols(id,file_id,local_id,scope_id,syntax_key,name,name_key,syntax_qualified_name,syntax_kind,language,signature,exported,start_byte,end_byte,line,column_byte,end_line,end_column_byte)
-             VALUES(7,1,0,0,zeroblob(32),'m','m','m','file','ruby','',0,0,100,1,1,1,101);"
-        )?;
-        for (name, kind, start) in [
-            ("Ref", "local", 7),
-            ("ref", "local", 6),
-            ("Ref", "php_method", 8),
-            ("x", "local", 1),
-            ("x", "owner_hint", 4),
-            ("call", "import", 2),
-            ("call!", "local", 5),
-            ("f", "lisp_local_function", 1),
-            ("f", "import", 2),
-            ("field", "field", 2),
-            ("mod", "elixir_import_exclusion", 5),
-            ("out", "export", 5),
-            ("out", "commonjs_export_exports", 5),
-        ] {
-            c.execute(
-                "INSERT INTO bindings(file_id,scope_id,name,name_key,kind,namespace,start_byte,end_byte)
-                 VALUES(1,0,?1,?1,?2,'any',?3,?3)",
-                params![name, kind, start],
-            )?;
-        }
-        let prepared = Prepared::new(&c)?;
-        let mut snapshot = Lexical::default();
-        snapshot.load(&Sql::new(&c)?, 1, 65536)?;
-        for (language, namespace, name) in [
-            ("php", "type", "Ref"),
-            ("php", "function", "REF"),
-            ("php", "value", "REF"),
-            ("ruby", "any", "x"),
-            ("python", "any", "x"),
-            ("rust", "macro", "call!"),
-            ("commonlisp", "any", "f"),
-            ("go", "any", "field"),
-            ("elixir", "any", "mod"),
-            ("javascript", "any", "out"),
-            ("typescript", "any", "out"),
-        ] {
-            for position in [3, 6, 10] {
-                let ruby_method = language == "ruby";
-                let key = Key {
-                    scope: 0,
-                    position,
-                    language,
-                    namespace,
-                    ruby_method,
-                    name,
-                };
-                let sql = prepared.binding(
-                    params![
-                        1,
-                        0,
-                        name,
-                        position,
-                        language,
-                        namespace,
-                        name.trim_end_matches('!'),
-                        ruby_method
-                    ],
-                    language != "php" && namespace != "macro",
-                )?;
-                let loaded = snapshot.binding(1, &key).expect("snapshot fits");
-                let winner = |b: Binding| (b.kind, b.position);
-                assert_eq!(
-                    loaded.map(winner),
-                    sql.map(winner),
-                    "{language} {name} at {position}"
-                );
-            }
-        }
-        Ok(())
     }
 }

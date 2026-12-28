@@ -5,10 +5,9 @@
 
 //! Query orchestration on one committed generation.
 mod documentation;
+mod graph;
 pub(crate) mod metadata;
 mod overview;
-mod ranked;
-mod relationship_rows;
 mod relationships;
 mod search;
 pub(in crate::application) mod selection;
@@ -18,16 +17,10 @@ use rusqlite::Connection;
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;
-use crate::domain::query::{Query, QueryOptions, Selector};
-use crate::domain::relations::Direction;
-use crate::domain::results::{MaintenanceReport, QueryRow, QuerySink, QuerySummary};
-use crate::infrastructure::index;
+use crate::domain::query::{Query, QueryOptions};
+use crate::domain::results::{MaintenanceReport, QuerySink, QuerySummary};
 
 use crate::application::workspace::SelectedProject;
-
-use relationships::{files, stream_relationships};
-use selection::{prepared_file, select, stream_symbols};
-use traversal::{members, restrict_to_path, setup, traverse};
 
 pub(crate) struct ReadScope<'a> {
     pub selected: &'a SelectedProject,
@@ -64,8 +57,8 @@ pub(super) fn run(
     let outcome: Result<()> = (|| {
         match query {
             Query::Symbols { .. } => {
-                let file = prepared_file(first)?;
-                stream_symbols(
+                let file = selection::prepared_file(first)?;
+                selection::stream_symbols(
                     connection,
                     "s.file_id=?1 AND s.kind<>'file'",
                     &[&file],
@@ -79,7 +72,7 @@ pub(super) fn run(
                 search::run(connection, name, *prefix, limit, cancel, sink, &mut summary)?
             }
             Query::RankedSearch { text } => {
-                ranked::run(
+                search::ranked::run(
                     connection,
                     text,
                     &selected.settings,
@@ -100,139 +93,25 @@ pub(super) fn run(
                 )?;
             }
             Query::Files { .. } => {
-                let file = prepared_file(first)?;
-                files(connection, file, options, limit, cancel, sink, &mut summary)?;
+                let file = selection::prepared_file(first)?;
+                relationships::files(connection, file, options, limit, cancel, sink, &mut summary)?;
             }
-            _ => {
-                setup(connection, options, matches!(query, Query::Explain { .. }))?;
-                let limits = || traversal::Limits {
-                    maximum: options.max_nodes.resolve(selected.settings.max_nodes),
-                    memory_bytes: (selected.settings.memory_budget / 64).min(512 * 1024),
-                };
-                match query {
-                    Query::Related { selector }
-                    | Query::Deps { selector }
-                    | Query::Refs { selector }
-                    | Query::Explain { selector } => {
-                        let id = select(
-                            connection,
-                            prepared_file(first)?,
-                            selector,
-                            limit,
-                            cancel,
-                            sink,
-                            &mut summary,
-                        )?;
-                        connection.execute("INSERT INTO q_seeds VALUES(?1)", [id])?;
-                        if options.members {
-                            members(connection)?;
-                        }
-                        if matches!(query, Query::Explain { .. }) {
-                            sink.row(&QueryRow::Symbol(index::reader::symbol(connection, id)?))?;
-                            summary.result_count += 1;
-                            if options.direction != Some(Direction::In) {
-                                connection.execute("INSERT OR IGNORE INTO q_edges SELECT r.id,'out',1 FROM q_allowed r WHERE r.source_id IN (SELECT id FROM q_seeds)",[])?;
-                            }
-                            if options.direction != Some(Direction::Out) {
-                                connection.execute("INSERT OR IGNORE INTO q_edges SELECT r.id,'in',1 FROM q_allowed r WHERE r.target_id IN (SELECT id FROM q_seeds)",[])?;
-                            }
-                        } else {
-                            traverse(
-                                connection,
-                                options.direction_for(query),
-                                options.depth_for(query),
-                                limits(),
-                                cancel,
-                                &mut summary,
-                                None,
-                            )?;
-                        }
-                    }
-                    Query::Impact { file, name, at } => {
-                        let file_key = prepared_file(first)?;
-                        if let Some(name) = name {
-                            let selector = Selector {
-                                file: file.clone(),
-                                name: name.clone(),
-                                at: *at,
-                            };
-                            let id = select(
-                                connection,
-                                file_key,
-                                &selector,
-                                limit,
-                                cancel,
-                                sink,
-                                &mut summary,
-                            )?;
-                            connection.execute("INSERT INTO q_seeds VALUES(?1)", [id])?;
-                            members(connection)?;
-                        } else {
-                            connection.execute(
-                                "INSERT INTO q_seeds SELECT id FROM symbols WHERE file_id=?1",
-                                [file_key],
-                            )?;
-                        }
-                        traversal::impact::run(
-                            connection,
-                            options.depth_for(query),
-                            limits(),
-                            metadata.coverage.symbols,
-                            limit,
-                            cancel,
-                            &mut summary,
-                        )?;
-                    }
-                    Query::Path { from, to } => {
-                        let from = select(
-                            connection,
-                            prepared_file(first)?,
-                            from,
-                            limit,
-                            cancel,
-                            sink,
-                            &mut summary,
-                        )?;
-                        let to = select(
-                            connection,
-                            prepared_file(second)?,
-                            to,
-                            limit,
-                            cancel,
-                            sink,
-                            &mut summary,
-                        )?;
-                        connection.execute("INSERT INTO q_seeds VALUES(?1)", [from])?;
-                        if from == to {
-                            sink.row(&QueryRow::Symbol(index::reader::symbol(connection, from)?))?;
-                            summary.result_count += 1;
-                            return Ok(());
-                        }
-                        let direction = options.direction_for(query);
-                        traverse(
-                            connection,
-                            direction,
-                            options.depth_for(query),
-                            limits(),
-                            cancel,
-                            &mut summary,
-                            Some(to),
-                        )?;
-                        restrict_to_path(connection, to, direction)?;
-                    }
-                    _ => {}
-                }
-                stream_relationships(
+            Query::Impact { .. }
+            | Query::Path { .. }
+            | Query::Related { .. }
+            | Query::Deps { .. }
+            | Query::Refs { .. }
+            | Query::Explain { .. } => {
+                graph::Graph {
                     connection,
-                    options.sites || matches!(query, Query::Explain { .. }),
-                    limit,
+                    selected,
+                    options,
                     cancel,
                     sink,
-                    &mut summary,
-                )?;
-                if matches!(query, Query::Explain { .. }) {
-                    documentation::emit(connection, selected, limit, cancel, sink, &mut summary)?;
+                    summary: &mut summary,
+                    limit,
                 }
+                .run(query, first, second, metadata.coverage.symbols)?;
             }
         }
         Ok(())

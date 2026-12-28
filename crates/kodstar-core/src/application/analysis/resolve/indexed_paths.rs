@@ -1,7 +1,7 @@
 // Purpose: 인덱스 내부 경로와 입력 종류별 파일 후보 선택.
 // Pattern: Simple Module.
 // Usage: module·설정 경로 해석과 명시적 설정 확장에서 호출.
-// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/application/analysis/configurations.rs.
+// Related: crates/kodstar-core/src/application/analysis/resolve/modules/mod.rs, crates/kodstar-core/src/application/analysis/configurations/mod.rs.
 
 use crate::application::analysis::resolve::Lookup;
 use crate::domain::diagnostics::Result;
@@ -12,7 +12,6 @@ use std::path::{Component, Path, PathBuf};
 
 pub(crate) enum PathKind {
     JavaScript,
-    Include,
     Ruby,
     Zig,
     ErlangInclude,
@@ -81,12 +80,49 @@ impl Lookup<'_, '_> {
             )),
             _ => None,
         };
+        // The evidence key deliberately merges JS and TS source twins.
+        // The cache key must retain the exact spelling for extension priority.
+        let selected = if matches!(kind, PathKind::JavaScript) {
+            let raw = path.as_os_str().as_encoded_bytes();
+            let cached: Option<Option<i64>> = self
+                .connection
+                .cached_row(
+                    "SELECT target FROM resolution_js_paths WHERE path=?1",
+                    [raw],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(found) = cached {
+                found
+            } else {
+                let found = self.find_path(path, kind)?;
+                self.connection.cached_execute(
+                    "INSERT INTO resolution_js_paths VALUES(?1,?2)",
+                    params![raw, found],
+                )?;
+                found
+            }
+        } else {
+            self.find_path(path, kind)?
+        };
+        if let Some(id) = selected {
+            self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_modules VALUES(?1,?2)",
+                params![depth, id],
+            )?;
+        }
+        if let Some(key) = provider {
+            self.dependency("path_provider", &key, selected.is_some())?;
+        }
+        Ok(selected.is_some())
+    }
+
+    fn find_path(&self, path: &Path, kind: PathKind) -> Result<Option<i64>> {
         let (extensions, allowed): (&[&str], &str) = match kind {
             PathKind::JavaScript => (
                 &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"],
                 "'javascript','typescript','vue','svelte','astro'",
             ),
-            PathKind::Include => (&[], "'c','cpp'"),
             PathKind::Ruby => (&["rb"], "'ruby'"),
             PathKind::Zig => (&[], "'zig'"),
             PathKind::ErlangInclude => (&[], "'erlang'"),
@@ -113,27 +149,21 @@ impl Lookup<'_, '_> {
                     .map(|extension| path.join(format!("index.{extension}"))),
             );
         let sql = format!(
-            "SELECT id FROM files WHERE path=?1 AND status='analyzed' AND language IN ({allowed})"
+            "SELECT id FROM files_rows WHERE path=?1
+             AND status=(SELECT id FROM atoms WHERE value='analyzed')
+             AND language IN (SELECT id FROM atoms WHERE value IN ({allowed}))"
         );
         let mut statement = self.connection.cached_prepare(&sql)?;
         for candidate in candidates {
             if let Some(id) = statement
-                .query_row([path_bytes(&candidate)], |r| r.get::<_, i64>(0))
+                .query_row([candidate.as_os_str().as_encoded_bytes()], |r| {
+                    r.get::<_, i64>(0)
+                })
                 .optional()?
             {
-                self.connection.cached_execute(
-                    "INSERT OR IGNORE INTO resolution_modules VALUES(?1,?2)",
-                    params![depth, id],
-                )?;
-                if let Some(key) = &provider {
-                    self.dependency("path_provider", key, true)?;
-                }
-                return Ok(true);
+                return Ok(Some(id));
             }
         }
-        if let Some(key) = &provider {
-            self.dependency("path_provider", key, false)?;
-        }
-        Ok(false)
+        Ok(None)
     }
 }

@@ -1,28 +1,23 @@
-// Purpose: 초기화된 프로젝트 한 곳에 한정한 MCP 도구와 실행 예산.
+// Purpose: MCP 프로젝트와 접근 권한을 바인딩하고 프로토콜 요청을 라우팅한다.
 // Pattern: Protocol Adapter.
 // Usage: CLI serve가 명시적으로 선택한 MCP 전송에서만 실행.
-// Related: crates/kodstar-cli/src/mcp/tools.rs, crates/kodstar-cli/src/mcp/result.rs, crates/kodstar-cli/src/mcp/http.rs, crates/kodstar-cli/src/mcp/stdio.rs.
+// Related: crates/kodstar-cli/src/mcp/execution.rs, crates/kodstar-cli/src/mcp/transport/mod.rs, crates/kodstar-cli/src/mcp/schema.rs.
 
+mod execution;
 mod host;
-mod http;
 mod result;
 mod schema;
-mod stdio;
 mod tools;
+mod transport;
 
-use kodstar_core::{Cancellation, Command, Error, Refresh, Result};
+use kodstar_core::{Error, Result};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use schema::Access;
 use std::{
     borrow::Cow, net::SocketAddr, path::PathBuf, process::ExitCode, sync::Arc, time::Duration,
 };
-use tokio::{
-    sync::{Semaphore, watch},
-    time::timeout,
-};
-use tools::Action;
+use tokio::{sync::Semaphore, time::timeout};
 
-const INPUT_LIMIT: usize = 65536;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Options {
@@ -83,150 +78,8 @@ pub(crate) fn run(options: Options) -> Result<ExitCode> {
         workers: Arc::new(Semaphore::new(4)),
         updates: Arc::new(Semaphore::new(2)),
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .max_blocking_threads(12)
-        .enable_all()
-        .build()
-        .map_err(|e| Error::caused_by("start MCP runtime", e))?;
-    runtime.block_on(async {
-        match options.bind {
-            Some(addr) => http::serve(server, addr).await,
-            None => stdio::serve(server).await,
-        }
-    })?;
+    transport::serve(server, options.bind)?;
     Ok(ExitCode::SUCCESS)
-}
-
-async fn shutdown() -> Result<()> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut term =
-        signal(SignalKind::terminate()).map_err(|e| Error::caused_by("install SIGTERM", e))?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result.map_err(|e| Error::caused_by("listen for interrupt", e)),
-        _ = term.recv() => Ok(())
-    }
-}
-
-// A disconnected client can drop its future before the blocking worker exits.
-// The worker owns the execution permit until the engine has released its locks.
-struct Stop(Cancellation);
-impl Drop for Stop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
-
-async fn next_progress(events: &mut Option<watch::Receiver<&'static str>>) -> &'static str {
-    if let Some(events) = events
-        && events.changed().await.is_ok()
-    {
-        return *events.borrow_and_update();
-    }
-    // No progress token or the worker has closed its channel. Await its result instead.
-    std::future::pending().await
-}
-
-impl Server {
-    async fn execute(
-        &self,
-        request: CallToolRequestParams,
-        ctx: RequestContext<RoleServer>,
-    ) -> CallToolResult {
-        let call = match tools::parse(
-            &request.name,
-            request.arguments.unwrap_or_default(),
-            self.access,
-        ) {
-            Ok(command) => command,
-            Err(message) => return result::error("invalid_arguments", &message, false),
-        };
-        let cached = match &call.action {
-            Action::Run(Command::Query(req)) => req.options.refresh == Refresh::None,
-            Action::Run(Command::Status {
-                doctor: false,
-                refresh: Refresh::None,
-            }) => true,
-            _ => false,
-        };
-        // A full queue of refreshes must not strand an idle worker reserved for reads.
-        let acquire = async {
-            if cached && let Ok(worker) = self.workers.clone().try_acquire_owned() {
-                return Ok((None, worker));
-            }
-            let _queued = self.queue.try_acquire().map_err(|_| "MCP queue full")?;
-            let update = if cached {
-                None
-            } else {
-                Some(
-                    self.updates
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| "MCP queue closed")?,
-                )
-            };
-            let worker = self
-                .workers
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| "MCP queue closed")?;
-            Ok((update, worker))
-        };
-        let permit = tokio::select! {
-            biased;
-            _ = ctx.ct.cancelled() => return result::error("cancelled", "request cancelled", false),
-            result = timeout(IO_TIMEOUT, acquire) => match result {
-                Ok(Ok(permit)) => permit,
-                Ok(Err(reason)) => return result::error("busy", reason, true),
-                Err(_) => return result::error("busy", "MCP queue timeout", true),
-            }
-        };
-        let host = self.host.clone();
-        let window = call.watch_seconds.map(Duration::from_secs);
-        let timer = tokio::time::sleep(window.unwrap_or(Duration::from_secs(120)));
-        tokio::pin!(timer);
-        let stop = Stop(Cancellation::default());
-        let cancel = stop.0.clone();
-        let token = ctx.meta.get_progress_token();
-        let (sender, mut events) = token.as_ref().map(|_| watch::channel("accepted")).unzip();
-        let mut worker = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            host.execute(call, &cancel, sender)
-        });
-        let mut sequence = 0;
-        loop {
-            tokio::select! {
-                biased;
-                _ = ctx.ct.cancelled() => {
-                    stop.0.cancel();
-                    let _ = worker.await;
-                    return result::error("cancelled", "request cancelled", false);
-                }
-                done = &mut worker => return done.unwrap_or_else(|_| {
-                    result::error("worker_failed", "engine worker failed", false)
-                }),
-                _ = &mut timer, if window.is_some() => {
-                    stop.0.cancel();
-                    return worker.await.unwrap_or_else(|_| {
-                        result::error("worker_failed", "watch worker failed", false)
-                    });
-                }
-                phase = next_progress(&mut events) => {
-                    if let Some(token) = token.clone() {
-                        sequence += 1;
-                        let progress = ProgressNotificationParam::new(token, f64::from(sequence))
-                            .with_message(phase);
-                        let sent = timeout(IO_TIMEOUT, ctx.peer.notify_progress(progress)).await;
-                        if !matches!(sent, Ok(Ok(()))) {
-                            return result::error("disconnected", "progress delivery failed", true);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl ServerHandler for Server {

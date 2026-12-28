@@ -83,21 +83,7 @@ CREATE TABLE diagnostics (
     line INTEGER
 );
 
-CREATE TABLE native_analysis (
-    file_id INTEGER PRIMARY KEY REFERENCES files_rows(id) ON DELETE CASCADE,
-    environment BLOB NOT NULL CHECK(length(environment)=32),
-    status TEXT NOT NULL CHECK(status IN ('complete','incomplete','limited')),
-    detail TEXT
-);
-CREATE TABLE native_inputs (
-    file_id INTEGER NOT NULL REFERENCES native_analysis(file_id) ON DELETE CASCADE,
-    path TEXT NOT NULL,
-    kind INTEGER NOT NULL CHECK(kind IN (0,1,2)),
-    hash BLOB,
-    PRIMARY KEY(file_id,path),
-    CHECK((kind=2 AND hash IS NOT NULL AND length(hash)=32) OR (kind<>2 AND hash IS NULL))
-) WITHOUT ROWID;
-CREATE INDEX native_input_consumers ON native_inputs(path,file_id);"#;
+"#;
 
 diesel::table! {
     metadata (singleton) {
@@ -139,12 +125,4 @@ diesel::table! {
         line -> Nullable<BigInt>,
     }
 }
-diesel::table! {
-    native_analysis (file_id) {
-        file_id -> BigInt,
-        environment -> Binary,
-        status -> Text,
-        detail -> Nullable<Text>,
-    }
-}
-diesel::allow_tables_to_appear_in_same_query!(metadata, coverage, diagnostics, native_analysis);
+diesel::allow_tables_to_appear_in_same_query!(metadata, coverage, diagnostics);

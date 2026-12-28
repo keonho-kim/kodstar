@@ -5,8 +5,6 @@
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("CARGO_CFG_TARGET_OS")? == "macos" {
-        // No plug-in resolves symbols from the CLI. Keep static Clang/LLVM
-        // definitions local so dyld can rebase pointers without symbol lookup.
         println!("cargo:rustc-link-arg-bin=kodstar=-Wl,-no_exported_symbols");
     }
 

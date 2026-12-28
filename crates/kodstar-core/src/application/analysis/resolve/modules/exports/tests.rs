@@ -3,7 +3,7 @@
 // Usage: 실제 저장 schema·후보 SQL에 SQLite progress 예산을 적용.
 // Related: crates/kodstar-core/src/application/analysis/resolve/modules/exports.rs.
 
-use super::candidate_name_guard;
+use super::candidate_query;
 use crate::infrastructure::index;
 use crate::{Cancellation, Engine, InitOptions, Language, ProjectOptions};
 use rusqlite::params;
@@ -35,10 +35,7 @@ fn cpp_module_candidates_use_the_name_index_for_hits_and_misses()
     c.execute_batch(crate::application::analysis::resolve::preparation::STAGING)?;
     let file: i64 = c.query_row("SELECT id FROM files LIMIT 1", [], |row| row.get(0))?;
     c.execute("INSERT INTO resolution_modules VALUES(7,?1)", [file])?;
-    let query = crate::application::analysis::resolve::modules::exports::CANDIDATES.replace(
-        "/* indexed name guard */",
-        candidate_name_guard(Language::Cpp),
-    );
+    let query = candidate_query(Language::Cpp);
     let mut calls = 0;
     c.progress_handler(
         100,
@@ -49,7 +46,7 @@ fn cpp_module_candidates_use_the_name_index_for_hits_and_misses()
     )?;
     for (name, expected) in [("target", 1), ("missing", 0)] {
         c.execute("DELETE FROM resolution_candidates", [])?;
-        c.execute(&query, params![name, 7, None::<u32>, name, file, "any"])?;
+        c.execute(query, params![name, 7, None::<u32>, name, file, "any"])?;
         assert_eq!(
             c.query_row("SELECT count(*) FROM resolution_candidates", [], |row| row
                 .get::<_, u32>(

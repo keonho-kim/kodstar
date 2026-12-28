@@ -48,21 +48,29 @@
     }
   ],
   "dependencies": [],
+  "local_sources": [
+    "src/scanner.c",
+    "src/macro_scanner.h",
+    "src/macro_lookahead.h"
+  ],
   "files": {
     "Cargo.toml": "70fa02b6ca021193899c945298dfca654dd445da6ef8165cbefe4f5c0e54897d",
     "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1",
-    "bindings/rust/build.rs": "111b403dd548b7024678668f4f5af0afd89ba62a549b6c42b46dc50b79082966",
+    "bindings/rust/build.rs": "2f422ef1d6bcd274b39c95286678344b60db54bc7503205f84e6edd108a7d2c2",
     "bindings/rust/lib.rs": "786c8ab81d2325234b60e5e321a74486875c88e11a15a9479e1d049911e343c1",
-    "grammar.js": "1705df43af696db5dccd20d88766602e36419da81fc66a8f1440d9a5230f3494",
+    "grammar.js": "a0ef609e0ec049d611ee780ddfbca4f2601cdd701ef9d69845352579a7d72033",
     "queries/highlights.scm": "3378d854dda695b2b282b9468247524ed4271ef74af691033d2e36883379409c",
     "queries/tags.scm": "774ca67cfe23b0e0d1d3a4f01788049a822beb1311feee72b20a595a37be1e28",
-    "src/grammar.json": "67c97a2a3a85b753c90fe1182f447bc66a1713598e61ca885fb43ced43f0b7fc",
-    "src/node-types.json": "882babcf857125abdfd1d66b9d0776d14855c94b48963d4231e3e4d55defcd04",
-    "src/parser.c": "227c38cbea5efce096716cfb6295844d8fc7d9aa13cbf8bbfd35d2a2c95c74de",
+    "src/grammar.json": "3c46a770976ab2d3d84c9668a11f8ba136d01fe238ef3eb56bc83344ca656331",
+    "src/node-types.json": "cfeb6aae887a294fd8b4f685915554ca268e4996dd6d337fe5ca3728ef675db2",
+    "src/parser.c": "6158e03d23cb80cd9de6216ad736c5d2ebcb60da5c1afd962b86222621062763",
     "src/tree_sitter/alloc.h": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
     "src/tree_sitter/array.h": "31e60a1bff6f715afacce03b5b70efe42b58371b4f9595dd4af52a577ff9608c",
     "src/tree_sitter/parser.h": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
     "tree-sitter.json": "9a823f24385fbb5fa06e52c258c726449c4e417a4476306589b6dcfaf9b831ee",
-    "patch.json": "de1be7fb32484c3748df770c3578780bb01db7707ee0cfe97262c03505165912"
+    "src/scanner.c": "79c37af7448d92512484c6cd4aade348e2dc074a9fd52f382d66b9a1271e16eb",
+    "src/macro_scanner.h": "b023349dc1416ce5e02e141e9ec8ee2611bdb5deba9967143c86dce5e4c5ae7a",
+    "src/macro_lookahead.h": "c63888ef1bab87155a9295787b8db8b13f99dfb3440812aeed82d60ce19c45ca",
+    "patch.json": "05661185b37264c3030ec96195b6765706ffd11afd1762dd55e4c86ce13b9c77"
   }
 }

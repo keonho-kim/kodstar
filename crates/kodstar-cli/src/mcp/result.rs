@@ -73,11 +73,6 @@ impl Sink {
             summary: None,
         }
     }
-    fn stop(&mut self, reason: &'static str) -> Error {
-        self.stopped = Some(reason);
-        Error::new(ErrorKind::Limit, reason)
-    }
-
     pub(super) fn watch_result(mut self) -> CallToolResult {
         let Some(mut summary) = self.summary.take() else {
             return error("timeout", "watch ended before the initial scan", true);
@@ -181,23 +176,23 @@ impl QuerySink for Sink {
         Ok(())
     }
     fn row(&mut self, row: &QueryRow) -> Result<()> {
-        if self.rows.len() >= self.limit {
+        let mut budget = Budget(self.remaining);
+        let stop = if self.rows.len() >= self.limit {
+            Some("result_limit")
+        } else {
+            match serde_json::to_writer(&mut budget, row) {
+                Ok(()) => None,
+                Err(e) if e.is_io() => Some("response_byte_limit"),
+                Err(e) => return Err(Error::caused_by("encode tool row", e)),
+            }
+        };
+        if let Some(reason) = stop {
+            self.stopped = Some(reason);
+            // Cleanup must drain the operation even when no more rows fit.
             if self.finish_cleanup {
-                self.stopped = Some("result_limit");
                 return Ok(());
             }
-            return Err(self.stop("result_limit"));
-        }
-        let mut budget = Budget(self.remaining);
-        if let Err(e) = serde_json::to_writer(&mut budget, row) {
-            if e.is_io() {
-                if self.finish_cleanup {
-                    self.stopped = Some("response_byte_limit");
-                    return Ok(());
-                }
-                return Err(self.stop("response_byte_limit"));
-            }
-            return Err(Error::caused_by("encode tool row", e));
+            return Err(Error::new(ErrorKind::Limit, reason));
         }
         self.remaining = budget.0.saturating_sub(1);
         let mut value =

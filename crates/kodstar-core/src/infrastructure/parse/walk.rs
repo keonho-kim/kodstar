@@ -11,6 +11,7 @@ use crate::domain::languages::Language;
 use std::path::Path;
 
 pub(super) struct Input<'a> {
+    pub expansion: Option<&'a super::cxx::expansion::Expansion<'a>>,
     pub syntax: ParseSyntax<'a>,
     pub path: &'a Path,
     pub source: &'a [u8],
@@ -37,16 +38,10 @@ impl Input<'_> {
             swift_manifest: language == Language::Swift
                 && self.path.file_name().is_some_and(|n| n == "Package.swift"),
             cxx_header: matches!(language, Language::C | Language::Cpp)
-                && self
-                    .path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| {
-                        ["h", "hh", "hpp", "hxx"]
-                            .iter()
-                            .any(|e| s.eq_ignore_ascii_case(e))
-                    }),
-            native_macro_context: false,
+                && crate::infrastructure::languages::is_header(self.path),
+            native_directives: false,
+            enum_rules: Default::default(),
+            expansion: self.expansion,
             ejs_server: self.syntax.ejs_server,
             htmx: memchr::memmem::find(self.source, b"hx-").is_some(),
             hono_contexts: std::collections::BTreeSet::new(),
@@ -67,6 +62,7 @@ impl Extractor<'_> {
         let clean = !root.has_error();
         let plain_rust = clean && self.language == Language::Rust && self.projection.is_none();
         let mut cursor = root.walk();
+        let mut kinds = super::syntax::Kinds::new();
         let mut steps = 0usize;
         loop {
             if contexts.len() > 1024 {
@@ -88,13 +84,15 @@ impl Extractor<'_> {
                 let (parent, context, _) = contexts
                     .last()
                     .ok_or_else(|| Error::operation("missing extraction context"))?;
-                self.references(node, node.kind(), context, *parent)?;
+                self.references(node, kinds.get(node), context, *parent)?;
             } else if !clean || node.is_named() || node.child_count() != 0 {
                 let (parent_node, parent, opaque) = contexts
                     .last()
                     .ok_or_else(|| Error::operation("missing extraction context"))?
                     .clone();
-                let action = if clean {
+                let action = if parent_node.is_some_and(|p| self.inactive_branch(p, node)) {
+                    recovery::Action::Skip
+                } else if clean {
                     recovery::Action::Enter
                 } else {
                     let special =
@@ -105,6 +103,7 @@ impl Extractor<'_> {
                     recovery::Action::Enter | recovery::Action::HeaderOnly => (
                         self.enter(
                             node,
+                            kinds.get(node),
                             parent,
                             parent_node,
                             contexts.len() == 2 || parent_node.is_none(),

@@ -3,12 +3,9 @@
 // Usage: analysis writer가 정상 세대와 같은 transaction에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/write.rs, crates/kodstar-core/src/application/analysis/pipeline/writer.rs.
 
-use super::FileRecord;
 use super::schema::diagnostics as table;
-use crate::domain::{
-    diagnostics::{InputIssue, Result},
-    native::Report,
-};
+use super::write::FileRecord;
+use crate::domain::diagnostics::{InputIssue, Result, SourceNote};
 use crate::infrastructure::orm;
 use diesel::prelude::*;
 use rusqlite::Connection;
@@ -58,7 +55,6 @@ pub(crate) fn replace(
     mut record: FileRecord,
     issue: InputIssue,
     message: &str,
-    native: Option<&Report>,
 ) -> Result<()> {
     connection.execute(
         "INSERT OR IGNORE INTO seen_files VALUES(?1)",
@@ -68,15 +64,14 @@ pub(crate) fn replace(
     )?;
     record.status = "skipped";
     let id = record.persist(connection)?;
-    super::clear_file(connection, id)?;
-    super::native::replace(connection, id, native)?;
+    super::write::clear_file(connection, id)?;
     report(connection, id, issue.code, message, issue.line)
 }
 
 pub(crate) fn unavailable(connection: &Connection, file: i64) -> Result<bool> {
     Ok(connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND status='skipped')
-        OR EXISTS(SELECT 1 FROM diagnostics WHERE file_id=?1 AND code IN ('source_syntax_partial','source_macro_incomplete','unexpanded_native_macros'))",
+        OR EXISTS(SELECT 1 FROM diagnostics WHERE file_id=?1 AND code IN ('source_syntax_partial','source_macro_incomplete','unexpanded_native_macros','source_external_macro'))",
         [file],
         |r| r.get(0),
     )?)
@@ -116,17 +111,26 @@ pub(crate) fn partial(
     Ok(())
 }
 
-pub(crate) fn fragments(connection: &Connection, file: i64, lines: &[usize]) -> Result<()> {
-    let code = "source_fragment_context";
-    clear(connection, file, &[code])?;
-    for &line in lines {
-        report(
-            connection,
-            file,
-            code,
-            "Macro-provided syntax is a token fragment; complete expression semantics are unavailable",
-            Some(line),
-        )?;
+pub(crate) fn notes(connection: &Connection, file: i64, notes: &[SourceNote]) -> Result<()> {
+    clear(
+        connection,
+        file,
+        &["source_fragment_context", "source_syntax_recovered"],
+    )?;
+    for note in notes {
+        let (code, message, line) = match *note {
+            SourceNote::MacroFragment(line) => (
+                "source_fragment_context",
+                "Macro-provided syntax is a token fragment; complete expression semantics are unavailable",
+                line,
+            ),
+            SourceNote::RecoveredDiscard(line) => (
+                "source_syntax_recovered",
+                "Unexpected ')' after discarded value. Parsed with a semicolon at the same byte, original source unchanged",
+                line,
+            ),
+        };
+        report(connection, file, code, message, Some(line))?;
     }
     Ok(())
 }

@@ -24,7 +24,6 @@ mod extraction;
 mod fields;
 mod forms;
 mod go;
-mod hybrid;
 mod imports;
 mod inheritance;
 mod input;
@@ -34,6 +33,7 @@ mod kotlin;
 mod lisp;
 mod members;
 mod namespaces;
+
 mod nominal;
 mod ownership;
 mod parameters;
@@ -78,7 +78,9 @@ struct Extractor<'a> {
     lisp_package: Option<std::sync::Arc<str>>,
     swift_manifest: bool,
     cxx_header: bool,
-    native_macro_context: bool,
+    native_directives: bool,
+    enum_rules: cxx::enumerators::Rules<'a>,
+    expansion: Option<&'a cxx::expansion::Expansion<'a>>,
     ejs_server: bool,
     htmx: bool,
     hono_contexts: std::collections::BTreeSet<u32>,

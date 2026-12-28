@@ -8,7 +8,29 @@ use crate::domain::languages::Language;
 use crate::infrastructure::parse::{Extractor, text};
 use tree_sitter::Node;
 
+// Only literal preprocessor controls are independent of definitions and
+// command-line flags. Keep both branches for identifiers and expressions.
+fn fixed_branch(node: Node<'_>, source: &[u8]) -> Option<bool> {
+    if !matches!(node.kind(), "preproc_if" | "preproc_elif") {
+        return None;
+    }
+    match text(node.child_by_field_name("condition")?, source) {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
 impl Extractor<'_> {
+    pub(super) fn inactive_branch(&self, parent: Node<'_>, node: Node<'_>) -> bool {
+        if !matches!(self.language, Language::C | Language::Cpp) {
+            return false;
+        }
+        fixed_branch(parent, self.source).is_some_and(|enabled| {
+            enabled == matches!(node.kind(), "preproc_else" | "preproc_elif")
+        })
+    }
+
     pub(super) fn native_condition(&self, node: Node<'_>) -> Result<Option<String>> {
         if let Some(projection) = self.projection {
             return projection.condition(node, self.fact_limit);
@@ -38,6 +60,13 @@ impl Extractor<'_> {
                 let value = node
                     .child_by_field_name("condition")
                     .or_else(|| node.child_by_field_name("name"));
+                if matches!(self.language, Language::C | Language::Cpp)
+                    && fixed_branch(node, self.source).is_some()
+                {
+                    alternative = node.kind() == "preproc_elif";
+                    current = node.parent();
+                    continue;
+                }
                 if let Some(value) = value {
                     let raw = text(value, self.source);
                     let directive = if text(node, self.source).trim_start().starts_with("#ifndef") {

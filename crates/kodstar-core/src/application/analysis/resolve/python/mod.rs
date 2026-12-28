@@ -23,6 +23,13 @@ impl Lookup<'_, '_> {
         if context.language != Language::Python || scope == 0 {
             return Ok(None);
         }
+        // Most names have neither directive. Preserve SQL precedence for
+        // conflicting directives in recovered or incomplete source.
+        if let Some(data) = self.prepared.lexical.borrow().for_file(context.id)
+            && !data.python_directive(scope, key)
+        {
+            return Ok(None);
+        }
         let directive:Option<String>=self.connection.cached_row(
             "SELECT kind FROM bindings WHERE file_id=?1 AND scope_id=?2 AND name_key=?3 AND kind IN ('python_global','python_nonlocal') LIMIT 1",params![context.id,scope,key],|r|r.get(0)).optional()?;
         match directive.as_deref() {

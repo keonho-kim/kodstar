@@ -1,7 +1,7 @@
 // Purpose: 안정된 slot과 여러 lookup 목록을 하나의 제한된 페이지로 인코딩.
 // Pattern: Bounded Codec.
 // Usage: page cursor·변경·일괄 공개가 같은 정규 표현을 사용.
-// Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/mod.rs, crates/kodstar-core/src/infrastructure/index/dependencies/codec.rs.
+// Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/publication.rs, crates/kodstar-core/src/infrastructure/index/dependencies/codec.rs.
 
 use crate::infrastructure::index::packed::codec::{self, Input};
 use rusqlite::Result;
@@ -20,35 +20,45 @@ pub(in crate::infrastructure::index) struct Row {
     pub payload: Vec<u8>,
 }
 
+// The bulk writer generates canonical gaps from ordered facts. A mutation
+// can contain stored or supplied bytes, so encode() validates those first.
+pub(super) fn append(bytes: &mut Vec<u8>, group: i64, row: &Row) -> Result<()> {
+    let offset = row
+        .key
+        .checked_sub(group.checked_mul(128).ok_or_else(codec::invalid)?)
+        .filter(|v| (1..=128).contains(v))
+        .ok_or_else(codec::invalid)?;
+    if group < 0 || row.slot >= SLOTS || row.part < 0 || !(1..=128).contains(&row.count) {
+        return Err(codec::invalid());
+    }
+    codec::integer(bytes, row.slot as u64);
+    codec::integer(bytes, offset as u64);
+    codec::integer(bytes, row.part as u64);
+    codec::integer(bytes, row.count as u64);
+    codec::integer(bytes, row.payload.len() as u64);
+    bytes.extend_from_slice(&row.payload);
+    if bytes.len() > MAX_BYTES {
+        return Err(codec::invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn encode(group: i64, rows: &[Row]) -> Result<Vec<u8>> {
     if group < 0 || rows.is_empty() || rows.len() > SLOTS {
         return Err(codec::invalid());
     }
     let mut bytes = Vec::new();
     let mut previous = None;
-    let mut identities = Vec::with_capacity(rows.len());
+    let mut identities = smallvec::SmallVec::<[(i64, i64); 8]>::with_capacity(rows.len());
     for row in rows {
-        let offset = row
-            .key
-            .checked_sub(group.checked_mul(128).ok_or_else(codec::invalid)?)
-            .filter(|v| (1..=128).contains(v))
-            .ok_or_else(codec::invalid)?;
-        if row.slot >= SLOTS || previous.is_some_and(|p| p >= row.slot) || row.part < 0 {
+        if previous.is_some_and(|p| p >= row.slot) {
             return Err(codec::invalid());
         }
         super::super::codec::visit(&row.payload, row.count, |_, _| Ok(()))
             .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))?;
-        codec::integer(&mut bytes, row.slot as u64);
-        codec::integer(&mut bytes, offset as u64);
-        codec::integer(&mut bytes, row.part as u64);
-        codec::integer(&mut bytes, row.count as u64);
-        codec::integer(&mut bytes, row.payload.len() as u64);
-        bytes.extend_from_slice(&row.payload);
+        append(&mut bytes, group, row)?;
         previous = Some(row.slot);
         identities.push((row.key, row.part));
-    }
-    if bytes.len() > MAX_BYTES {
-        return Err(codec::invalid());
     }
     identities.sort_unstable();
     if identities.windows(2).any(|w| w[0] == w[1]) {
@@ -72,7 +82,7 @@ pub(super) fn decode(group: i64, count: usize, bytes: &[u8]) -> Result<Vec<Row>>
     Ok(rows)
 }
 
-pub(super) fn visit(
+pub(in crate::infrastructure::index) fn visit(
     group: i64,
     count: usize,
     bytes: &[u8],
@@ -82,7 +92,7 @@ pub(super) fn visit(
         return Err(codec::invalid());
     }
     let mut input = Input(bytes);
-    let mut identities = Vec::with_capacity(count);
+    let mut identities = smallvec::SmallVec::<[(i64, i64); 8]>::with_capacity(count);
     let mut previous = None;
     for _ in 0..count {
         let slot = usize::try_from(input.integer()?).map_err(|_| codec::invalid())?;
@@ -119,7 +129,7 @@ pub(super) fn visit(
     Ok(())
 }
 
-pub(super) fn rowid(page: i64, slot: usize) -> Result<i64> {
+pub(in crate::infrastructure::index) fn rowid(page: i64, slot: usize) -> Result<i64> {
     page.checked_mul(SLOTS as i64)
         .and_then(|n| n.checked_add(slot as i64))
         .filter(|n| page > 0 && slot < SLOTS && *n > 0)

@@ -15,7 +15,7 @@
 kodstar refs src/cart.py subtotal --sites --format json
 ```
 
-결과는 stdout, 진행과 오류는 stderr로 나온다. 일반 진행 메시지는 `--verbose false`로 끈다.
+분석 결과의 `schema_version`은 3이다. 결과는 stdout, 진행과 오류는 stderr로 나온다. 일반 진행 메시지는 `--verbose false`로 끈다.
 
 - `results`를 사용하기 전에 `complete`, `truncated`, `reasons`를 확인한다. `coverage`는 분석 범위, `unresolved_count`는 대상을 확정하지 못한 관계 수다.
 - `freshness`는 메타데이터 확인 시 `metadata_checked`, 내용 검증 시 `content_verified`, 검사 생략 시 `not_checked`다.
@@ -74,7 +74,7 @@ HTTP 클라이언트는 `http://127.0.0.1:8765/mcp`에 연결한다.
 
 초기화와 실제 캐시 삭제에는 `confirm: true`가 필요하다. 프로그램과 설정, 전체 분석 캐시를 제거하는 `uninstall`에는 `admin` 권한과 `confirm: "remove_kodstar"`가 필요하다. 프로젝트 파일은 유지된다.
 
-결과는 `structuredContent`의 `metadata`, `results`, `summary`에서 읽는다. 여러 조회를 합칠 때는 `metadata.generation`을 대조하고, `summary.complete`가 거짓이면 `truncated`와 `reasons`를 확인한다. 응답은 최대 200행·1 MiB이며 `watch`는 요청당 1~60초다.
+분석 결과의 `metadata.schema_version`은 3이다. 결과는 `structuredContent`의 `metadata`, `results`, `summary`에서 읽는다. 여러 조회를 합칠 때는 `metadata.generation`을 대조하고, `summary.complete`가 거짓이면 `truncated`와 `reasons`를 확인한다. 응답은 최대 200행·1 MiB이며 `watch`는 요청당 1~60초다.
 
 `watch`가 끝날 때 반영하지 못한 변경이 있으면 `watch_update_pending`, 갱신에 실패했으면 `watch_update_failed`가 `reasons`에 포함된다. 이때는 `status`에 `refresh: "metadata"`를 지정해 현재 상태를 다시 확인한다.
 

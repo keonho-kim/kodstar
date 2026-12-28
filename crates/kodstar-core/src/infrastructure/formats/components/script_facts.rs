@@ -75,13 +75,7 @@ pub(super) fn client_fact(
         Fact::Use(value) => {
             value.source = owner(value.source, offset)?;
             value.scope = scope(value.scope, offset, root)?;
-            if let Some(local) = value
-                .expression
-                .strip_prefix("@local:")
-                .and_then(|s| s.parse::<u32>().ok())
-            {
-                value.expression = format!("@local:{}", owner(local, offset)?);
-            }
+            value.remap_local_target(|local| owner(local, offset))?;
             position(&mut value.span, origin);
         }
         Fact::Module { .. } => return Ok(false),

@@ -40,30 +40,53 @@ fn inherited_members_use_sparse_aliases_and_stop_at_nearer_declarations()
             |row| row.get(0),
         )?;
         c.execute("INSERT INTO resolution_candidates VALUES(?1)", [receiver])?;
-        let mut calls = 0;
-        c.progress_handler(
-            100,
-            Some(move || {
-                calls += 1;
-                calls > 30
-            }),
-        )?;
-        c.execute(
-            crate::application::analysis::resolve::members::INHERITED,
-            rusqlite::params!["run", false],
-        )?;
-        let found: String = c.query_row(
-            "SELECT qualified_name FROM symbols WHERE id IN (SELECT id FROM resolution_members)",
+        let prepared = super::prepare(&index::cached::Sql::new(&c)?)?;
+        let cancel = Cancellation::default();
+        let graph = super::super::catalog::Catalog::load(&c, 4 << 20, &cancel)?
+            .ok_or("declaration snapshot")?;
+        assert!(super::super::catalog::Catalog::load(&c, 64, &cancel)?.is_none());
+        for mode in [false, prepared] {
+            c.execute("DELETE FROM resolution_members", [])?;
+            let mut calls = 0;
+            c.progress_handler(
+                100,
+                Some(move || {
+                    calls += 1;
+                    calls > 30
+                }),
+            )?;
+            c.execute(
+                super::inheritance::query(mode),
+                rusqlite::params!["run", false],
+            )?;
+            let found: String = c.query_row(
+                "SELECT qualified_name FROM symbols WHERE id IN (SELECT id FROM resolution_members)",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(found, expected);
+            assert_eq!(
+                c.query_row("SELECT count(*) FROM resolution_members", [], |row| row
+                    .get::<_, u32>(0))?,
+                1
+            );
+            c.progress_handler(0, None::<fn() -> bool>)?;
+        }
+        let sql = index::cached::Sql::new(&c)?;
+        assert!(graph.resolve_members(&sql, "run", false)?);
+        let direct: String = c.query_row(
+            "SELECT qualified_name FROM symbols WHERE id IN (SELECT id FROM resolution_candidates)",
             [],
-            |row| row.get(0),
+            |r| r.get(0),
         )?;
-        assert_eq!(found, expected);
+        assert_eq!(direct, expected);
+        assert!(graph.resolve_members(&sql, "absent", false)?);
         assert_eq!(
-            c.query_row("SELECT count(*) FROM resolution_members", [], |row| row
-                .get::<_, u32>(0))?,
-            1
+            c.query_row("SELECT count(*) FROM resolution_candidates", [], |r| r
+                .get::<_, usize>(0))?,
+            0
         );
-        c.progress_handler(0, None::<fn() -> bool>)?;
+        drop(sql);
         drop(c);
         temporary.close()?;
     }

@@ -7,7 +7,7 @@ use crate::support::*;
 use kodstar_core::*;
 
 #[test]
-fn include_bytes_are_separate_from_fact_transport_and_native_output() -> TestResult {
+fn include_bytes_are_separate_from_fact_transport_and_preserve_local_calls() -> TestResult {
     let p = Project::new()?;
     for i in 0..3 {
         p.write(
@@ -16,17 +16,14 @@ fn include_bytes_are_separate_from_fact_transport_and_native_output() -> TestRes
         )?;
     }
     p.write("main.cpp","#include \"part0.hpp\"\n#include \"part1.hpp\"\n#include \"part2.hpp\"\nint leaf(int n){return n;}int caller(){return leaf(1);}")?;
-    let report = p.build(false)?;
-    let c = rusqlite::Connection::open(std::path::Path::new(&report.cache).join("index.sqlite"))?;
-    let (status,detail):(String,Option<String>)=c.query_row("SELECT n.status,n.detail FROM native_analysis n JOIN files_rows f ON f.id=n.file_id WHERE f.path=?1",[b"main.cpp".as_slice()],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    assert_eq!(status, "complete", "{detail:?}");
+    assert_eq!(p.build(false)?.coverage.analyzed_files, 4);
     let rows = p.query(Query::Explain {
         selector: selector("main.cpp", "caller"),
     })?;
     assert!(
         relationships(&rows)
             .iter()
-            .any(|r| r.rule == "clang_semantic_call"
+            .any(|r| r.resolution == "resolved"
                 && r.target.as_ref().is_some_and(|t| t.name == "leaf"))
     );
     Ok(())

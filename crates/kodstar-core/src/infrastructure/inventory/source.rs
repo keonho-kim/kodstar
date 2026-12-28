@@ -137,8 +137,7 @@ pub(super) fn read(
     let capacity = keep.min(usize::try_from(size).unwrap_or(usize::MAX));
     let mut data = Vec::new();
     if capacity > 0 {
-        // Native input requires room for a trailing NUL.
-        data.try_reserve_exact(capacity.saturating_add(1))
+        data.try_reserve_exact(capacity)
             .map_err(|e| Error::caused_by("allocate source buffer", e))?;
     }
     let mut hasher = blake3::Hasher::new();

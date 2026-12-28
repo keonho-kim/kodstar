@@ -17,7 +17,6 @@ impl Lookup<'_, '_> {
             return Ok(());
         }
         let depth = self.member_depth;
-        self.connection.execute_batch("CREATE TEMP TABLE IF NOT EXISTS resolution_fields(depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)); CREATE TEMP TABLE IF NOT EXISTS resolution_field_results(depth INTEGER,id INTEGER,PRIMARY KEY(depth,id));")?;
         self.connection
             .cached_execute("DELETE FROM resolution_fields WHERE depth=?1", [depth])?;
         self.connection.cached_execute(

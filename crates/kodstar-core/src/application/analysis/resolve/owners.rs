@@ -78,7 +78,9 @@ pub(super) fn run<'conn>(
             connection,
             prepared,
             &context,
-            None,
+            // No fact exists yet. The method's own start bounds the set of
+            // headers visible to a C++ out-of-line definition.
+            (context.language == Language::Cpp).then_some(method),
             None,
             "uses_type",
             &name,
@@ -106,8 +108,18 @@ pub(super) fn run<'conn>(
             connection.cached_execute("UPDATE symbols SET resolved_kind=NULLIF(CASE WHEN (SELECT kind FROM symbols WHERE id=?1) IN ('class','struct','enum','type') THEN 'method' ELSE 'function' END,syntax_kind) WHERE id=?2",params![owner,method])?;
             if let Some(owner) = owner {
                 connection.cached_execute("UPDATE symbols SET resolved_qualified_name=NULLIF((SELECT qualified_name FROM symbols WHERE id=?1)||'::'||name,syntax_qualified_name) WHERE id=?2",params![owner,method])?;
-                connection.cached_execute("UPDATE bindings SET type_name=(SELECT qualified_name FROM symbols WHERE id=?1) WHERE file_id=?2 AND scope_id=(SELECT local_id FROM symbols WHERE id=?3) AND name='this' AND kind='parameter'",params![owner,file,method])?;
             }
+            // A retained method can lose its provider after an include edit.
+            // Restore the parser's owner spelling when its type is no longer proven.
+            connection.cached_execute(
+                "UPDATE bindings_rows SET type_name=coalesce(
+                     (SELECT qualified_id FROM symbols_rows WHERE id=?1),
+                     (SELECT id FROM atoms WHERE value=?4))
+                 WHERE file_id=?2 AND scope_id=(SELECT local_id FROM symbols_rows WHERE id=?3)
+                   AND name_key=(SELECT id FROM atoms WHERE value='this')
+                   AND kind=(SELECT id FROM atoms WHERE value='parameter')",
+                params![owner, file, method, name],
+            )?;
         }
         if context.language == Language::Ruby
             && let Some(owner) = owner

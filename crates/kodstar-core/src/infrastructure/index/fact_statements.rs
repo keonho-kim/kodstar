@@ -27,7 +27,6 @@ pub(super) struct Statements<'conn> {
     pub(super) update_scope: Plan<'conn>,
     pub(super) update_definition: Plan<'conn>,
     pub(super) update_callable_span: Plan<'conn>,
-    pub(super) native_call_module: Plan<'conn>,
     pub(super) move_binding: Plan<'conn>,
     pub(super) move_usage: Plan<'conn>,
 }
@@ -56,7 +55,6 @@ impl<'conn> Statements<'conn> {
             update_definition: budget.prepare("UPDATE symbols_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND local_id=?8")?,
             update_callable_span: budget.prepare("UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND target_local=?4
              AND kind=(SELECT id FROM atoms WHERE value=?5)")?,
-            native_call_module: budget.prepare("SELECT COALESCE((SELECT module_name FROM bindings_rows WHERE file_id=?1 AND scope_id=?2 AND name_key=(SELECT id FROM atoms WHERE value='@clang_call') AND start_byte=?3 AND end_byte=?4 LIMIT 1),0)")?,
             move_binding: budget.prepare("UPDATE bindings_rows SET start_byte=?1,end_byte=?2 WHERE file_id=?3 AND id<=?4 AND start_byte=?5 AND end_byte=?6")?,
             move_usage: budget.prepare("UPDATE facts_rows SET start_byte=?1,end_byte=?2,line=?3,column_byte=?4,end_line=?5,end_column_byte=?6 WHERE file_id=?7 AND id<=?8 AND start_byte=?9 AND end_byte=?10")?,
             budget,

@@ -1,4 +1,4 @@
-// Purpose: 파일별 구문 사실과 소유 바이트 계산.
+// Purpose: 파일별 구문 사실의 지역 참조 변환과 소유 바이트 계산.
 // Pattern: Simple Module.
 // Usage: parser가 생성하고 index가 저장.
 // Related: crates/kodstar-core/src/infrastructure/parse/mod.rs, crates/kodstar-core/src/infrastructure/index/write.rs.
@@ -11,6 +11,7 @@ pub(crate) use fingerprint::{Fingerprinter, Fingerprints};
 
 pub(crate) const CONDITIONAL_EXPORT: &str = "<conditional-export>";
 
+use super::diagnostics::{Error, Result};
 use super::relations::RelationKind;
 use super::source::SourceSpan;
 use super::symbols::SymbolKind;
@@ -66,6 +67,29 @@ pub(crate) struct SyntaxUse {
     pub span: SourceSpan,
     pub condition: Option<String>,
     pub type_only: bool,
+}
+
+impl SyntaxUse {
+    // Enum containment stores the target in the expression. Resolve it in
+    // the same ID space as the source before hashing or merging the use.
+    pub(crate) fn remap_local_target(
+        &mut self,
+        map: impl FnOnce(u32) -> Result<u32>,
+    ) -> Result<()> {
+        if self.relation != RelationKind::Contains {
+            return Ok(());
+        }
+        let local = self
+            .expression
+            .strip_prefix("@local:")
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .ok_or_else(|| Error::operation("invalid local containment target"))?;
+        let target = map(local)?;
+        if target != local {
+            self.expression = format!("@local:{target}");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]

@@ -51,7 +51,8 @@ impl Lookup<'_, '_> {
         self.receiver = true;
         if matches!(
             self.language,
-            Language::Rust
+            Language::C
+                | Language::Rust
                 | Language::CommonLisp
                 | Language::Php
                 | Language::Kotlin

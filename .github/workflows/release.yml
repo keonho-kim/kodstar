@@ -1,7 +1,7 @@
 # Purpose: Build, verify, and optionally publish the supported KodStar distributions.
 # Pattern: Release Pipeline.
 # Usage: Dispatch Release on main with publish enabled to create the workspace version's release.
-# Related: scripts/release/toolchain.sh, scripts/release/package.py, docs/development.md.
+# Related: scripts/release/package.py, docs/development.md.
 
 name: Release
 
@@ -76,30 +76,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select pinned Rust and native prerequisites
+      - name: Select pinned Rust and deployment target
         run: |
           toolchain="$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$toolchain"
           rustup toolchain install "$toolchain" --profile minimal --no-self-update --no-update
           test "$(rustup run "$toolchain" rustc -vV | sed -n 's/^host: //p')" = "$TARGET"
           echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            if ! command -v zstd >/dev/null || ! pkg-config --exists libxml-2.0 zlib; then
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends zstd libxml2-dev zlib1g-dev
-            fi
-          else
-            if [[ ! -f "$(brew --prefix z3)/lib/libz3.dylib" || ! -f "$(brew --prefix zstd)/lib/libzstd.1.dylib" ]]; then
-              brew install z3 zstd
-            fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
             echo 'MACOSX_DEPLOYMENT_TARGET=26.0' >> "$GITHUB_ENV"
-            echo "KODSTAR_ZIG_LIB_PATH=$RUNNER_TEMP/kodstar-native/zig/lib" >> "$GITHUB_ENV"
           fi
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kodstar-native/downloads
-          key: native-${{ matrix.target }}-${{ hashFiles('scripts/release/toolchain.sh') }}
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: dependencies
@@ -114,14 +100,12 @@ jobs:
 
       - name: Build, verify and package
         run: |
-          native="$RUNNER_TEMP/kodstar-native"
-          bash scripts/release/toolchain.sh "$TARGET" "$native"
-          LLVM_CONFIG_PATH="$native/llvm/bin/llvm-config" cargo build --locked --profile dist -p kodstar-cli --bin kodstar
+          cargo build --locked --profile dist -p kodstar-cli --bin kodstar
           python3 -B scripts/release/package.py target/dist/kodstar "$RUNNER_TEMP/dist/kodstar-$TARGET.tar.gz"
 
       - name: Exclude workspace products from the dependency cache
         if: steps.dependencies.outputs.cache-hit != 'true'
-        run: cargo clean --locked --profile dist -p kodstar-cli -p kodstar-core -p kodstar-clang
+        run: cargo clean --locked --profile dist -p kodstar-cli -p kodstar-core
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

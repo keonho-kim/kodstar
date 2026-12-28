@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension, Result, params, types::Value};
 
 mod publication;
 pub(crate) mod routing;
-pub(super) use publication::{SortedKeys, publish};
+pub(super) use publication::publish;
 
 pub(crate) const SCHEMA: &str = r#"CREATE TABLE dictionary_blocks(id INTEGER PRIMARY KEY,kind TEXT NOT NULL,first TEXT,last TEXT,count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 32),payload BLOB NOT NULL,digest BLOB,CHECK((digest IS NULL)=(first IS NOT NULL AND last IS NOT NULL)),CHECK(digest IS NULL OR (count=1 AND length(digest)=32)));
 CREATE UNIQUE INDEX dictionary_first ON dictionary_blocks(kind,first);

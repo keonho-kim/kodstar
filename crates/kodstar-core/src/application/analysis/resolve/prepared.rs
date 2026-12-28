@@ -12,7 +12,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 mod metrics;
+mod shared;
+mod statements;
 use crate::infrastructure::index::relations::bulk::Buffer;
+use statements::{BINDINGS, CANDIDATES, RUST};
 
 pub(super) struct Publications<'conn> {
     pub(super) internal: Plan<'conn>,
@@ -38,11 +41,17 @@ impl<'conn> Publications<'conn> {
 }
 
 pub(super) struct Prepared<'conn> {
+    pub(super) catalog: Option<std::sync::Arc<super::catalog::Catalog>>,
     pub(super) index: Option<super::rust::index::Index>,
     pub(super) buffer: Option<RefCell<Buffer>>,
     pub(super) native_macros: bool,
-    pub(super) native_calls: bool,
-    pub(super) partial_sources: Cell<bool>,
+    pub(super) headers: Option<std::sync::Arc<super::cxx::providers::Index>>,
+    pub(super) macro_memo: RefCell<super::cxx::macros::memo::Memo>,
+    pub(super) directives: Option<std::sync::Arc<super::cxx::macros::directives::Index>>,
+    pub(super) cpp_literals: bool,
+    pub(super) visibility: Cell<Option<(i64, usize, usize)>>,
+    pub(super) quality: super::source_quality::Quality,
+    pub(super) member_bases: bool,
     pub(super) module_exports: bool,
     pub(super) ruby_barriers: Cell<Option<super::ruby::barriers::Barriers>>,
     pub(super) lexical: RefCell<super::scopes::Lexical>,
@@ -57,9 +66,10 @@ pub(super) struct Prepared<'conn> {
     pub(super) externals_dirty: Cell<bool>,
     clear_candidates: Plan<'conn>,
     clear_externals: Plan<'conn>,
+    internal_ids: Plan<'conn>,
     counts: Plan<'conn>,
-    staged: Publications<'conn>,
-    immediate: Publications<'conn>,
+    pub(super) staged: Publications<'conn>,
+    pub(super) immediate: Publications<'conn>,
     budget: Rc<Budget<'conn>>,
 }
 
@@ -78,9 +88,12 @@ impl<'conn> Prepared<'conn> {
         let rust = budget.prepare(RUST)?;
         let clear_candidates = budget.prepare("DELETE FROM resolution_candidates")?;
         let clear_externals = budget.prepare("DELETE FROM resolution_externals")?;
+        let internal_ids =
+            budget.prepare("SELECT id FROM resolution_candidates ORDER BY id LIMIT 2")?;
         let counts = budget.prepare(
-            "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM resolution_candidates LIMIT 2)),
-           (SELECT COUNT(*) FROM (SELECT 1 FROM resolution_externals WHERE scope=0 LIMIT 2))",
+            "SELECT count(*), (SELECT count(*) FROM
+               (SELECT 1 FROM resolution_externals WHERE scope=0 LIMIT 2)),min(id)
+             FROM (SELECT id FROM resolution_candidates LIMIT 2)",
         )?;
         let staged = Publications::new(&budget, "resolution_relationships")?;
         let immediate = Publications::new(&budget, "relationships")?;
@@ -89,18 +102,39 @@ impl<'conn> Prepared<'conn> {
         budget.reserve(reuse_limit)?;
         let journal = Journal::new(c, budget.limit);
         budget.reserve(journal.limit)?;
-        let lexical_limit = (budget.limit / 64)
-            .min(512 * 1024)
-            .min(budget.remaining() / 4);
+        // Large amalgamated C++ headers can contain tens of thousands of
+        // bindings. The active snapshot and any interleaved native files
+        // share one reservation for the lifetime of a single scan.
+        let (cpp, native): (bool, bool) = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='cpp')),
+                    EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='c'))",
+            [],
+            |r| Ok((r.get(0)?,r.get(1)?)),
+        )?;
+        let lexical_limit = if cpp {
+            (budget.limit / 12).min(3 << 20)
+        } else {
+            (budget.limit / 64).min(512 << 10)
+        }
+        .min(budget.remaining() / 4);
         budget.reserve(lexical_limit)?;
+        if cpp || native {
+            budget.reserve(super::cxx::macros::memo::Memo::BYTES)?;
+        }
         Ok(Self {
+            catalog: None,
+            directives: None,
+            macro_memo: RefCell::default(),
+            headers: None,
             index: None,
             buffer: None,
             lexical: RefCell::default(),
             lexical_limit,
-            partial_sources: Cell::new(false),
-            native_calls: c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='clang_call')",
+            visibility: Cell::new(None),
+            quality: Default::default(),
+            member_bases: false,
+            cpp_literals: c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='cpp_literal_arguments')",
                 [],
                 |r| r.get(0),
             )?,
@@ -123,6 +157,7 @@ impl<'conn> Prepared<'conn> {
             clear_candidates,
             clear_externals,
             counts,
+            internal_ids,
             staged,
             immediate,
             budget,
@@ -135,6 +170,17 @@ impl<'conn> Prepared<'conn> {
     ) -> Journal<'conn> {
         self.report(pool);
         self.journal.into_inner()
+    }
+
+    pub(super) fn buffer_results(
+        &mut self,
+        cancel: &crate::Cancellation,
+        limit: usize,
+    ) -> Result<()> {
+        let capacity = (self.budget.remaining() * 3 / 4).min(limit);
+        self.budget.reserve(capacity)?;
+        self.buffer = Some(RefCell::new(Buffer::new(capacity, cancel)));
+        Ok(())
     }
 
     pub(super) fn prepare_full(
@@ -157,9 +203,7 @@ impl<'conn> Prepared<'conn> {
             );
             self.budget.reserve(index.bytes)?;
             self.budget.reserve(super::rust::work::SCRATCH)?;
-            let output = (self.budget.remaining() * 3 / 4).min(16 << 20);
-            self.budget.reserve(output)?;
-            self.buffer = Some(RefCell::new(Buffer::new(output, cancel)));
+            self.buffer_results(cancel, 16 << 20)?;
             self.index = Some(index);
         }
         Ok(())
@@ -208,10 +252,33 @@ impl<'conn> Prepared<'conn> {
         Ok(())
     }
 
-    pub(super) fn counts(&self) -> Result<(i64, i64)> {
-        let counts: (i64, i64) = self
+    pub(super) fn single_candidate(&self) -> Result<Option<i64>> {
+        self.internal_ids.run(|q| {
+            let mut rows = q.query([])?;
+            let Some(first) = rows.next()? else {
+                return Ok(None);
+            };
+            let id = first.get(0)?;
+            Ok(rows.next()?.is_none().then_some(id))
+        })
+    }
+
+    pub(super) fn counts(&self) -> Result<(i64, i64, Option<i64>)> {
+        if !self.externals_dirty.get() {
+            let (n, id) = self.internal_ids.run(|q| {
+                let mut rows = q.query([])?;
+                let Some(row) = rows.next()? else {
+                    return Ok((0, None));
+                };
+                let first = row.get(0)?;
+                Ok((if rows.next()?.is_some() { 2 } else { 1 }, Some(first)))
+            })?;
+            self.candidates_empty.set(n == 0);
+            return Ok((n, 0, id));
+        }
+        let counts: (i64, i64, Option<i64>) = self
             .counts
-            .run(|statement| statement.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            .run(|statement| statement.query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))?;
         self.candidates_empty.set(counts.0 == 0);
         Ok(counts)
     }
@@ -220,60 +287,4 @@ impl<'conn> Prepared<'conn> {
         self.start_lookup();
         self.rust.execute(params)
     }
-
-    pub(super) fn publications(&self, base: bool) -> &Publications<'conn> {
-        if base { &self.immediate } else { &self.staged }
-    }
 }
-
-const BINDINGS: &str = r#"SELECT scope_id,target_local,module_name,imported_name,type_name,kind,start_byte
-FROM bindings
-WHERE file_id=?1
-  AND scope_id=?2
-  /* exact binding guard */
-  AND (name_key_id=(SELECT id FROM atoms WHERE value=?3) OR (?5='php' AND ?6 IN ('type','function') AND name_key=?3 COLLATE NOCASE) OR (?6='macro'
-  AND name_key_id=(SELECT id FROM atoms WHERE value=?7)
-  AND kind_id IN (SELECT id FROM atoms WHERE value IN ('import','export'))))
-  AND (?6='any' OR namespace_id IN (SELECT id FROM atoms WHERE value IN ('any',?6)))
-  AND kind_id NOT IN (SELECT id FROM atoms WHERE value='owner_hint')
-  AND (?5<>'elixir' OR kind_id NOT IN (SELECT id FROM atoms WHERE value='elixir_import_exclusion'))
-  AND (?5<>'php' OR (kind_id NOT IN (SELECT id FROM atoms WHERE value='php_method') AND kind_id NOT IN (SELECT id FROM atoms WHERE value='php_trait_alias') AND kind_id NOT IN (SELECT id FROM atoms WHERE value='php_trait_exclusion')))
-  AND (?5<>'commonlisp' OR kind_id IN (SELECT id FROM atoms WHERE value IN ('lisp_local_function','local','parameter','parameter_default','alias')))
-  AND (?5<>'go' OR kind_id NOT IN (SELECT id FROM atoms WHERE value='field'))
-  AND (?8=0 OR kind_id NOT IN (SELECT id FROM atoms WHERE value IN ('local','parameter','parameter_default','call_result','alias')) OR NOT EXISTS(SELECT 1 FROM symbols s WHERE s.file_id=?1 AND s.local_id=?2 AND s.kind_id IN (SELECT id FROM atoms WHERE value IN ('class','module','file'))))
-  AND (?5 NOT IN ('javascript','typescript') OR kind_id NOT IN (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports')))
-ORDER BY CASE WHEN start_byte<=?4 OR kind_id IN (SELECT id FROM atoms WHERE value IN ('function','lisp_local_function','type','import','export','rust_constructor','value_constructor','value','razor_injection')) THEN 0 ELSE 1 END,CASE WHEN name_key_id=(SELECT id FROM atoms WHERE value=?3) THEN 0 ELSE 1 END,start_byte DESC,id DESC LIMIT 1"#;
-
-const CANDIDATES: &str = r#"INSERT OR IGNORE INTO resolution_candidates SELECT s.id
-FROM bindings b JOIN symbols s ON s.file_id=b.file_id
-  AND s.local_id=b.target_local
-WHERE b.file_id=?1
-  AND b.scope_id=?2
-  AND (b.name_key_id=(SELECT id FROM atoms WHERE value=?3) OR (?4='macro'
-  AND b.name_key_id=(SELECT id FROM atoms WHERE value=?5)
-  AND b.kind_id IN (SELECT id FROM atoms WHERE value IN ('import','export'))))
-  AND (?4='any' OR b.namespace_id IN (SELECT id FROM atoms WHERE value IN ('any',?4)))
-  AND b.target_local IS NOT NULL"#;
-
-// Compare the single candidate's kind directly. Building sets of atom IDs for
-// each individual lookup costs more than fetching the symbol's interned kind.
-const RUST: &str = r#"DELETE FROM resolution_candidates WHERE NOT EXISTS (
-    SELECT 1 FROM symbols_rows s JOIN atoms k ON k.id=s.kind_value
-    WHERE s.id=resolution_candidates.id AND CASE ?1
-        WHEN 'macro' THEN k.value='macro'
-        WHEN 'type' THEN k.value IN ('module','struct','enum','trait','type','class','interface')
-            OR EXISTS (SELECT 1 FROM bindings_rows b
-                WHERE b.file_id=s.file_id AND b.target_local=s.local_id
-                  AND b.kind=(SELECT id FROM atoms WHERE value='enum_case'))
-        WHEN 'value' THEN k.value IN ('function','method','constructor')
-            OR (k.value IN ('struct','field') AND (
-                EXISTS (SELECT 1 FROM bindings_rows b
-                    WHERE b.file_id=s.file_id AND b.target_local=s.local_id
-                      AND b.kind=(SELECT id FROM atoms WHERE value='rust_constructor'))
-                OR (?2<>'calls' AND (k.value='field' OR EXISTS (
-                    SELECT 1 FROM bindings_rows b
-                    WHERE b.file_id=s.file_id AND b.target_local=s.local_id
-                      AND b.kind=(SELECT id FROM atoms WHERE value='value_constructor'))))
-            ))
-        ELSE 1 END
-)"#;

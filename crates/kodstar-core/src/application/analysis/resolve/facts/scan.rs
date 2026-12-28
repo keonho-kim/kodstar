@@ -28,11 +28,13 @@ impl Scan {
         let budget = (c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 16)
             .clamp(1024, 65536);
         let mut current: Option<FileContext> = None;
+        let mut recent = super::super::scopes::recent::RecentFiles::default();
         let mut after = self.after;
-        let mut facts = c.cached_prepare(&self.phase.query(self.full, false))?;
+        let atoms = prepared.catalog.as_deref().map(|catalog| &catalog.atoms);
+        let mut facts = c.cached_prepare(&self.phase.query(self.full, atoms.is_some()))?;
         loop {
             cancel.check()?;
-            let batch = read_batch(&mut facts, after, self.end, budget)?;
+            let batch = read_batch(&mut facts, after, self.end, budget, atoms)?;
             if batch.is_empty() {
                 break;
             }
@@ -48,10 +50,14 @@ impl Scan {
                     .is_none_or(|f| f.id != item.file || f.language != item.language)
                 {
                     current = context(c, item.file, Some(item.language))?;
-                    prepared
-                        .lexical
-                        .get_mut()
-                        .load(c, item.file, prepared.lexical_limit)?;
+                    recent.enter(
+                        prepared.lexical.get_mut(),
+                        c,
+                        item.file,
+                        item.language,
+                        prepared.lexical_limit,
+                        atoms,
+                    )?;
                 }
                 if let Some(file) = &current {
                     item.resolve(c, prepared, file, self.phase, self.merged, false)?;

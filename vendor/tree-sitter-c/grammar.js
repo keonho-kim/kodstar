@@ -35,7 +35,17 @@ const PREC = {
 module.exports = grammar({
   name: 'c',
 
+  externals: $ => [
+    $._macro_structural, $._macro_modifier, $._macro_suffix, $._macro_enum_gap,
+    $._macro_attribute, $._macro_field_type, $._macro_block_name,
+    $._macro_signature, $._macro_proto, $._macro_string_head,
+    $._macro_init_attr, $._macro_array_value, $._macro_control, $._macro_line_call,
+    $._macro_begin, $._macro_recovery,
+  ],
+
   conflicts: $ => [
+    [$.macro_group, $.macro_begin_statement],
+    [$._declarator, $._declaration_declarator],
     [$.parenthesized_declarator, $.type_specifier],
     [$.type_specifier, $._declarator],
     [$.type_specifier, $._declarator, $.macro_type_specifier],
@@ -84,25 +94,44 @@ module.exports = grammar({
 
   rules: {
     translation_unit: $ => repeat($._top_level_item),
-    modifier_identifier: _ => /\x1f[A-Za-z0-9_]+/,
-    macro_identifier: _ => /@[A-Za-z0-9_]+/,
+    modifier_identifier: $ => choice(/\x1f[A-Za-z0-9_]+/, $._macro_modifier),
+    macro_identifier: $ => choice(/@[A-Za-z0-9_]*/, $._macro_structural),
+    macro_enum_gap: $ => field('name', alias($._macro_enum_gap, $.identifier)),
+    macro_suffix: $ => prec.right(seq(
+      field('name', alias($._macro_suffix, $.identifier)),
+      optional(field('arguments', alias($.macro_arguments, $.argument_list))),
+    )),
     macro_declaration: $ => prec.right(2, seq(
       field('name', alias($.macro_identifier, $.identifier)),
       optional(field('arguments', alias($.macro_arguments, $.argument_list))),
     )),
     macro_block: $ => prec(3, seq(
-      field('function', alias($.macro_identifier, $.identifier)),
-      optional(field('arguments', alias($.macro_arguments, $.argument_list))),
+      field('function', alias(choice($.macro_identifier, $._macro_block_name), $.identifier)),
+      optional(seq(
+        field('arguments', alias($.macro_arguments, $.argument_list)),
+        optional(field('parameters', $.parameter_list)),
+      )),
       field('body', $.compound_statement),
     )),
     macro_statement: $ => prec.right(2, seq(field('name', alias($.macro_identifier, $.identifier)), optional(field('arguments', alias($.macro_arguments, $.argument_list))))),
     macro_arguments: $ => prec(4, seq('(', repeat($._macro_token), ')')),
     macro_brackets: $ => seq('[', repeat($._macro_token), ']'),
     macro_braces: $ => seq('{', repeat($._macro_token), '}'),
-    _macro_token: $ => choice($.string_literal, $.char_literal, $.macro_arguments, $.macro_brackets, $.macro_braces, token(prec(1, /[^(){}\[\]"']+/))),
+    _macro_token: $ => choice($.string_literal, $.char_literal, $.macro_arguments, $.macro_brackets, $.macro_braces, '/', token(prec(1, /[^(){}\[\]"'\/]+/))),
 
     // Top level items are block items with the exception of the expression statement
+    // A pair of guarded linkage delimiters encloses ordinary declarations.
+    // Recognize the complete directive lines, never a general #ifdef block.
+    guarded_linkage: $ => seq(
+      token(prec(2, /#[ \t]*ifdef[ \t]+__cplusplus[ \t]*\r?\n[ \t]*extern[ \t]+"C"[ \t]*\{[ \t]*\r?\n[ \t]*#[ \t]*endif[ \t]*\r?\n/)),
+      repeat($._top_level_item),
+      token(prec(2, /#[ \t]*ifdef[ \t]+__cplusplus[ \t]*\r?\n[ \t]*\}[ \t]*(\/\*[^*\n]*\*\/)?[ \t]*\r?\n[ \t]*#[ \t]*endif[ \t]*\r?\n/)),
+    ),
+
     _top_level_item: $ => choice(
+      $.guarded_linkage,
+      alias($.wrapped_prototype, $.declaration),
+      alias($.wrapped_definition, $.function_definition),
       $.macro_declaration,
       $.macro_block,
       $.function_definition,
@@ -121,7 +150,17 @@ module.exports = grammar({
       $.preproc_call,
     ),
 
+    vms_descriptor: $ => seq(
+      optional('const'), '$DESCRIPTOR', '(', field('declarator', $.identifier),
+      ',', field('value', $.expression), ')', ';',
+    ),
     _block_item: $ => choice(
+      alias($.vms_descriptor, $.declaration),
+      alias($.macro_begin_statement, $.macro_statement),
+      $.macro_group,
+      $.guarded_linkage,
+      alias($.wrapped_prototype, $.declaration),
+      alias($.wrapped_definition, $.function_definition),
       $.function_definition,
       alias($._old_style_function_definition, $.function_definition),
       $.linkage_specification,
@@ -167,7 +206,7 @@ module.exports = grammar({
     ),
 
     preproc_params: $ => seq(
-      token.immediate('('), commaSep(choice($.identifier, '...')), ')',
+      token.immediate('('), commaSep(choice(seq($.identifier, optional('...')), '...')), ')',
     ),
 
     preproc_call: $ => seq(
@@ -237,7 +276,7 @@ module.exports = grammar({
         ['==', PREC.EQUAL],
         ['!=', PREC.EQUAL],
         ['>', PREC.RELATIONAL],
-        ['>=', PREC.RELATIONAL],
+        [alias(token(prec(2, '>=')), '>='), PREC.RELATIONAL],
         ['<=', PREC.RELATIONAL],
         ['<', PREC.RELATIONAL],
         ['<<', PREC.SHIFT],
@@ -256,6 +295,16 @@ module.exports = grammar({
 
     // Main Grammar
 
+    _wrapped_signature: $ => seq(
+      alias($._macro_signature, $.macro_signature),
+      '(',
+      $._declaration_specifiers,
+      field('declarator', $._declarator),
+      ')',
+    ),
+    wrapped_prototype: $ => seq($._wrapped_signature, ';'),
+    wrapped_definition: $ => seq($._wrapped_signature, field('body', $.compound_statement)),
+
     function_definition: $ => seq(
       optional($.ms_call_modifier),
       $._declaration_specifiers,
@@ -267,7 +316,10 @@ module.exports = grammar({
     _old_style_function_definition: $ => seq(
       optional($.ms_call_modifier),
       $._declaration_specifiers,
-      field('declarator', alias($._old_style_function_declarator, $.function_declarator)),
+      field('declarator', choice(
+        alias($._old_style_function_declarator, $.function_declarator),
+        alias($._old_style_pointer, $.pointer_declarator),
+      )),
       repeat1($.declaration),
       field('body', $.compound_statement),
     ),
@@ -343,6 +395,7 @@ module.exports = grammar({
       '__declspec',
       '(',
       $.identifier,
+      optional($.argument_list),
       ')',
     ),
 
@@ -489,13 +542,19 @@ module.exports = grammar({
       field('declarator', optional($._abstract_declarator)),
     ))),
 
+    _function_parameters: $ => choice(
+      field('parameters', $.parameter_list),
+      seq(alias($._macro_proto, $.macro_signature), '(', field('parameters', $.parameter_list), ')'),
+    ),
+
     function_declarator: $ => prec.right(1,
       seq(
         field('declarator', $._declarator),
-        field('parameters', $.parameter_list),
+        $._function_parameters,
         optional($.gnu_asm_expression),
         repeat(choice(
           $.attribute_specifier,
+          $.macro_suffix,
           $.identifier,
           alias($.preproc_call_expression, $.call_expression),
         )),
@@ -505,9 +564,9 @@ module.exports = grammar({
     _function_declaration_declarator: $ => prec.right(1,
       seq(
         field('declarator', $._declarator),
-        field('parameters', $.parameter_list),
+        $._function_parameters,
         optional($.gnu_asm_expression),
-        repeat($.attribute_specifier),
+        repeat(choice($.attribute_specifier, $.macro_suffix)),
       )),
 
     function_field_declarator: $ => prec(1, seq(
@@ -522,6 +581,11 @@ module.exports = grammar({
       field('declarator', optional($._abstract_declarator)),
       field('parameters', $.parameter_list),
     )),
+
+    _old_style_pointer: $ => seq(
+      '*', repeat($.type_qualifier),
+      field('declarator', alias($._old_style_function_declarator, $.function_declarator)),
+    ),
 
     _old_style_function_declarator: $ => seq(
       field('declarator', $._declarator),
@@ -559,6 +623,7 @@ module.exports = grammar({
 
     init_declarator: $ => seq(
       field('declarator', $._declarator),
+      optional(choice($.gnu_asm_expression, alias($._macro_init_attr, $.macro_init_attribute))),
       '=',
       field('value', choice($.initializer_list, $.expression)),
     ),
@@ -582,13 +647,24 @@ module.exports = grammar({
       '__thread',
     ),
 
+    macro_decorator: $ => seq(
+      field('name', alias($._macro_attribute, $.identifier)),
+      field('arguments', alias($.macro_arguments, $.argument_list)),
+    ),
+    macro_field_type: $ => seq(
+      field('name', alias($._macro_field_type, $.identifier)),
+      field('arguments', alias($.macro_arguments, $.argument_list)),
+    ),
     type_qualifier: $ => choice(
+      $.macro_decorator,
       alias($.modifier_identifier, $.type_qualifier),
       'const',
       'constexpr',
       'volatile',
       'restrict',
       '__restrict__',
+      '__ptr32',
+      '__ptr64',
       '__extension__',
       '_Atomic',
       '_Noreturn',
@@ -609,6 +685,7 @@ module.exports = grammar({
       $.union_specifier,
       $.enum_specifier,
       $.macro_type_specifier,
+      $.macro_field_type,
       $.sized_type_specifier,
       $.primitive_type,
       $._type_identifier,
@@ -691,16 +768,19 @@ module.exports = grammar({
       '{',
       repeat(choice(
         seq($.enumerator, ','),
+        seq($.macro_enumerator, optional(',')),
+        $.preproc_def,
+        $.preproc_function_def,
+        seq($.preproc_call, optional(',')),
+        $.macro_enum_gap,
         alias($.preproc_if_in_enumerator_list, $.preproc_if),
         alias($.preproc_ifdef_in_enumerator_list, $.preproc_ifdef),
-        seq($.preproc_call, ','),
       )),
       optional(seq(
         choice(
-          $.enumerator,
+          seq($.enumerator, repeat($.preproc_def)),
           alias($.preproc_if_in_enumerator_list_no_comma, $.preproc_if),
           alias($.preproc_ifdef_in_enumerator_list_no_comma, $.preproc_ifdef),
-          $.preproc_call,
         ),
       )),
       '}',
@@ -762,10 +842,19 @@ module.exports = grammar({
 
     bitfield_clause: $ => seq(':', $.expression),
 
-    enumerator: $ => seq(
+    macro_attribute: $ => seq(
       field('name', $.identifier),
-      optional(seq('=', field('value', $.expression))),
+      field('arguments', alias($.macro_arguments, $.argument_list)),
     ),
+    macro_enumerator: $ => seq(
+      field('name', $.identifier),
+      field('arguments', alias($.macro_arguments, $.argument_list)),
+    ),
+    enumerator: $ => prec.right(seq(
+      field('name', $.identifier),
+      repeat($.macro_attribute),
+      optional(seq('=', field('value', $.expression))),
+    )),
 
     variadic_parameter: _ => '...',
 
@@ -804,7 +893,27 @@ module.exports = grammar({
       $._non_case_statement,
     ),
 
+    macro_line_call: $ => seq(
+      field('function', alias($._macro_line_call, $.macro_callee)),
+      field('arguments', $.argument_list),
+    ),
+    macro_begin_statement: $ => field('name', alias($._macro_begin, $.identifier)),
+    macro_group: $ => prec.dynamic(-1, seq(
+      field('name', alias($._macro_begin, $.identifier)),
+      repeat($._block_item),
+      '}',
+    )),
+
+    macro_control: $ => prec.right(seq(
+      field('name', alias($._macro_control, $.identifier)),
+      field('arguments', $.argument_list),
+      field('body', $.statement),
+      optional(field('alternative', $.else_clause)),
+    )),
+
     _non_case_statement: $ => choice(
+      $.macro_control,
+      alias($.macro_line_call, $.call_expression),
       $.macro_block,
       $.macro_statement,
       $.attributed_statement,
@@ -864,6 +973,7 @@ module.exports = grammar({
     if_statement: $ => prec.right(seq(
       'if',
       field('condition', $.parenthesized_expression),
+      repeat(choice($.preproc_call, $.preproc_def, $.preproc_function_def)),
       field('consequence', $.statement),
       optional(field('alternative', $.else_clause)),
     )),
@@ -1074,7 +1184,7 @@ module.exports = grammar({
         ['==', PREC.EQUAL],
         ['!=', PREC.EQUAL],
         ['>', PREC.RELATIONAL],
-        ['>=', PREC.RELATIONAL],
+        [alias(token(prec(2, '>=')), '>='), PREC.RELATIONAL],
         ['<=', PREC.RELATIONAL],
         ['<', PREC.RELATIONAL],
         ['<<', PREC.SHIFT],
@@ -1229,7 +1339,51 @@ module.exports = grammar({
     extension_expression: $ => seq('__extension__', $.expression),
 
     // The compound_statement is added to parse macros taking statements as arguments, e.g. MYFORLOOP(1, 10, i, { foo(i); bar(i); })
-    argument_list: $ => seq('(', commaSep(choice($.expression, $.compound_statement)), ')'),
+    // Operands that exist only in a function-like macro invocation.
+    macro_operator: _ => choice(
+      '==', '!=', '<=', '>=', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^', '&&', '||', '<<', '>>',
+    ),
+    macro_tag_argument: $ => prec.dynamic(PREC.PAREN_DECLARATOR - 2, prec.right(-2, seq(
+      choice('struct', 'union', 'enum'), field('type', $.identifier), repeat('*'),
+    ))),
+    // Prefer a real pointer declarator in Result (*fn)(void). Only select
+    // a standalone type operand when the declaration alternative fails.
+    macro_type_argument: $ => prec.dynamic(PREC.PAREN_DECLARATOR - 2,
+      prec.right(-2, seq(
+        optional(choice('const', 'volatile')),
+        choice($.primitive_type, $.sized_type_specifier),
+        repeat('*'),
+      )),
+    ),
+    macro_initializer: $ => prec(-2, seq(
+      field('type', choice($.primitive_type, $.sized_type_specifier)),
+      repeat('*'),
+      field('declarator', $.identifier), choice(
+        seq('=', field('value', $.expression)),
+        seq('[', $.expression, ']'),
+      ),
+    )),
+    _argument_item: $ => choice(
+      $.macro_initializer,
+      $.expression, $.compound_statement, $.macro_tag_argument, $.macro_operator, $.macro_type_argument,
+    ),
+    _argument_entry: $ => choice(
+      seq($._argument_item, ','),
+      alias(',', $.macro_empty),
+      alias($.preproc_if_in_arguments, $.preproc_if),
+      alias($.preproc_ifdef_in_arguments, $.preproc_ifdef),
+    ),
+    ...preprocIf('_in_argument_tail', $ => seq(',', $._argument_item)),
+    ...preprocIf('_in_arguments', $ => $._argument_entry, -1),
+    argument_list: $ => seq(
+      '(',
+      repeat($._argument_entry),
+      optional(seq($._argument_item, repeat(choice(
+        alias($.preproc_if_in_argument_tail, $.preproc_if),
+        alias($.preproc_ifdef_in_argument_tail, $.preproc_ifdef),
+      )))),
+      ')',
+    ),
 
     field_expression: $ => seq(
       prec(PREC.FIELD, seq(
@@ -1252,14 +1406,29 @@ module.exports = grammar({
       ')',
     ),
 
+    preproc_last_initializer: $ => prec(-2, seq(
+      choice(preprocessor('ifdef'), preprocessor('ifndef')),
+      field('name', $.identifier),
+      field('value', choice($.expression, $.initializer_list)),
+      preprocessor('endif'),
+    )),
+
+    _initializer_entry: $ => choice(
+      $.preproc_def,
+      $.preproc_function_def,
+      $.preproc_call,
+      seq(choice($.initializer_pair, $.expression, $.initializer_list), ','),
+      alias($.preproc_if_in_initializer_list, $.preproc_if),
+      alias($.preproc_ifdef_in_initializer_list, $.preproc_ifdef),
+    ),
+    ...preprocIf('_in_initializer_list', $ => $._initializer_entry, -1),
     initializer_list: $ => seq(
       '{',
-      commaSep(choice(
-        $.initializer_pair,
-        $.expression,
-        $.initializer_list,
+      repeat($._initializer_entry),
+      optional(choice(
+        $.initializer_pair, $.expression, $.initializer_list,
+        alias($.preproc_last_initializer, $.preproc_ifdef),
       )),
-      optional(','),
       '}',
     ),
 
@@ -1328,13 +1497,21 @@ module.exports = grammar({
 
     // Must concatenate at least 2 nodes, one of which must be a string_literal.
     // Identifier is added to parse macros that are strings, like PRIu64.
+    macro_string_start: $ => seq(
+      field('function', alias($._macro_string_head, $.identifier)),
+      field('arguments', $.argument_list),
+    ),
+    macro_string_part: $ => prec(1, seq(
+      field('function', $.identifier),
+      field('arguments', $.argument_list),
+    )),
     concatenated_string: $ => prec.right(seq(
       choice(
-        seq($.identifier, $.string_literal),
+        seq(choice($.identifier, alias($.macro_string_start, $.call_expression)), $.string_literal),
         seq($.string_literal, $.string_literal),
-        seq($.string_literal, $.identifier),
+        seq($.string_literal, choice($.identifier, alias($.macro_string_part, $.call_expression))),
       ),
-      repeat(choice($.string_literal, $.identifier)),
+      repeat(choice($.string_literal, $.identifier, alias($.macro_string_part, $.call_expression))),
     )),
 
     string_literal: $ => seq(

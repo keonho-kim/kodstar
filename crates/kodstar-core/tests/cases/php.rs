@@ -7,6 +7,34 @@ use crate::support::*;
 use kodstar_core::*;
 
 #[test]
+fn php_local_functions_and_types_fold_case_in_separate_namespaces() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "main.php",
+        "<?php class Target {} function Target() {} function caller() { TARGET(); new target(); }",
+    )?;
+    p.build(false)?;
+    let rows = p.query(Query::Explain {
+        selector: selector("main.php", "caller"),
+    })?;
+    for kind in ["function", "class"] {
+        assert!(
+            relationships(&rows).iter().any(|edge| {
+                edge.relation == "calls"
+                    && edge.resolution == "resolved"
+                    && edge
+                        .target
+                        .as_ref()
+                        .is_some_and(|target| target.name == "Target" && target.kind == kind)
+            }),
+            "{:?}",
+            rows.rows
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn php_grouped_imports_keep_class_function_and_constant_spaces_separate() -> TestResult {
     let p = Project::new()?;
     p.write(

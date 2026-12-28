@@ -76,6 +76,7 @@ def stdio(child, root):
     assert "calls" in inspect["relations"]["items"]["enum"]
     assert "undirected" not in inspect["direction"]["enum"]
     assert "file" in schemas["impact"]["required"]
+    assert results[3]["structuredContent"]["metadata"]["schema_version"] == 3
     rows = results[3]["structuredContent"]["results"]
     assert {row["name"] for row in rows} == {"one", "two"}
     # Hold publication until we observe backpressure. A saved read still has spare workers.
@@ -212,6 +213,7 @@ def http(child, root, reference, admin=False):
     saved = post("tools/call", INSPECT)["structuredContent"]
     assert saved["metadata"]["freshness"] == "not_checked" and saved["results"] == reference
     status = post("tools/call", {"name": "status", "arguments": {}})["structuredContent"]
+    assert status["metadata"]["schema_version"] == 3
     assert status["metadata"]["freshness"] == "not_checked"
     params = {**INSPECT, "arguments": {**INSPECT["arguments"], "limit": 1}}
     summary = post("tools/call", params)["structuredContent"]["summary"]

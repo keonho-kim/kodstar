@@ -11,7 +11,7 @@ use crate::application::workspace::SelectedProject;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
-use crate::infrastructure::index::{self, FileRecord};
+use crate::infrastructure::index::{self, write::FileRecord};
 use crate::infrastructure::{formats::auxiliary, inventory::inputs, languages};
 use std::path::Path;
 use std::rc::Rc;
@@ -36,7 +36,7 @@ impl Pipeline<'_> {
         sender: super::routing::Router,
         mut selection: Selection,
     ) -> Result<Inventory> {
-        let _scope = index::BusyScope::enter(&self.events.cancel);
+        let _scope = index::runtime::BusyScope::enter(&self.events.cancel);
         selection.connection.bind_scanner()?;
         let reader = index::open(
             self.database,
@@ -44,7 +44,7 @@ impl Pipeline<'_> {
             false,
             self.selected.settings.db_cache_bytes,
         )?;
-        index::limit_reads(&reader, self.selected.settings.memory_budget)?;
+        index::runtime::limit_reads(&reader, self.selected.settings.memory_budget)?;
 
         self.scan(&reader, sender, selection, &self.events.cancel)
     }
@@ -72,10 +72,6 @@ impl Pipeline<'_> {
         let mut packages = LastPackage::default();
         let mut emit = |mut entry: inputs::Entry| {
             let previous = previous_query.get(&entry.relative)?;
-            let native_changed = !self.full
-                && previous.is_some()
-                && matches!(entry.language, Some(Language::C | Language::Cpp))
-                && super::native_inputs::changed(reader, &view, &entry.relative, cancel)?;
             touched += u64::from(previous.is_some());
             let unchanged = !self.full
                 && previous.as_ref().is_some_and(|old| {
@@ -141,8 +137,7 @@ impl Pipeline<'_> {
             }
             let previous = previous.filter(|old| !self.full && old.same_context(&record));
             // Skipped inputs need no source read, even during verification.
-            let must_read = kind.is_some() && !oversized && native_changed;
-            if unchanged && previous.is_some() && !must_read {
+            if unchanged && previous.is_some() {
                 return self.events.send(Event::Reuse(entry.relative));
             }
             let Some(kind) = kind else {

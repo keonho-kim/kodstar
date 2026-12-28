@@ -181,18 +181,14 @@ impl Settings {
             .ok_or_else(|| Error::argument("resource settings overflow the host address space"))
     }
 
-    pub(crate) fn native_phase_bytes(&self) -> Result<usize> {
-        // Native workspace excludes inputs, queued work and owned worker stacks; parsing releases it before resolution.
+    pub(crate) fn validate_stacks(&self) -> Result<()> {
         let stacks = self
             .jobs
-            .saturating_sub(1)
             .checked_mul(crate::application::analysis::resources::GENERAL_STACK_BYTES)
-            .and_then(|bytes| {
-                bytes.checked_add(crate::application::analysis::resources::WORKER_STACK_BYTES)
-            })
             .ok_or_else(|| Error::argument("analysis stack reservation overflow"))?;
         self.memory_budget
             .checked_sub(self.controlled_bytes()?.saturating_add(stacks))
+            .map(|_| ())
             .ok_or_else(|| {
                 Error::argument("analysis memory budget must also cover the owned worker stacks")
             })

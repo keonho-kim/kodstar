@@ -3,17 +3,22 @@
 // Usage: 선언·매개변수 순회가 C/C++ 노드와 문맥을 전달.
 // Related: crates/kodstar-core/src/infrastructure/parse/ownership.rs, crates/kodstar-core/src/application/analysis/resolve/cxx/declarations.rs.
 
+pub(super) mod arguments;
 pub(super) mod guards;
 
 pub(super) mod declarations;
 pub(super) mod declarators;
+pub(super) mod enumerators;
+pub(super) mod expansion;
 pub(super) mod imports;
 mod macros;
+mod repair;
+pub(super) mod tokens;
 
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::{Binding, Fact, Scope};
 use crate::domain::languages::Language;
-use crate::infrastructure::parse::cxx::declarators::{declarator, leaf, qualified_name};
+use crate::infrastructure::parse::cxx::declarators::{declarator, leaf};
 use crate::infrastructure::parse::{Context, Extractor, NamePath, span, text};
 use tree_sitter::Node;
 
@@ -48,7 +53,10 @@ impl Extractor<'_> {
         if self.language != Language::Cpp || node.kind() != "function_definition" {
             return Ok(());
         }
-        let Some(name) = qualified_name(node) else {
+        let Some(name) = declarator(node)
+            .and_then(declarators::callable_name)
+            .filter(|n| n.kind() == "qualified_identifier")
+        else {
             return Ok(());
         };
         let terminal = leaf(name);
@@ -152,7 +160,13 @@ impl Extractor<'_> {
             if result == "<structural-type>" {
                 return Ok(());
             }
-            self.append_signature(&mut signature, &["->", &result])?;
+            self.append_signature(&mut signature, &["->"])?;
+            self.cxx_result_type(node, &result, &mut signature)?;
+        }
+        // Preserve the original spelling for declaration identity. Only the
+        // overload resolver can consume the optional alias expansion.
+        if self.language == Language::Cpp && self.projection.is_none() {
+            self.cpp_parameter_types(node, parameters, context)?;
         }
         (self.emit)(Fact::Binding(Binding {
             scope: context.scope,

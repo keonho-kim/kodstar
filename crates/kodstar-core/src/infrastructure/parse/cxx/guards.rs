@@ -1,7 +1,7 @@
-// Purpose: 파일 전체를 감싸는 정형 C/C++ header guard의 구조적 사실 추출.
+// Purpose: C/C++ 헤더의 파일 단위 가드와 선행 pragma once를 식별한다.
 // Pattern: Simple Module.
-// Usage: header AST 진입이 guard 후보를 전달하며 비교 시 조건과 구분.
-// Related: crates/kodstar-core/src/infrastructure/parse/declarations.rs, crates/kodstar-core/src/application/analysis/resolve/cxx/mod.rs.
+// Usage: 원래 AST와 분기별 투영에서 전체 파일에 유효한 가드만 기록한다.
+// Related: crates/kodstar-core/src/infrastructure/parse/conditional/mod.rs, crates/kodstar-core/src/application/analysis/resolve/cxx/mod.rs.
 
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::{Binding, Fact};
@@ -47,19 +47,51 @@ impl Extractor<'_> {
         &mut self,
         node: Node<'_>,
     ) -> Result<()> {
-        if !self.cxx_header
-            || !matches!(node.kind(), "preproc_if" | "preproc_ifdef")
-            || node.child_by_field_name("alternative").is_some()
-        {
+        if !self.cxx_header {
+            return Ok(());
+        }
+        if let Some(projection) = self.projection {
+            // The opening directive has been masked. The same definition
+            // has the same span and condition in every projection, so the
+            // fact merger emits it once.
+            if node.kind() == "preproc_def"
+                && !node.has_error()
+                && let Some(guard) = projection.header_guard(node)
+                && node
+                    .child_by_field_name("name")
+                    .is_some_and(|n| text(n, self.source) == guard)
+            {
+                let condition = projection.condition(node, self.fact_limit)?;
+                return self.emit_guard(node, Some(self.bounded_text(guard)?), condition);
+            }
+            if node.kind() != "preproc_call" || !projection.before_conditionals(node.start_byte()) {
+                return Ok(());
+            }
+        }
+        if !matches!(node.kind(), "preproc_if" | "preproc_ifdef" | "preproc_call") {
             return Ok(());
         }
         let Some(parent) = node.parent().filter(|n| n.kind() == "translation_unit") else {
             return Ok(());
         };
         let mut cursor = parent.walk();
-        if parent
-            .named_children(&mut cursor)
-            .any(|n| !n.is_extra() && n.id() != node.id())
+        if node.kind() == "preproc_call" {
+            // Only a leading unconditional pragma covers the whole header.
+            if node.child_by_field_name("directive").is_some_and(|d| {
+                text(d, self.source).trim_start_matches('#').trim_ascii() == "pragma"
+            }) && node
+                .child_by_field_name("argument")
+                .is_some_and(|arg| text(arg, self.source).trim_ascii() == "once")
+                && parent.named_children(&mut cursor).find(|n| !n.is_extra()) == Some(node)
+            {
+                self.emit_guard(node, None, None)?;
+            }
+            return Ok(());
+        }
+        if node.child_by_field_name("alternative").is_some()
+            || parent
+                .named_children(&mut cursor)
+                .any(|n| !n.is_extra() && n.id() != node.id())
         {
             return Ok(());
         }
@@ -80,11 +112,20 @@ impl Extractor<'_> {
         }
         let guard = self.bounded_text(text(name, self.source))?;
         let condition = self.native_condition(node)?;
+        self.emit_guard(node, Some(guard), condition)
+    }
+
+    fn emit_guard(
+        &mut self,
+        node: Node<'_>,
+        guard: Option<String>,
+        condition: Option<String>,
+    ) -> Result<()> {
         (self.emit)(Fact::Binding(Binding {
             scope: 0,
             name: "@cxx-header-guard".into(),
             target: None,
-            module: Some(guard),
+            module: guard,
             imported_name: None,
             type_name: condition,
             kind: "cxx_header_guard",

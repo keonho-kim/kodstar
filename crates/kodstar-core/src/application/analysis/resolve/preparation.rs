@@ -19,7 +19,10 @@ pub(super) fn run<'conn>(
     super::namespaces::prepare_paths(c)?;
     let cxx: bool = c.cached_row("SELECT EXISTS(SELECT 1 FROM symbols_rows WHERE language IN (SELECT id FROM atoms WHERE value IN ('c','cpp')))", [], |r| r.get(0))?;
     if cxx {
-        cxx::reset(c, cancel)?;
+        cxx::reset(c, prepared, cancel)?;
+        if !all {
+            prepared.prepare_headers(c, cancel)?;
+        }
     }
     if !all {
         let added: bool = c.cached_row("SELECT EXISTS(SELECT 1 FROM append_symbols)", [], |r| {
@@ -51,6 +54,7 @@ pub(super) fn run<'conn>(
     if cxx {
         cxx::declarations::run(c, cancel)?;
         cxx::functions::run(c, cancel)?;
+        prepared.prepare_headers(c, cancel)?;
     }
     // An in-memory Rust owner update only changes owner_id. Identity is
     // derived from the syntax and resolved keys, neither of which changed.
@@ -69,6 +73,13 @@ DELETE FROM resolution_externals;
 CREATE TEMP TABLE IF NOT EXISTS resolution_module_owners(depth INTEGER,file_id INTEGER,owner_id INTEGER,PRIMARY KEY(depth,file_id,owner_id));
 CREATE TEMP TABLE IF NOT EXISTS namespace_paths(language INTEGER,package INTEGER,name TEXT,file_id INTEGER,owner_id INTEGER,
     analyzed INTEGER NOT NULL,PRIMARY KEY(language,package,name,owner_id)) WITHOUT ROWID;
+CREATE TEMP TABLE IF NOT EXISTS resolution_returns(
+                depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)
+             );
+             CREATE TEMP TABLE IF NOT EXISTS resolution_return_results(
+                depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)
+             );
+CREATE TEMP TABLE IF NOT EXISTS resolution_fields(depth INTEGER,id INTEGER,PRIMARY KEY(depth,id)); CREATE TEMP TABLE IF NOT EXISTS resolution_field_results(depth INTEGER,id INTEGER,PRIMARY KEY(depth,id));
 CREATE TEMP TABLE IF NOT EXISTS resolution_canonical(id INTEGER PRIMARY KEY);
 
 CREATE TEMP TABLE IF NOT EXISTS resolution_dependencies(
@@ -110,5 +121,7 @@ pub(super) fn scratch(c: &Sql<'_>) -> Result<()> {
     super::modules::scopes::reset(c)?;
     c.execute_batch(PATH_CACHES)?;
     super::python::mro::reset(c)?;
+    super::javascript::reset(c)?;
+    super::scala::prepare(c)?;
     super::php::members::reset(c)
 }

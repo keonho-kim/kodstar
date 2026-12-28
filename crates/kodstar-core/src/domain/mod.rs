@@ -9,7 +9,7 @@ pub(crate) mod cancellation;
 pub(crate) mod diagnostics;
 pub(crate) mod facts;
 pub(crate) mod languages;
-pub(crate) mod native;
+
 pub(crate) mod query;
 pub(crate) mod relations;
 pub(crate) mod resolve;

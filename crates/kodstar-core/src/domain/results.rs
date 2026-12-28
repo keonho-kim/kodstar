@@ -10,6 +10,9 @@ use super::source::{PathEncoding, SourceSpan};
 use super::symbols::Symbol;
 use std::sync::Arc;
 
+/// Structured analysis output, independent of the request transport.
+pub(crate) const RESULT_SCHEMA_VERSION: u32 = 3;
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct MaintenanceReport {
@@ -266,11 +269,6 @@ impl Progress {
             ..Self::phase(phase)
         }
     }
-    pub(crate) fn owned_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.current_task.as_ref().map_or(0, String::capacity)
-            + self.detail.as_ref().map_or(0, String::capacity)
-    }
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -295,7 +293,7 @@ impl InitReport {
     pub fn metadata(&self, freshness: super::query::Refresh) -> QueryMetadata {
         QueryMetadata {
             maintenance: self.maintenance.clone(),
-            schema_version: 2,
+            schema_version: RESULT_SCHEMA_VERSION,
             relation_registry_version: super::relations::RELATION_REGISTRY_VERSION,
             engine_version: crate::VERSION,
             root: Some(self.root.clone()),

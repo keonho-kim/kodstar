@@ -1,7 +1,7 @@
 // Purpose: C/C++의 불투명 매크로 경계에서 정의·본문·미확정 관계를 보존하는 회귀.
 // Pattern: Integration Test.
 // Usage: engine 통합 테스트의 native 매크로 사례.
-// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/infrastructure/parse/input/native.rs.
+// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/infrastructure/parse/cxx/repair/markers.rs.
 
 use crate::support::*;
 use kodstar_core::*;
@@ -61,7 +61,8 @@ fn cpp_macro_blocks_keep_nested_call_evidence() -> TestResult {
     p.write(
         "main.cpp",
         r#"void target() {}
-TEST_CASE("example") { SECTION("nested") { target(); } }
+TEST_CASE( "example", "[simple]" ) { SECTION("nested") { target(); } }
+TEST_CASE( R"tag(raw "title" (x))tag" ) { CHECK(value() == R"("ab"cd")"s); }
 "#,
     )?;
     p.build(false)?;
@@ -79,11 +80,27 @@ TEST_CASE("example") { SECTION("nested") { target(); } }
         &Cancellation::default(),
         &mut rows,
     )?;
-    assert!(!relationships(&rows).is_empty());
+    let refs = relationships(&rows);
+    assert!(!refs.is_empty());
     assert!(
-        relationships(&rows)
+        refs.iter()
+            .all(|r| r.source.name == "TEST_CASE: example" && r.resolution != "resolved"),
+        "{refs:?}"
+    );
+    let symbols = p.query(Query::Symbols {
+        file: "main.cpp".into(),
+    })?;
+    assert!(
+        symbols
+            .rows
             .iter()
-            .all(|row| row.resolution != "resolved")
+            .any(|r| matches!(r, QueryRow::Symbol(s) if s.name == "TEST_CASE: raw \"title\" (x)"))
+    );
+    assert!(
+        !symbols
+            .rows
+            .iter()
+            .any(|r| matches!(r,QueryRow::Symbol(s) if s.name.contains("nested")))
     );
     Ok(())
 }

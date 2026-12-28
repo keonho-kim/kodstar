@@ -1,7 +1,7 @@
 // Purpose: 빌린 XML 요소에서 정적 .NET SDK·Compile 항목과 불확실성 추출.
 // Pattern: Format Adapter.
 // Usage: XML adapter가 csproj element마다 호출.
-// Related: crates/kodstar-core/src/infrastructure/formats/xml.rs, crates/kodstar-core/src/application/analysis/dotnet_patterns.rs.
+// Related: crates/kodstar-core/src/infrastructure/formats/xml.rs, crates/kodstar-core/src/application/analysis/configurations/dotnet/patterns.rs.
 
 use super::xml::{positions::Positions, tag_name, values};
 use crate::domain::diagnostics::Result;

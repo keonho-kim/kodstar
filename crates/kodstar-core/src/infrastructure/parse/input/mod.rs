@@ -5,30 +5,40 @@
 
 pub(super) mod encoding;
 mod erlang;
-mod kotlin;
-pub(super) mod native;
-mod native_definitions;
-mod native_evidence;
-mod native_headers;
-mod native_ranges;
-mod native_session;
-mod native_tokens;
-mod native_types;
-pub(super) mod native_validation;
+pub(super) mod kotlin;
 pub(super) mod typescript;
 
+use super::ParseSession;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::Result;
 use crate::domain::languages::Language;
 use std::borrow::Cow;
+use std::path::Path;
 
-pub(super) fn syntax<'a>(
-    language: Language,
-    source: &'a [u8],
-    cancel: &Cancellation,
-) -> Result<Cow<'a, [u8]>> {
-    match language {
-        Language::Kotlin => kotlin::prepare(source, cancel),
-        _ => Ok(Cow::Borrowed(source)),
+impl ParseSession {
+    pub(in crate::infrastructure::parse) fn repair_tree<'src>(
+        &mut self,
+        language: Language,
+        grammar: &tree_sitter::Language,
+        path: &Path,
+        source: &'src [u8],
+        mut tree: tree_sitter::Tree,
+        cancel: &Cancellation,
+    ) -> Result<(tree_sitter::Tree, Cow<'src, [u8]>)> {
+        if language == Language::Erlang
+            && tree.root_node().has_error()
+            && let Some((prepared, lines)) =
+                erlang::prepare(&tree, source, self.fact_limit, cancel)?
+        {
+            tree = self.parse_candidate(grammar, path, &prepared, cancel)?;
+            self.notes = lines;
+        }
+        if language == Language::Erlang {
+            erlang::fragments(&tree, &mut self.notes, self.fact_limit, cancel)?;
+        }
+        if matches!(language, Language::C | Language::Cpp) {
+            return self.repair_native(language, grammar, path, source, tree, cancel);
+        }
+        Ok((tree, Cow::Borrowed(source)))
     }
 }

@@ -17,7 +17,7 @@ allow = [
 ]
 
 [licenses.private]
-# The three unpublished workspace packages have no selected project license.
+# The unpublished workspace packages have no selected project license.
 # External dependencies remain subject to the allowlist.
 ignore = true
 

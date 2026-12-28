@@ -3,8 +3,47 @@
 // Usage: resolver 준비와 관계 공개가 현재 세대의 복구 입력 집합을 조회.
 // Related: crates/kodstar-core/src/application/analysis/resolve/publication.rs, crates/kodstar-core/src/infrastructure/index/failures.rs.
 
-use super::{FileContext, Lookup};
+use super::{FileContext, Lookup, budget::Budget, sets::Keys};
 use crate::{domain::diagnostics::Result, infrastructure::index::cached::Sql};
+use std::sync::Arc;
+
+#[derive(Clone, Default)]
+pub(super) enum Quality {
+    #[default]
+    Clean,
+    Indexed(Arc<Partial>),
+    Sql,
+}
+pub(super) struct Partial {
+    files: Keys,
+    symbols: Keys,
+}
+
+impl Quality {
+    pub(super) fn may_be_partial(&self, file: i64) -> bool {
+        match self {
+            Self::Clean => false,
+            Self::Indexed(index) => index.files.contains(file),
+            Self::Sql => true,
+        }
+    }
+
+    pub(super) fn partial(&self) -> bool {
+        !matches!(self, Self::Clean)
+    }
+    pub(super) fn load(c: &Sql<'_>, budget: &mut Budget<'_>) -> Result<Self> {
+        if !prepare(c)? {
+            return Ok(Self::Clean);
+        }
+        let Some(files) = Keys::load(c, budget, "SELECT id FROM syntax_partial_files")? else {
+            return Ok(Self::Sql);
+        };
+        let Some(symbols) = Keys::load(c, budget, "SELECT id FROM syntax_partial_symbols")? else {
+            return Ok(Self::Sql);
+        };
+        Ok(Self::Indexed(Arc::new(Partial { files, symbols })))
+    }
+}
 
 pub(super) fn prepare(c: &Sql<'_>) -> Result<bool> {
     c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS syntax_partial_files(id INTEGER PRIMARY KEY);
@@ -13,7 +52,7 @@ pub(super) fn prepare(c: &Sql<'_>) -> Result<bool> {
         CREATE TEMP TABLE IF NOT EXISTS syntax_partial_symbols(id INTEGER PRIMARY KEY);
         DELETE FROM syntax_partial_symbols;
         WITH RECURSIVE tainted(id) AS (
-            SELECT s.id FROM symbols s JOIN syntax_partial_files f ON f.id=s.file_id
+            SELECT s.id FROM syntax_partial_files f CROSS JOIN symbols_rows s ON f.id=s.file_id
             UNION SELECT a.canonical_id FROM symbol_aliases a JOIN tainted t ON t.id=a.symbol_id
             UNION SELECT a.symbol_id FROM symbol_aliases a JOIN tainted t ON t.id=a.canonical_id
             UNION SELECT s.id FROM symbols s JOIN tainted t ON t.id=s.owner_id)
@@ -26,12 +65,40 @@ pub(super) fn prepare(c: &Sql<'_>) -> Result<bool> {
 }
 
 impl Lookup<'_, '_> {
-    pub(super) fn recovered_source_candidates(&mut self, context: &FileContext) -> Result<()> {
-        if !self.prepared.partial_sources.get() || self.rule == "clang_semantic_call" {
-            return Ok(());
-        }
-        let uncertain: bool = self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM syntax_partial_files WHERE id=?1)
-            OR EXISTS(SELECT 1 FROM resolution_candidates c JOIN syntax_partial_symbols s ON s.id=c.id)", [context.id], |r| r.get(0))?;
+    pub(super) fn recovered_source_candidates(
+        &mut self,
+        context: &FileContext,
+        count: i64,
+        first: Option<i64>,
+    ) -> Result<()> {
+        let uncertain: bool = match &self.prepared.quality {
+            Quality::Clean => return Ok(()),
+            Quality::Indexed(data) if data.files.contains(context.id) => true,
+            Quality::Indexed(data) if count <= 1 => {
+                first.is_some_and(|id| data.symbols.contains(id))
+            }
+            Quality::Indexed(data) => {
+                let mut q = self
+                    .connection
+                    .cached_prepare("SELECT id FROM resolution_candidates")?;
+                let mut rows = q.query([])?;
+                let mut found = false;
+                while let Some(row) = rows.next()? {
+                    if data.symbols.contains(row.get(0)?) {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            }
+            Quality::Sql => self.connection.cached_row(
+                "SELECT EXISTS(SELECT 1 FROM syntax_partial_files WHERE id=?1)
+                 OR EXISTS(SELECT 1 FROM resolution_candidates c
+                    CROSS JOIN syntax_partial_symbols s ON s.id=c.id)",
+                [context.id],
+                |r| r.get(0),
+            )?,
+        };
         if uncertain {
             self.candidate_only = true;
             self.reason = Some("source syntax recovery leaves binding or provider scope uncertain");

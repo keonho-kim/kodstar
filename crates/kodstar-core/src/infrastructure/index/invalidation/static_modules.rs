@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/index/invalidation.rs, crates/kodstar-core/src/domain/resolve/lookup_keys.rs.
 
 use crate::domain::{diagnostics::Result, resolve::lookup_keys};
-use crate::infrastructure::{cache::paths::path_bytes, index::FileRecord};
+use crate::infrastructure::{cache::paths::path_bytes, index::write::FileRecord};
 use rusqlite::{Connection, params};
 
 const BINDINGS: &str = "'function','parameter','import','import_type','export','export_type',

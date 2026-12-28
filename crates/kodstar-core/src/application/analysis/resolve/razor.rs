@@ -1,7 +1,7 @@
 // Purpose: 확인 가능한 Razor namespace·using·프로젝트 문맥으로 component 파일 후보 선택.
 // Pattern: Simple Module.
 // Usage: 명시 component 태그의 일반 C# 이름 lookup이 실패한 뒤 호출.
-// Related: crates/kodstar-core/src/infrastructure/formats/components/razor/directives.rs, crates/kodstar-core/src/application/analysis/dotnet_projects.rs.
+// Related: crates/kodstar-core/src/infrastructure/formats/components/razor/directives.rs, crates/kodstar-core/src/application/analysis/configurations/dotnet/mod.rs.
 
 use crate::application::analysis::resolve::{FileContext, Lookup};
 use crate::domain::diagnostics::Result;

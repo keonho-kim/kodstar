@@ -100,16 +100,17 @@ impl<'a> Batch<'a> {
 }
 
 #[test]
-fn failed_publication_keeps_committed_links_and_retry_publishes_every_target() -> Result<()> {
+fn failed_publication_keeps_committed_links_and_retry_publishes_every_target()
+-> crate::domain::diagnostics::Result<()> {
     use super::super::packed;
-    use super::{SCHEMA, publish, tests::parents};
+    use super::{SCHEMA, publish_full, tests::parents};
     let mut c = Connection::open_in_memory()?;
     parents(&c)?;
     packed::register(&c)?;
     c.execute_batch(SCHEMA)?;
     c.execute_batch("PRAGMA foreign_keys=ON;
         INSERT INTO files_rows VALUES(1);
-        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<36)
+        WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<1050)
         INSERT INTO symbols_rows SELECT n FROM seq;
         INSERT INTO facts_rows SELECT id,1 FROM symbols_rows;
         INSERT INTO relationships VALUES(1,1,1,2,NULL,'resolved','fixture',NULL);
@@ -118,9 +119,10 @@ fn failed_publication_keeps_committed_links_and_retry_publishes_every_target() -
         INSERT INTO resolution_relationships SELECT id,id,id,1,NULL,'resolved','fixture',NULL
             FROM facts WHERE id>1;
         CREATE TEMP TRIGGER fail_last BEFORE INSERT ON relation_blocks
-            WHEN NEW.source_id=36 BEGIN SELECT RAISE(ABORT,'stop publication'); END;")?;
+            WHEN NEW.source_id=1050 BEGIN SELECT RAISE(ABORT,'stop publication'); END;")?;
     let tx = c.transaction()?;
-    let failure = publish(&tx, true).expect_err("the last block must abort publication");
+    let failure = publish_full(&tx, &crate::Cancellation::default())
+        .expect_err("the last block must abort publication");
     assert!(failure.to_string().contains("stop publication"));
     tx.rollback()?;
     let links = |c: &Connection| {
@@ -131,11 +133,12 @@ fn failed_publication_keeps_committed_links_and_retry_publishes_every_target() -
     assert_eq!(links(&c)?, vec![(1, 2)]);
     c.execute_batch("DROP TRIGGER fail_last")?;
     let tx = c.transaction()?;
-    publish(&tx, true)?;
+    publish_full(&tx, &crate::Cancellation::default())?;
     tx.commit()?;
     let expected = std::iter::once((1, 2))
-        .chain((2..=36).map(|source| (source, 1)))
+        .chain((2..=1050).map(|source| (source, 1)))
         .collect::<Vec<_>>();
     assert_eq!(links(&c)?, expected);
-    super::verify(&c).map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+    super::verify(&c)?;
+    Ok(())
 }

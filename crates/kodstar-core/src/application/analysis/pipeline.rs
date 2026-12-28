@@ -58,7 +58,7 @@ pub(super) fn run(
             |row| row.get::<_, bool>(0),
         )?;
     let tuned;
-    let selected = if large && selected.auto_jobs && selection.parallel_input(selected, cancel)? {
+    let selected = if large && selected.auto_jobs {
         tuned = super::resources::parallel(selected);
         &tuned
     } else {
@@ -74,7 +74,6 @@ pub(super) fn run(
     let internal = Cancellation::default();
     let (events_tx, events_rx) = channel::bounded(selected.settings.jobs * 4);
     let (work_tx, work_rx) = channel::bounded::<Work>(selected.settings.jobs);
-    let (native_tx, native_rx) = channel::bounded::<Work>(1);
     let inputs = ByteBudget::new(
         selected
             .settings
@@ -102,11 +101,7 @@ pub(super) fn run(
             inputs,
             events: events.clone(),
         };
-        let router = super::routing::Router {
-            general: work_tx,
-            native: native_tx,
-        };
-        // Both work queues hold at least one file. With a single input we can
+        let router = super::routing::Router { general: work_tx };
         // finish discovery before writing without a second SQLite connection.
         let mut inventory = None;
         let discovery = if selection.single {
@@ -138,34 +133,19 @@ pub(super) fn run(
             1
         };
         for worker in 0..workers {
-            let receiver = super::routing::Inbox::new(
-                work_rx.clone(),
-                (worker == 0).then(|| native_rx.clone()),
-            );
+            let receiver = work_rx.clone();
             let events = events.clone();
             let fact_limit = selected.settings.fact_batch_bytes;
             let resources = resources.clone();
             thread::Builder::new()
-                .name(
-                    if worker == 0 {
-                        "kodstar-native"
-                    } else {
-                        "kodstar-analysis"
-                    }
-                    .into(),
-                )
-                .stack_size(if worker == 0 {
-                    super::resources::WORKER_STACK_BYTES
-                } else {
-                    super::resources::GENERAL_STACK_BYTES
-                })
+                .name("kodstar-analysis".into())
+                .stack_size(super::resources::GENERAL_STACK_BYTES)
                 .spawn_scoped(scope, move || {
-                    super::workers::run(receiver, events, fact_limit, resources);
+                    super::workers::run(worker, receiver, events, fact_limit, resources);
                 })
                 .map_err(|error| Error::caused_by("start analysis worker", error))?;
         }
         drop(work_rx);
-        drop(native_rx);
         drop(events);
         let mut writer = writer::Writer::new(connection, full, selected.settings.fact_batch_bytes);
         let mut failure = None;
@@ -207,24 +187,8 @@ pub(super) fn run(
             .take();
         if let Some(error) = failure.or(worker_error) {
             Err(error)
-        } else if writer.unfinished() {
-            Err(Error::operation("analysis ended with unfinished files"))
         } else {
-            let inventory =
-                inventory.ok_or_else(|| Error::operation("analysis inventory did not complete"))?;
-            if !inventory.partial {
-                connection.execute_batch(
-                    "INSERT OR IGNORE INTO deleted_files
-                    SELECT id FROM files WHERE path NOT IN (SELECT path FROM seen_files);",
-                )?;
-            }
-            Ok(Output {
-                changed: writer.changed,
-                parsed: writer.parsed,
-                reused: writer.reused + inventory.retained,
-                resolution: writer.resolution,
-                jobs,
-            })
+            writer.finish(inventory, jobs)
         }
     })?;
     drop(span);

@@ -1,4 +1,4 @@
-// Purpose: 기본 진행·상세 출력 비활성 시의 native 경고와 JSON stdout 분리 검증.
+// Purpose: 기본 진행·상세 출력 비활성 시의 소스 분석과 JSON stdout 분리 검증.
 // Pattern: Integration Test.
 // Usage: cargo test -p kodstar-cli --test progress.
 // Related: crates/kodstar-cli/src/output/progress.rs, crates/kodstar-cli/src/run.rs.
@@ -27,8 +27,9 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
         .env("PATH", "")
         .env("TMPDIR", d.path())
         .output()?;
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(0),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -37,7 +38,6 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
     let progress = String::from_utf8(output.stderr)?;
     for step in [
         "Parsing and analyzing",
-        "Clang semantic analysis",
         "Resolving relationships",
         "Publishing index",
     ] {
@@ -72,17 +72,7 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
     assert_eq!(output.status.code(), Some(0));
     let data: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(data["complete"], true);
-    assert!(
-        data["coverage"]["native_incomplete_files"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-    );
     let progress = String::from_utf8(output.stderr)?;
-    assert!(
-        progress.contains("Clang context incomplete") && progress.contains("not-installed.h"),
-        "{progress}"
-    );
     assert!(!progress.contains("time.busy="));
     assert!(!progress.contains("Parsing and analyzing"));
     d.close()?;

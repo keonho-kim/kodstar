@@ -1,13 +1,12 @@
-// Purpose: 원문 디코딩·기본 구문 그래프와 선택적 의미 보강의 추출 진입점.
+// Purpose: 원문 디코딩·구문 그래프의 추출 진입점.
 // Pattern: Parser Pipeline.
 // Usage: worker와 format adapter가 같은 파일 수명의 ParseSession을 호출.
-// Related: crates/kodstar-core/src/infrastructure/parse/hybrid.rs, crates/kodstar-core/src/infrastructure/parse/recovery.rs, crates/kodstar-core/src/infrastructure/parse/conditional/mod.rs.
+// Related: crates/kodstar-core/src/infrastructure/parse/session.rs, crates/kodstar-core/src/infrastructure/parse/recovery.rs, crates/kodstar-core/src/infrastructure/parse/conditional/mod.rs.
 
 use super::{ParseSession, ParseSyntax, conditional, file_root, input, validation, walk};
 use crate::domain::{
     cancellation::Cancellation, diagnostics::Result, facts::Fact, languages::Language,
 };
-use crate::infrastructure::clang::projection::Projection;
 use std::path::Path;
 use tree_sitter::Tree;
 
@@ -69,9 +68,33 @@ impl ParseSession {
         } else {
             crate::infrastructure::languages::grammar(syntax.language, path)?
         };
-        let masked = input::syntax(syntax.language, source, cancel)?;
-        let (tree, native) =
-            self.prepare_hybrid(syntax.language, &grammar, path, &masked, cancel)?;
+        // A large incremental file can overflow the fact replay window.
+        // Its already validated original needs only the selected branch trees.
+        if matches!(syntax.language, Language::C | Language::Cpp)
+            && syntax.original_source.is_none()
+            && self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.matches_original(syntax.language, source))
+            && let Some(plan) =
+                conditional::Plan::new(syntax.language, source, self.fact_limit, cancel)?
+        {
+            let input = walk::Input {
+                syntax,
+                path,
+                source,
+                projection: None,
+                expansion: None,
+            };
+            return self.extract_conditional(input, &grammar, &plan, cancel, emit);
+        }
+        let masked = match syntax.language {
+            Language::Kotlin => input::kotlin::prepare(source, cancel)?,
+            _ => std::borrow::Cow::Borrowed(source),
+        };
+        let tree = self.parse_candidate(&grammar, path, &masked, cancel)?;
+        let (tree, _) = self.repair_tree(syntax.language, &grammar, path, &masked, tree, cancel)?;
+        drop(masked);
         if syntax.language == Language::TypeScript {
             input::typescript::validate(&tree, source, path, cancel)?;
         }
@@ -83,34 +106,41 @@ impl ParseSession {
             }
             validation::validate_rendered_names(&tree, original, path, cancel)?;
         }
-        if let Some(native) = native {
-            let mut projection = Projection::new(native, source, emit);
-            self.extract_tree(
-                walk::Input {
+        if matches!(syntax.language, Language::C | Language::Cpp)
+            && let Some(expansion) =
+                super::cxx::expansion::prepare(&tree, source, self.fact_limit, cancel)?
+        {
+            let bytes = &expansion.bytes;
+            let projected = self.parse_candidate(&grammar, path, bytes, cancel)?;
+            // Never replace a clean parse with a damaged view. If the original
+            // also has errors, run conditional recovery on the rewritten source.
+            if !projected.root_node().has_error() || tree.root_node().has_error() {
+                drop(tree);
+                let input = walk::Input {
                     syntax,
                     path,
-                    source,
+                    source: bytes,
                     projection: None,
-                },
-                &grammar,
-                tree,
-                cancel,
-                &mut |fact| projection.push(fact),
-            )?;
-            return projection.finish();
+                    expansion: Some(&expansion),
+                };
+                let prior = self.partial.take();
+                let result =
+                    self.extract_tree(input, &grammar, projected, cancel, &mut |mut fact| {
+                        expansion.restore(&mut fact);
+                        emit(fact)
+                    });
+                self.remap_partial(prior, |span| expansion.original(span));
+                return result;
+            }
         }
-        self.extract_tree(
-            walk::Input {
-                syntax,
-                path,
-                source,
-                projection: None,
-            },
-            &grammar,
-            tree,
-            cancel,
-            emit,
-        )
+        let input = walk::Input {
+            expansion: None,
+            syntax,
+            path,
+            source,
+            projection: None,
+        };
+        self.extract_tree(input, &grammar, tree, cancel, emit)
     }
 
     fn extract_tree(
@@ -129,6 +159,7 @@ impl ParseSession {
                 cancel,
             ) {
                 Ok(Some(plan)) => {
+                    drop(tree);
                     return self.extract_conditional(input, grammar, &plan, cancel, emit);
                 }
                 Err(error) if error.input.is_none() => return Err(error),

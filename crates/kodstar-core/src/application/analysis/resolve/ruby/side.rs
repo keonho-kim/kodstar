@@ -32,10 +32,13 @@ impl Lookup<'_, '_> {
             return Ok(Side::Ambiguous);
         };
         let (expression, source): (String, String) = self.connection.cached_row(
-            "SELECT f.expression,COALESCE(b.module_name,CASE WHEN s.kind IN ('class','module') THEN 'singleton' ELSE 'instance' END)
-            FROM facts f JOIN symbols s ON s.id=f.source_id
-            LEFT JOIN bindings b ON b.file_id=s.file_id AND b.target_local=s.local_id
-              AND b.kind_id=(SELECT id FROM atoms WHERE value='ruby_dispatch') WHERE f.id=?1",
+            "SELECT e.value,COALESCE(d.value,CASE WHEN s.kind_value IN
+               (SELECT id FROM atoms WHERE value IN ('class','module')) THEN 'singleton' ELSE 'instance' END)
+            FROM facts_rows f CROSS JOIN symbols_rows s ON s.id=f.source_id
+            CROSS JOIN atoms e ON e.id=f.expression
+            LEFT JOIN bindings_rows b ON b.file_id=s.file_id AND b.target_local=s.local_id
+              AND b.kind=(SELECT id FROM atoms WHERE value='ruby_dispatch')
+            LEFT JOIN atoms d ON d.id=b.module_name WHERE f.id=?1",
             [fact], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let source = match source.as_str() {
             "instance" => Side::Instance,

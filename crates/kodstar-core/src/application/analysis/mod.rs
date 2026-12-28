@@ -4,26 +4,17 @@
 // Related: crates/kodstar-core/src/application/execution/context.rs, crates/kodstar-core/src/application/analysis/pipeline.rs.
 
 //! Atomic publication of one analysis generation.
-mod batches;
 mod budget;
-mod configuration_input;
 mod configurations;
 mod discovery;
-mod dotnet_patterns;
-mod dotnet_projects;
 mod events;
 mod extraction;
 mod incremental;
 mod module_identity;
-mod native_inputs;
 mod pipeline;
-mod positions;
-mod progress;
-mod replay;
 mod resolve;
 pub(in crate::application) mod resources;
 mod routing;
-mod swift_projects;
 mod workers;
 
 use super::workspace::SelectedProject;
@@ -60,15 +51,6 @@ pub(crate) struct Session<'a> {
     pub maintenance: Option<MaintenanceReport>,
 }
 
-pub(crate) fn fingerprint(
-    settings: &crate::application::workspace::settings::Settings,
-) -> Result<String> {
-    Ok(crate::infrastructure::clang::fingerprint(
-        &settings.fingerprint()?,
-        settings.native_phase_bytes()?,
-    ))
-}
-
 pub(crate) fn run(
     session: Session<'_>,
     connection: &mut rusqlite::Connection,
@@ -92,7 +74,7 @@ pub(crate) fn run(
     let previous = index::metadata::previous(connection, token)?;
     let generation = previous.generation;
     let indexed_at = previous.indexed_at()?;
-    let fingerprint = fingerprint(&selected.settings)?;
+    let fingerprint = selected.settings.fingerprint()?;
     let full = force_full
         || previous.root_identity.as_deref() != Some(&selected.identity)
         || previous.config != fingerprint
@@ -108,7 +90,7 @@ pub(crate) fn run(
         cancel.check()?;
         (false, 0, None, 0, indexed_at)
     } else {
-        let _scope = index::BusyScope::enter(cancel);
+        let _scope = index::runtime::BusyScope::enter(cancel);
         // A query may have checked the generation on a pooled reader. The
         // project writer lock spans both the check and this change of handle.
         if connection.is_readonly(rusqlite::MAIN_DB)? {
@@ -122,7 +104,7 @@ pub(crate) fn run(
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let outcome: Result<(bool, u64, u64, u64, u64)> = (|| {
-            index::limit_reads(&transaction, selected.settings.memory_budget)?;
+            index::runtime::limit_reads(&transaction, selected.settings.memory_budget)?;
             index::prepare_write(&transaction)?;
             index::links::begin(&transaction)?;
             transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS seen_files(path BLOB PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS changed_files(id INTEGER PRIMARY KEY);
@@ -202,8 +184,12 @@ pub(crate) fn run(
             let at = if changed {
                 if resolution == incremental::Resolution::All {
                     progress(&Progress::phase("project_links"))?;
-                    dotnet_projects::run(&transaction, &selected.root, cancel)?;
-                    swift_projects::run(&transaction, &selected.root, cancel)?;
+                    configurations::dotnet::run(&transaction, &selected.root, cancel)?;
+                }
+                if resolution != incremental::Resolution::None {
+                    let root = (resolution == incremental::Resolution::All)
+                        .then_some(selected.root.as_path());
+                    configurations::swift::run(&transaction, root, cancel)?;
                 }
                 let counts = if resolution == incremental::Resolution::None {
                     index::links::publish(&transaction, false, cancel)?
@@ -251,7 +237,7 @@ pub(crate) fn run(
         let outcome = match outcome {
             Ok(value) => value,
             Err(error) => {
-                let _cleanup = index::BusyScope::cleanup();
+                let _cleanup = index::runtime::BusyScope::cleanup();
                 transaction.finish().map_err(|rollback| {
                     Error::caused_by(
                         format!("analysis failed ({error}); rollback failed"),

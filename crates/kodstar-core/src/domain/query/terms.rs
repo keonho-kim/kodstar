@@ -1,7 +1,7 @@
 // Purpose: 식별자·한정 이름·경로의 순위 검색 단어 경계를 정의.
 // Pattern: Simple Module.
 // Usage: 순위 검색 색인과 조회가 동일한 토큰 규칙을 사용.
-// Related: crates/kodstar-core/src/application/query/ranked.rs, crates/kodstar-core/src/infrastructure/index/ranked_terms.rs.
+// Related: crates/kodstar-core/src/application/query/search/ranked.rs, crates/kodstar-core/src/infrastructure/index/ranked_terms.rs.
 
 pub(crate) fn words(value: &str) -> Vec<String> {
     let mut words = Vec::new();

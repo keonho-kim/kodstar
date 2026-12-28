@@ -24,29 +24,34 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
     if !needed {
         return Ok(());
     }
-    c.execute_batch("INSERT
+    let bases = "INSERT
             OR IGNORE INTO php_traits WITH RECURSIVE bases(owner,trait) AS (SELECT r.source_id,r.target_id
-            FROM relationships r
-            JOIN facts f ON f.id=r.fact_id
-            WHERE f.language='php'
-            AND f.relation='mixes_in'
+            FROM relationship_rows r
+            CROSS JOIN facts_rows f ON f.id=r.fact_id
+            WHERE f.language=(SELECT id FROM atoms WHERE value='php')
+            AND f.relation=(SELECT id FROM atoms WHERE value='mixes_in')
             AND r.resolution='resolved'
             UNION
             SELECT b.owner,r.target_id
             FROM bases b
-            JOIN relationships r ON r.source_id=b.trait
-            JOIN facts f ON f.id=r.fact_id
-            WHERE f.relation='mixes_in'
+            CROSS JOIN relationship_rows r ON r.source_id=b.trait
+            CROSS JOIN facts_rows f ON f.id=r.fact_id
+            WHERE f.relation=(SELECT id FROM atoms WHERE value='mixes_in')
             AND r.resolution='resolved')
             SELECT owner,trait
-            FROM bases;")?;
+            FROM bases;";
+    if prepared.member_bases {
+        c.execute_batch(&super::super::members::indexed_bases(bases))?;
+    } else {
+        c.execute_batch(bases)?;
+    }
     let mut statement = c.cached_prepare(
         "SELECT b.file_id,b.scope_id,b.start_byte,s.id,b.kind,b.name,
                 b.module_name,b.imported_name,b.type_name
             FROM bindings b
             JOIN symbols s ON s.file_id=b.file_id
             AND s.local_id=b.target_local
-            WHERE b.kind IN ('php_trait_alias','php_trait_exclusion')
+            WHERE b.kind_id IN (SELECT id FROM atoms WHERE value IN ('php_trait_alias','php_trait_exclusion'))
             ORDER BY CASE b.kind WHEN 'php_trait_exclusion' THEN 0 ELSE 1 END,b.id",
     )?;
     let records = statement.query_map([], |r| {
@@ -98,8 +103,9 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
         } else {
             c.cached_execute(
                 "INSERT OR IGNORE INTO resolution_candidates
-                 SELECT r.target_id FROM relationships r JOIN facts f ON f.id=r.fact_id
-                 WHERE r.source_id=?1 AND f.relation='mixes_in' AND r.resolution='resolved'",
+                 SELECT r.target_id FROM relationship_rows r CROSS JOIN facts_rows f ON f.id=r.fact_id
+                 WHERE r.source_id=?1 AND f.relation=(SELECT id FROM atoms WHERE value='mixes_in')
+                   AND r.resolution='resolved'",
                 [owner],
             )?;
         }
@@ -146,9 +152,9 @@ fn method_ids(c: &Sql<'_>, name: &str) -> Result<()> {
             UNION
             SELECT r.target_id
             FROM owners o
-            JOIN relationships r ON r.source_id=o.id
-            JOIN facts f ON f.id=r.fact_id
-            WHERE f.relation='mixes_in'
+            CROSS JOIN relationship_rows r ON r.source_id=o.id
+            CROSS JOIN facts_rows f ON f.id=r.fact_id
+            WHERE f.relation=(SELECT id FROM atoms WHERE value='mixes_in')
             AND r.resolution='resolved'
             AND NOT EXISTS(SELECT 1
             FROM symbols s

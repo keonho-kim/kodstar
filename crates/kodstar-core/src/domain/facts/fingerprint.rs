@@ -61,7 +61,6 @@ impl Fingerprinter {
         fact.hash(&mut self.all);
         restore_span(fact, original);
         if !matches!(fact, Fact::Use(u) if matches!(u.relation, RelationKind::Calls | RelationKind::References))
-            && !matches!(fact, Fact::Binding(b) if b.kind == "clang_call")
         {
             let position = replace_span(fact, language);
             language.as_str().hash(&mut self.environment);

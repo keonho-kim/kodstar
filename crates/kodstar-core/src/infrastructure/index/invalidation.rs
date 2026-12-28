@@ -3,7 +3,10 @@
 // Usage: incremental 정책이 선언을 지우기 전에 호출하고 부분 resolver가 범위를 읽음.
 // Related: crates/kodstar-core/src/application/analysis/incremental.rs, crates/kodstar-core/src/application/analysis/resolve/mod.rs.
 
-use super::FileRecord;
+use super::{
+    dependencies::selection::{self, Consumers},
+    write::FileRecord,
+};
 use crate::domain::diagnostics::Result;
 use crate::infrastructure::cache::paths::path_bytes;
 use rusqlite::{Connection, OptionalExtension};
@@ -81,7 +84,7 @@ fn capture_keys(connection: &Connection, record: &FileRecord) -> Result<()> {
 
 pub(crate) fn capture_imports(connection: &Connection, record: &FileRecord) -> Result<()> {
     capture_keys(connection, record)?;
-    super::dependencies::affect_imports(connection)
+    selection::affect(connection, Consumers::Imports)
 }
 
 pub(crate) fn capture(connection: &Connection, record: &FileRecord) -> Result<()> {
@@ -93,7 +96,7 @@ pub(crate) fn capture(connection: &Connection, record: &FileRecord) -> Result<()
         WHERE f.path=?1",
         [path_bytes(&record.path)],
     )?;
-    super::dependencies::affect(connection)?;
+    selection::affect(connection, Consumers::All)?;
     include_dispatch(connection)?;
     connection.execute_batch("INSERT OR IGNORE INTO dependent_files SELECT f.file_id FROM affected_facts a CROSS JOIN facts f ON f.id=a.id;")?;
     Ok(())
@@ -148,7 +151,7 @@ pub(crate) fn prepare_partial(connection: &Connection) -> Result<()> {
     include_dispatch(connection)?;
     super::statistics::delta::remember_selected(connection)?;
     super::relations::partial(connection)?;
-    super::dependencies::prepare_selected(connection)?;
+    selection::prepare_selected(connection)?;
     connection.execute_batch(
         "
         DELETE FROM facts WHERE relation='dispatch_candidate'

@@ -1,4 +1,4 @@
-// Purpose: 정확한 서명과 타입 소유자가 같은 C++ 선언·단일 구현 연결.
+// Purpose: 같은 소유자와 서명의 C++ 메서드를 연결하고 중복 정의를 후보로 보존한다.
 // Pattern: Simple Module.
 // Usage: owner hint 해석 뒤 대표 객체 대응을 다시 계산하기 전에 실행.
 // Related: crates/kodstar-core/src/application/analysis/resolve/identities.rs, crates/kodstar-core/src/infrastructure/parse/cxx/mod.rs.
@@ -40,6 +40,16 @@ pub(in crate::application::analysis::resolve) fn run(
             params![id, hash.finalize().to_hex().to_string(), definition],
         )?;
     }
-    c.cached_execute("UPDATE symbols SET resolved_key=NULLIF((SELECT identity FROM cxx_identities WHERE id=symbols.id),syntax_key) WHERE id IN (SELECT id FROM cxx_identities WHERE identity IN (SELECT identity FROM cxx_identities GROUP BY identity HAVING SUM(definition)<2))",[])?;
+    // Group competing providers
+    // by the same owner and signature used for single-definition linking.
+    c.cached_execute(
+        "INSERT INTO cxx_conflicts(id,component)
+         SELECT d.id,g.component FROM cxx_identities d JOIN (
+             SELECT identity,min(id) AS component FROM cxx_identities
+             GROUP BY identity HAVING sum(definition)>1
+         ) g ON d.identity=g.identity",
+        [],
+    )?;
+    c.cached_execute("UPDATE symbols SET resolved_key=NULLIF((SELECT identity FROM cxx_identities WHERE id=symbols.id),syntax_key) WHERE id IN (SELECT id FROM cxx_identities EXCEPT SELECT id FROM cxx_conflicts)",[])?;
     Ok(())
 }

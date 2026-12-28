@@ -42,7 +42,7 @@ pub(in crate::application::analysis::resolve) fn run(
              SELECT (SELECT COALESCE(MAX(id),0)+1 FROM facts_rows),file_id,id,scope_id,'@go-interface:'||(SELECT logical_key FROM symbols WHERE id=?2),'implements',language,condition,0,start_byte,end_byte,line,column_byte,end_line,end_column_byte FROM symbols WHERE id=?1 RETURNING id",params![source,target],|r|r.get(0))?;
         connection.cached_execute("INSERT INTO resolution_relationships(fact_id,source_id,target_id,resolution,rule,reason) VALUES(?1,?2,?3,'candidate','go_method_set',?4)",params![fact,source,target,REASON])?;
     }
-    super::super::publication::flush_relationships(connection, false)
+    super::super::publication::flush_relationships(connection, None)
 }
 
 pub(in crate::application::analysis::resolve) fn dispatch(
@@ -81,7 +81,7 @@ pub(in crate::application::analysis::resolve) fn dispatch(
             connection.cached_execute("INSERT OR IGNORE INTO affected_facts VALUES(?1)", [fact])?;
         }
     }
-    super::super::publication::flush_relationships(connection, false)
+    super::super::publication::flush_relationships(connection, None)
 }
 
 pub(in crate::application::analysis::resolve) fn refresh_calls(

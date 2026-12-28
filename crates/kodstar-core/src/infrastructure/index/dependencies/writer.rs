@@ -12,12 +12,13 @@ type Posting = (i64, bool);
 type Block = (i64, usize, Vec<u8>);
 
 pub(super) struct Writer<'a> {
-    c: &'a Connection,
     replacements: Statement<'a>,
+    single: Statement<'a>,
     selected: Option<Statement<'a>>,
+    selected_one: Option<Statement<'a>>,
     selected_file: Option<Statement<'a>>,
     pending: Statement<'a>,
-    consume: Statement<'a>,
+    has_pending: Statement<'a>,
     consume_prefix: Statement<'a>,
     next: Statement<'a>,
     store: Statement<'a>,
@@ -31,18 +32,19 @@ impl<'a> Writer<'a> {
             .collect::<Vec<_>>()
             .join(",");
         Ok(Self {
-            c,
-            replacements: c.prepare(&format!("SELECT fact_id,found FROM dependency_rows
-                WHERE key_id=? AND file_id=? AND fact_id IN ({slots})"))?,
+            replacements: c.prepare(&format!("DELETE FROM dependency_rows
+                WHERE key_id=? AND file_id=? AND fact_id IN ({slots}) RETURNING fact_id,found"))?,
+            single: c.prepare("DELETE FROM dependency_rows WHERE key_id=?1 AND file_id=?2 AND fact_id=?3 RETURNING found")?,
             selected: partial.then(|| c.prepare(&format!("SELECT id FROM affected_facts WHERE id IN ({slots})"))).transpose()?,
+            selected_one: partial.then(|| c.prepare("SELECT EXISTS(SELECT 1 FROM affected_facts WHERE id=?1)")).transpose()?,
             selected_file: partial.then(|| c.prepare("SELECT EXISTS(SELECT 1 FROM changed_files WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM body_files WHERE id=?1)")).transpose()?,
             pending: c.prepare("SELECT fact_id,found FROM dependency_rows WHERE key_id=?1 AND file_id=?2 ORDER BY fact_id LIMIT ?3")?,
-            consume: c.prepare("DELETE FROM dependency_rows WHERE key_id=?1 AND file_id=?2 AND fact_id=?3")?,
+            has_pending: c.prepare("SELECT EXISTS(SELECT 1 FROM dependency_rows WHERE key_id=?1 AND file_id=?2)")?,
             consume_prefix: c.prepare("DELETE FROM dependency_rows WHERE key_id=?1 AND file_id=?2 AND fact_id<=?3")?,
             next: c.prepare("SELECT part,count,payload FROM lookup_rows WHERE key_id=?1 AND file_id=?2
                 AND part>?3 AND (?4=0 OR count<128) ORDER BY part LIMIT 1")?,
-            store: c.prepare("INSERT INTO lookup_rows(key_id,file_id,part,count,payload) SELECT ?1,?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM lookup_rows WHERE key_id=?1 AND file_id=?2 AND part=?3)")?,
-            update: c.prepare("UPDATE lookup_rows SET count=?4,payload=?5 WHERE key_id=?1 AND file_id=?2 AND part=?3 AND (count<>?4 OR payload<>?5)")?,
+            store: c.prepare("INSERT INTO lookup_rows(key_id,file_id,part,count,payload) VALUES(?1,?2,?3,?4,?5)")?,
+            update: c.prepare("UPDATE lookup_rows SET count=?4,payload=?5 WHERE key_id=?1 AND file_id=?2 AND part=?3")?,
             remove: c.prepare("DELETE FROM lookup_rows WHERE key_id=?1 AND file_id=?2 AND part=?3")?,
         })
     }
@@ -57,6 +59,30 @@ impl<'a> Writer<'a> {
         let mut part = -1;
         while let Some((id, count, payload)) = self.block(key, file, part, false)? {
             let old = decode(&payload, count)?;
+            part = id;
+            // Most scope and expression keys have one consumer. A point seek
+            // avoids materializing two padded IN lists for a single fact.
+            if let &[(fact, found)] = old.as_slice() {
+                let updated = self
+                    .single
+                    .query_row(params![key, file, fact], |r| r.get::<_, bool>(0))
+                    .optional()?;
+                if let Some(updated) = updated {
+                    if updated != found {
+                        self.write(key, file, id, &[(fact, updated)], false)?;
+                    }
+                } else if whole_file
+                    || self
+                        .selected_one
+                        .as_mut()
+                        .map(|q| q.query_row([fact], |r| r.get::<_, bool>(0)))
+                        .transpose()?
+                        .unwrap_or(false)
+                {
+                    self.remove.execute(params![key, file, id])?;
+                }
+                continue;
+            }
             let ids = || {
                 old.iter()
                     .map(|(id, _)| Some(*id))
@@ -75,35 +101,39 @@ impl<'a> Writer<'a> {
                 BTreeSet::new()
             };
             let mut retained = Vec::with_capacity(old.len());
-            for (fact, found) in old {
+            for &(fact, found) in &old {
                 if let Some(updated) = replacements.remove(&fact) {
                     retained.push((fact, updated));
-                    self.consume.execute(params![key, file, fact])?;
                 } else if !whole_file && !selected.contains(&fact) {
                     retained.push((fact, found));
                 }
             }
-            self.write(key, file, id, &retained)?;
-            part = id;
+            if retained != old {
+                self.write(key, file, id, &retained, false)?;
+            }
         }
         // Old IDs have all been consumed, so filling holes cannot duplicate a later block.
         let mut after = -1;
-        while self.has_pending(key, file)? {
-            let Some((id, count, payload)) = self.block(key, file, after, true)? else {
-                break;
-            };
-            let mut rows = decode(&payload, count)?;
-            rows.extend(self.take(key, file, codec::MAX_COUNT - count)?);
-            rows.sort_unstable_by_key(|row| row.0);
-            self.write(key, file, id, &rows)?;
-            after = id;
-        }
-        while self.has_pending(key, file)? {
+        while self
+            .has_pending
+            .query_row(params![key, file], |r| r.get::<_, bool>(0))?
+        {
+            if after < part
+                && let Some((id, count, payload)) = self.block(key, file, after, true)?
+            {
+                let mut rows = decode(&payload, count)?;
+                rows.extend(self.take(key, file, codec::MAX_COUNT - count)?);
+                rows.sort_unstable_by_key(|row| row.0);
+                self.write(key, file, id, &rows, false)?;
+                after = id;
+                continue;
+            }
             part = part
                 .checked_add(1)
                 .ok_or_else(|| Error::operation("lookup block sequence overflow"))?;
             let rows = self.take(key, file, codec::MAX_COUNT)?;
-            self.write(key, file, part, &rows)?;
+            self.write(key, file, part, &rows, true)?;
+            after = part;
         }
         Ok(())
     }
@@ -117,14 +147,6 @@ impl<'a> Writer<'a> {
             .optional()?)
     }
 
-    fn has_pending(&self, key: i64, file: i64) -> Result<bool> {
-        Ok(self.c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dependency_rows WHERE key_id=?1 AND file_id=?2)",
-            params![key, file],
-            |r| r.get(0),
-        )?)
-    }
-
     fn take(&mut self, key: i64, file: i64, limit: usize) -> Result<Vec<Posting>> {
         let rows: Vec<Posting> = self
             .pending
@@ -136,7 +158,7 @@ impl<'a> Writer<'a> {
         Ok(rows)
     }
 
-    fn write(&mut self, key: i64, file: i64, part: i64, rows: &[Posting]) -> Result<()> {
+    fn write(&mut self, key: i64, file: i64, part: i64, rows: &[Posting], new: bool) -> Result<()> {
         if rows.is_empty() {
             self.remove.execute(params![key, file, part])?;
         } else {
@@ -146,10 +168,12 @@ impl<'a> Writer<'a> {
                 codec::push(&mut bytes, id, previous, found)?;
                 previous = id;
             }
-            self.update
-                .execute(params![key, file, part, rows.len(), bytes])?;
-            self.store
-                .execute(params![key, file, part, rows.len(), bytes])?;
+            let statement = if new {
+                &mut self.store
+            } else {
+                &mut self.update
+            };
+            statement.execute(params![key, file, part, rows.len(), bytes])?;
         }
         Ok(())
     }

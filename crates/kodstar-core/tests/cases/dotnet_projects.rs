@@ -1,7 +1,7 @@
 // Purpose: 정적 .NET Compile 소속과 partial·XAML·증분 경계 회귀.
 // Pattern: Integration Test.
 // Usage: engine 통합 테스트에서 실행.
-// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/application/analysis/dotnet_projects.rs.
+// Related: crates/kodstar-core/tests/support/mod.rs, crates/kodstar-core/src/application/analysis/configurations/dotnet/mod.rs.
 
 use crate::support::*;
 use kodstar_core::*;

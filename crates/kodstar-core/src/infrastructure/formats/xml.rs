@@ -61,7 +61,7 @@ pub(crate) fn extract(
     )
     .map_err(|error| Error::caused_by(format!("invalid XML {}", path.display()), error))?;
     cancel.check()?;
-    let positions = Positions::new(source, parser.fact_limit() / 4);
+    let positions = Positions::new(source, parser.fact_limit / 4);
     let project = path.extension().is_some_and(|s| s == "csproj");
     if project {
         emit(Fact::Binding(Binding {

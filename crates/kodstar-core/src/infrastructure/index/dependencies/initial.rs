@@ -37,7 +37,7 @@ impl Initial {
         if c.is_autocommit() || limit < 1 << 20 {
             return Ok(None);
         }
-        // Other languages can consult in-flight evidence during resolution.
+        // Single-pass Rust can publish directly. Parallel ranges use ordered runs.
         let eligible = c.query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM dictionary_blocks)
              AND NOT EXISTS(SELECT 1 FROM dictionary_routes)
@@ -49,13 +49,17 @@ impl Initial {
             [limit / size_of::<Entry>()],
             |r| r.get::<_, bool>(0),
         )?;
-        Ok(eligible.then(|| Self {
+        Ok(eligible.then(|| Self::empty(limit, cancel)))
+    }
+
+    pub(super) fn empty(limit: usize, cancel: &Cancellation) -> Self {
+        Self {
             entries: Vec::new(),
             text: String::new(),
             kinds: Vec::with_capacity(16),
             limit: limit.saturating_sub(16 * size_of::<SmolStr>()),
             cancel: cancel.clone(),
-        }))
+        }
     }
 
     pub(super) fn push(
@@ -134,20 +138,7 @@ impl Initial {
         Ok(())
     }
 
-    pub(super) fn worth_parallel(&self) -> bool {
-        self.entries.len() >= 4096
-    }
-
-    // This step never accesses SQLite and can overlap relationship publication.
-    pub(super) fn order(mut self) -> Result<Ordered> {
-        let _span = tracing::info_span!("order_dependencies").entered();
-        self.cancel.check()?;
-        let used = self.entries.capacity() * size_of::<Entry>() + self.text.capacity();
-        tracing::info!(
-            records = self.entries.len(),
-            buffer_bytes = used,
-            "initial lookup evidence"
-        );
+    fn sort(&mut self) -> Result<()> {
         let text = &self.text;
         let kinds = &self.kinds;
         let mut indices = [0u8; 16];
@@ -169,6 +160,46 @@ impl Initial {
         self.entries
             .dedup_by(|b, a| a.fact == b.fact && a.kind == b.kind && a.key(text) == b.key(text));
         self.cancel.check()?;
+        Ok(())
+    }
+
+    pub(super) fn sorted(
+        &mut self,
+        mut consume: impl FnMut(u32, u32, &str, &str, bool) -> Result<()>,
+    ) -> Result<usize> {
+        self.sort()?;
+        let n = self.entries.len();
+        for row in &self.entries {
+            consume(
+                row.file,
+                row.fact,
+                &self.kinds[row.kind as usize],
+                row.key(&self.text),
+                row.found,
+            )?;
+        }
+        self.entries.clear();
+        self.kinds.clear();
+        self.text.clear();
+        Ok(n)
+    }
+
+    pub(super) fn worth_parallel(&self) -> bool {
+        self.entries.len() >= 4096
+    }
+
+    // This step never accesses SQLite and can overlap relationship publication.
+    pub(super) fn order(mut self) -> Result<Ordered> {
+        let _span = tracing::info_span!("order_dependencies").entered();
+        self.cancel.check()?;
+        let used = self.entries.capacity() * size_of::<Entry>() + self.text.capacity();
+        tracing::info!(
+            records = self.entries.len(),
+            buffer_bytes = used,
+            "initial lookup evidence"
+        );
+        self.sort()?;
+        let text = &self.text;
         // A small offset per unique key lets us finish the numeric sort as
         // well. When the budget is tight, stream keys before reordering.
         let capacity = self.limit.saturating_sub(used) / size_of::<Key>();

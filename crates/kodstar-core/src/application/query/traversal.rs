@@ -31,7 +31,7 @@ pub(in crate::application) fn prepare_reader(c: &Connection, query: &crate::Quer
     use crate::Query;
     match query {
         Query::Symbols { .. } | Query::Search { .. } | Query::Overview => return Ok(()),
-        Query::RankedSearch { .. } => c.execute_batch(super::ranked::TERMS)?,
+        Query::RankedSearch { .. } => c.execute_batch(super::search::ranked::TERMS)?,
         Query::Path { .. } => path_neighbors::prepare(c)?,
         _ => {}
     }

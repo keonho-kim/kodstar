@@ -743,15 +743,6 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
-dependencies = [
- "foldhash 0.2.0",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -1004,19 +995,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "kodstar-clang"
-version = "0.3.0"
-dependencies = [
- "blake3",
- "cc",
- "simdutf8",
- "string-interner",
- "zstd",
-]
-
-[[package]]
 name = "kodstar-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "clap",
@@ -1024,7 +1004,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "insta",
- "kodstar-clang",
  "kodstar-core",
  "nix",
  "rmcp",
@@ -1040,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "kodstar-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "config",
@@ -1051,7 +1030,6 @@ dependencies = [
  "globset",
  "html-escape",
  "ignore",
- "kodstar-clang",
  "loom",
  "memchr",
  "nix",
@@ -1841,16 +1819,6 @@ name = "streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
-
-[[package]]
-name = "string-interner"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad3df9b59e2eded8d825c7c4363ad339a20fb6bc0b9a4778560f518f59910b15"
-dependencies = [
- "hashbrown 0.16.1",
- "serde",
-]
 
 [[package]]
 name = "strsim"
