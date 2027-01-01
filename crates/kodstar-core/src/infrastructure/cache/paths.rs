@@ -1,4 +1,4 @@
-// Purpose: 플랫폼 경로·canonical 포함 관계·cache 식별.
+// Purpose: 저장된 경로의 바이트 표현과 소스 상대 경로 변환.
 // Pattern: Simple Module.
 // Usage: cache·scan·index 경계가 호출.
 // Related: crates/kodstar-core/src/infrastructure/cache/mod.rs.
@@ -27,14 +27,14 @@ pub(crate) fn cache_key(root: &Path) -> String {
     hasher.update(b"kodstar-path-v1\0");
     hasher.update(PLATFORM.as_bytes());
     hasher.update(&[0]);
-    hasher.update(&path_bytes(root));
+    hasher.update(root.as_os_str().as_encoded_bytes());
     hasher.finalize().to_hex().to_string()
 }
 
 pub(crate) fn encoding(path: &Path) -> Option<PathEncoding> {
     path.to_str().is_none().then(|| PathEncoding {
         platform: PLATFORM,
-        bytes_base64: base64(&path_bytes(path)),
+        bytes_base64: base64(path.as_os_str().as_encoded_bytes()),
     })
 }
 
@@ -59,18 +59,6 @@ fn base64(bytes: &[u8]) -> String {
         });
     }
     output
-}
-
-pub(crate) fn canonical_directory(path: &Path) -> Result<PathBuf> {
-    let root = fs::canonicalize(path)
-        .map_err(|error| Error::io("resolve project directory", path, error))?;
-    if !root.is_dir() {
-        return Err(Error::argument(format!(
-            "project root is not a directory: {}",
-            path.display()
-        )));
-    }
-    Ok(root)
 }
 
 pub(crate) fn relative_source(root: &Path, cwd: &Path, input: &Path) -> Result<PathBuf> {

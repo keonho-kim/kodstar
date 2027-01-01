@@ -6,7 +6,7 @@
 use diesel::deserialize::{FromSql, Queryable};
 use diesel::query_builder::{Query, QueryBuilder, QueryFragment};
 use diesel::sqlite::{Sqlite, SqliteBindCollector, SqliteBindValueRef, SqliteQueryBuilder};
-use rusqlite::{Connection, Result, Row, Statement, types::Type};
+use rusqlite::{CachedStatement, Connection, Result, Row, types::Type};
 
 fn build_error(error: diesel::result::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(error))
@@ -17,14 +17,16 @@ fn build_error(error: diesel::result::Error) -> rusqlite::Error {
 fn prepare<'a>(
     connection: &'a Connection,
     query: &impl QueryFragment<Sqlite>,
-) -> Result<Statement<'a>> {
+) -> Result<CachedStatement<'a>> {
     let mut builder = SqliteQueryBuilder::new();
     query.to_sql(&mut builder, &Sqlite).map_err(build_error)?;
     let mut binds = SqliteBindCollector::new();
     query
         .collect_binds(&mut binds, &mut (), &Sqlite)
         .map_err(build_error)?;
-    let mut statement = connection.prepare(&builder.finish())?;
+    // Metadata projections recur on the same leased reader. Reuse only
+    // compiled SQL in SQLite's bounded pool. Bind values on every invocation.
+    let mut statement = connection.prepare_cached(&builder.finish())?;
     if statement.parameter_count() != binds.binds().len() {
         return Err(rusqlite::Error::InvalidParameterCount(
             binds.binds().len(),
@@ -49,7 +51,10 @@ fn prepare<'a>(
 }
 
 pub(super) fn execute(connection: &Connection, query: impl QueryFragment<Sqlite>) -> Result<usize> {
-    prepare(connection, &query)?.raw_execute()
+    let mut statement = prepare(connection, &query)?;
+    let result = statement.raw_execute();
+    statement.discard();
+    result
 }
 
 pub(super) fn scalar<T, Q>(connection: &Connection, query: Q) -> Result<T>

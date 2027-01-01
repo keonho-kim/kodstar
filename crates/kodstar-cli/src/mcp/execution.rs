@@ -85,7 +85,7 @@ impl Server {
         let call = match tools::parse(
             &request.name,
             request.arguments.unwrap_or_default(),
-            self.access,
+            &self.catalog,
         ) {
             Ok(command) => command,
             Err(message) => return result::error("invalid_arguments", &message, false),

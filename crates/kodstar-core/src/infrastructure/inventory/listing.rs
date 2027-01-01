@@ -3,7 +3,8 @@
 // Usage: inventory::refresh가 동일 트랜잭션에서 검사하고 전체 순회가 성공하면 갱신.
 // Related: crates/kodstar-core/src/infrastructure/inventory/refresh.rs, crates/kodstar-core/src/infrastructure/scan/mod.rs.
 
-use super::{paths, source};
+use super::source;
+use crate::domain::source::validate_project_path;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -64,11 +65,11 @@ fn policy(root: &Path, cache: &Path, exclude: &[String]) -> Option<blake3::Hashe
             return None;
         }
     }
-    for bytes in [root.as_os_str().as_bytes(), cache.as_os_str().as_bytes()]
-        .into_iter()
-        .chain(exclude.iter().map(|s| s.as_bytes()))
-    {
-        field(&mut digest, bytes);
+    field(&mut digest, root.as_os_str().as_bytes());
+    let local = scan::policy::cache_exclusion(root, cache);
+    field(&mut digest, local.map_or(&[], |p| p.as_os_str().as_bytes()));
+    for pattern in exclude {
+        field(&mut digest, pattern.as_bytes());
     }
     // No rule sources under .git may be redirected outside the project.
     for name in [".git", ".git/info"] {
@@ -91,6 +92,12 @@ fn policy(root: &Path, cache: &Path, exclude: &[String]) -> Option<blake3::Hashe
         }
     }
     Some(digest)
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum Purpose {
+    Validate,
+    Collect,
 }
 
 pub(super) struct Listing {
@@ -200,15 +207,18 @@ impl Listing {
         &self,
         c: &Connection,
         root: &Path,
+        directory: &fs::File,
         cancel: &Cancellation,
+        purpose: Purpose,
     ) -> Result<Option<Vec<scan::Entry>>> {
         let row = c
-            .query_row(
+            .prepare_cached(
                 "SELECT dirs,digest FROM snapshot_walk JOIN manifest USING(singleton)
                  WHERE singleton=1 AND owner=token AND length(dirs)<=?1",
-                [MAX_BYTES],
-                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, [u8; 32]>(1)?)),
-            )
+            )?
+            .query_row([MAX_BYTES], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, [u8; 32]>(1)?))
+            })
             .optional()?;
         let Some((data, digest)) = row else {
             return Ok(None);
@@ -227,7 +237,7 @@ impl Listing {
             };
             let dir = Path::new(OsStr::from_bytes(&tail[..end]));
             if !known.is_empty() {
-                paths::relative(dir)?;
+                validate_project_path(dir)?;
                 if !dir.parent().is_some_and(|p| known.contains(p)) {
                     return Ok(None);
                 }
@@ -252,7 +262,7 @@ impl Listing {
         // streaming walk, with the same size and change-during-read checks.
         let mut edits = Vec::new();
         let mut bytes = 0;
-        let mut q = c.prepare("SELECT path,stamp FROM snapshot_files ORDER BY path")?;
+        let mut q = c.prepare_cached("SELECT path,stamp FROM snapshot_files ORDER BY path")?;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
             cancel.check()?;
@@ -262,8 +272,18 @@ impl Listing {
                 .map_err(|e| Error::caused_by("invalid inventory path", e))?;
             field(&mut actual, raw);
             let path = Path::new(OsStr::from_bytes(raw));
-            paths::relative(path)?;
+            validate_project_path(path)?;
             if !path.parent().is_some_and(|p| known.contains(p)) {
+                return Ok(None);
+            }
+            let expected = row
+                .get_ref(1)?
+                .as_blob()
+                .map_err(|e| Error::caused_by("invalid inventory stamp", e))?;
+            if source::unchanged(directory, path, expected) {
+                continue;
+            }
+            if purpose == Purpose::Validate {
                 return Ok(None);
             }
             let Ok(metadata) = fs::symlink_metadata(root.join(path)) else {
@@ -272,7 +292,7 @@ impl Listing {
             if !metadata.is_file() {
                 return Ok(None);
             }
-            if source::stamp(&metadata) != row.get::<_, [u8; 56]>(1)? {
+            if source::stamp(&metadata) != expected {
                 bytes += raw.len();
                 if edits.len() == MAX_CHANGES || bytes > MAX_BYTES {
                     return Ok(None);

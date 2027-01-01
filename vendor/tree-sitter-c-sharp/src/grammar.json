@@ -7869,8 +7869,22 @@
           "type": "FIELD",
           "name": "name",
           "content": {
-            "type": "SYMBOL",
-            "name": "identifier"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "identifier"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "STRING",
+                  "value": "_"
+                },
+                "named": true,
+                "value": "identifier"
+              }
+            ]
           }
         },
         {
@@ -10643,6 +10657,10 @@
         },
         {
           "type": "STRING",
+          "value": "async"
+        },
+        {
+          "type": "STRING",
           "value": "by"
         },
         {
@@ -12111,8 +12129,8 @@
           ]
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12228,8 +12246,8 @@
           ]
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12284,8 +12302,8 @@
           ]
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12306,8 +12324,8 @@
           "name": "preproc_arg"
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12328,8 +12346,8 @@
           "name": "preproc_arg"
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12350,8 +12368,8 @@
           "name": "preproc_arg"
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12372,8 +12390,8 @@
           "name": "preproc_arg"
         },
         {
-          "type": "PATTERN",
-          "value": "\\n"
+          "type": "SYMBOL",
+          "name": "_directive_end"
         }
       ]
     },
@@ -12479,6 +12497,17 @@
     }
   ],
   "conflicts": [
+    [
+      "modifier",
+      "_lambda_expression_init",
+      "_reserved_identifier"
+    ],
+    [
+      "modifier",
+      "_lambda_expression_init",
+      "anonymous_method_expression",
+      "_reserved_identifier"
+    ],
     [
       "_simple_name",
       "generic_name"

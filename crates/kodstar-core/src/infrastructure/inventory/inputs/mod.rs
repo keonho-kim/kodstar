@@ -5,6 +5,7 @@
 
 mod entry;
 use super::View;
+use crate::domain::source::validate_project_path;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -48,7 +49,7 @@ pub(crate) fn walk(
             .as_blob()
             .map_err(|e| Error::caused_by("invalid inventory path", e))?;
         let relative = path_from_bytes(path)?;
-        super::paths::relative(&relative)?;
+        validate_project_path(&relative)?;
         if relative
             .ancestors()
             .filter(|p| !p.as_os_str().is_empty())
@@ -63,7 +64,9 @@ pub(crate) fn walk(
         let has_override = language.is_some();
         let language = language.or_else(|| languages::detect(&relative, &[]));
         let detect_prefix = !has_override
-            && (relative.extension().is_some_and(|v| v == "h")
+            && (relative
+                .extension()
+                .is_some_and(|v| v == "h" || v == "in" && languages::is_header(&relative))
                 || relative.extension().is_none() && language.is_none());
         emit(Entry {
             relative,
@@ -92,7 +95,7 @@ impl<'conn> Reader<'conn> {
     }
 
     pub(crate) fn get(&mut self, path: &Path) -> Result<Entry> {
-        super::paths::relative(path)?;
+        validate_project_path(path)?;
         let (size, hash) = self
             .statement
             .query_row([path_bytes(path)], |row| Ok((row.get(0)?, row.get(1)?)))

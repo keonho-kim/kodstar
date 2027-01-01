@@ -1,11 +1,29 @@
 {
-  "reason": "Allow empty container bodies without fabricating a missing field.",
+  "reason": "Allow empty container bodies without fabricating a missing field. Accept structured asm clobbers and async as a contextual identifier. Defer the choice between a call and legacy async syntax.",
   "replacements": [
     {
       "file": "grammar.js",
       "before": "      '{',\n      $._container_members,\n      '}',",
       "after": "      '{',\n      optional($._container_members),\n      '}',",
       "occurrences": 4
+    },
+    {
+      "file": "grammar.js",
+      "before": "asm_clobbers: $ => seq(':', optionalCommaSep(choice($.string, $.multiline_string)))",
+      "after": "asm_clobbers: $ => seq(':', choice($.anonymous_struct_initializer, optionalCommaSep(choice($.string, $.multiline_string))))",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    identifier: $ => choice($._identifier, seq('@', $.string))",
+      "after": "    identifier: $ => choice($._identifier, 'async', seq('@', $.string))",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "  conflicts: $ => [",
+      "after": "  conflicts: $ => [\n    [$.async_expression, $.identifier],",
+      "occurrences": 1
     }
   ]
 }

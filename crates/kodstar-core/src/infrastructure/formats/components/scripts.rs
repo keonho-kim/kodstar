@@ -35,7 +35,9 @@ impl ScriptCursor {
         code: &[u8],
         cancel: &Cancellation,
     ) -> Result<Option<Script>> {
-        while let Some(start) = next_markup(source, &mut self.offset, self.format, code, cancel)? {
+        while let Some(start) =
+            next_markup(source, &mut self.offset, self.format, code, cancel, false)?
+        {
             if !source.get(start + 1).is_some_and(u8::is_ascii_alphabetic) {
                 continue;
             }
@@ -156,7 +158,22 @@ pub(super) fn copy_scripts(
             result.language = script.language;
         }
         result.jsx |= script.jsx;
-        mask[script.body.clone()].copy_from_slice(&source[script.body]);
+        let body = &source[script.body.clone()];
+        let output = &mut mask[script.body];
+        output.copy_from_slice(body);
+        // HTML-like comments are line comments only in classic scripts.
+        // Retain line breaks and byte columns, including inline wrappers.
+        if format == Language::Html && !script.module && script.language == Language::JavaScript {
+            let trimmed = body.trim_ascii_start();
+            if trimmed.starts_with(b"<!--") {
+                let begin = body.len() - trimmed.len();
+                let end = trimmed
+                    .iter()
+                    .position(|b| matches!(b, b'\n' | b'\r'))
+                    .unwrap_or(trimmed.len());
+                output[begin..begin + end].fill(b' ');
+            }
+        }
         result.parts += 1;
     }
     Ok(result)

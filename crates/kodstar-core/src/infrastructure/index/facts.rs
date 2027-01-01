@@ -12,6 +12,7 @@ use rusqlite::{Connection, params};
 
 mod definitions;
 mod retained;
+mod variants;
 
 pub(crate) struct FileFacts {
     pub(crate) id: i64,
@@ -19,8 +20,9 @@ pub(crate) struct FileFacts {
     package: String,
     pub(super) module: String,
     preserve: bool,
+    replay_arguments: bool,
     root_symbol: Option<i64>,
-    sources: [Option<(u32, i64)>; 8],
+    sources: [Option<(u32, i64)>; 32],
     seen_names: [u64; 4],
     pub(crate) call_reuse: bool,
     pub(crate) addition: Option<super::append_reuse::RetainedRows>,
@@ -41,8 +43,9 @@ impl FileFacts {
             package: record.package.clone(),
             module: record.module.clone(),
             preserve,
+            replay_arguments: false,
             root_symbol: None,
-            sources: [None; 8],
+            sources: [None; 32],
             seen_names: [0; 4],
             call_reuse: false,
             addition: None,
@@ -118,6 +121,18 @@ impl<'conn> FactWriter<'conn> {
             return Ok(());
         }
         match fact {
+            Fact::Program { owner, body, .. } => {
+                // Multiple valid preprocessor branches can share the same declaration.
+                if matches!(
+                    language,
+                    Language::C | Language::Cpp | Language::CSharp | Language::Swift
+                ) {
+                    self.store_variants(file, owner, &body)?;
+                } else {
+                    self.statements
+                        .insert_program(file, owner, &body, context.can_batch())?;
+                }
+            }
             Fact::Scope(scope) => {
                 if context.preserve {
                     return self.statements.update_scope.execute(params![
@@ -130,8 +145,27 @@ impl<'conn> FactWriter<'conn> {
                 self.statements.insert_scope(file, &scope, false)?;
             }
             Fact::Definition(definition) => self.definition(context, language, definition)?,
+            Fact::Binding(binding) if binding.kind == crate::domain::semantic::PROVIDER => {
+                if !context.preserve {
+                    self.connection
+                        .prepare_cached(
+                            "INSERT INTO contract_targets VALUES(?,?,?) ON CONFLICT DO NOTHING",
+                        )?
+                        .execute(params![binding.name, file, binding.target])?;
+                }
+            }
             Fact::Binding(binding) => {
-                if context.preserve {
+                if context.preserve && matches!(binding.kind, "parameter" | "callable_value") {
+                    if !context.replay_arguments {
+                        self.connection
+                            .prepare_cached(
+                                "DELETE FROM bindings_rows WHERE file_id=?1 AND kind IN
+                            (SELECT id FROM atoms WHERE value IN ('parameter','callable_value'))",
+                            )?
+                            .execute([file])?;
+                        context.replay_arguments = true;
+                    }
+                } else if context.preserve {
                     if matches!(binding.kind, "function" | "go_signature") {
                         self.statements.update_callable_span.execute(params![
                             binding.span.start_byte,
@@ -178,6 +212,7 @@ impl<'conn> FactWriter<'conn> {
                     && !matches!(
                         usage.relation,
                         crate::domain::relations::RelationKind::Calls
+                            | crate::domain::relations::RelationKind::IndirectCall
                             | crate::domain::relations::RelationKind::References
                     )
                 {

@@ -3,6 +3,7 @@
 // Usage: 분석 worker가 보조 입력 추출 시 호출.
 // Related: crates/kodstar-core/src/infrastructure/formats/mod.rs, crates/kodstar-core/src/infrastructure/formats/xml.rs.
 
+mod cmake;
 pub(crate) mod configuration;
 mod go;
 mod go_tokens;
@@ -27,15 +28,17 @@ use crate::infrastructure::parse::{ParseSession, file_root};
 pub(crate) fn language(path: &Path) -> Option<Language> {
     let name = path.file_name().and_then(|name| name.to_str());
     Some(match name {
+        Some("CMakeLists.txt") => Language::Cpp,
         Some("Cargo.toml") => Language::Rust,
         Some("package.json" | "pnpm-workspace.yaml" | "pnpm-workspace.yml") => Language::JavaScript,
         Some("composer.json") => Language::Php,
         Some("pyproject.toml") => Language::Python,
         Some("go.mod" | "go.work") => Language::Go,
         Some("pom.xml") => Language::Java,
-        Some("Directory.Build.props" | "Directory.Build.targets") => Language::CSharp,
         _ => match path.extension().and_then(|extension| extension.to_str()) {
-            Some("sln" | "slnx" | "csproj" | "vbproj" | "fsproj" | "xaml") => {
+            Some(
+                "props" | "targets" | "sln" | "slnx" | "csproj" | "vbproj" | "fsproj" | "xaml",
+            ) => {
                 // A tsconfig prefix takes priority for module identity even on overlapping extensions.
                 if name.is_some_and(|name| name.starts_with("tsconfig")) {
                     Language::TypeScript
@@ -88,6 +91,8 @@ pub(crate) fn extract(
         toml::toml(tree.root_node(), path, source, &mut emit, cancel)
     } else if matches!(name, "pnpm-workspace.yaml" | "pnpm-workspace.yml") {
         pnpm::extract(source, &mut emit)
+    } else if name == "CMakeLists.txt" {
+        cmake::extract(source, cancel, &mut emit)
     } else if name == "go.mod" || name == "go.work" {
         go::extract(path, source, cancel, &mut emit)
     } else if path.extension().is_some_and(|extension| extension == "sln") {

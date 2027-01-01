@@ -124,3 +124,37 @@ impl Witness {
         Ok(Self { active, edits })
     }
 }
+
+impl Plan {
+    // Keep actual branch predicates and offsets for each standalone
+    // definition. No token may disappear between the two selections.
+    pub(super) fn isolate_definitions(
+        &self,
+        source: &[u8],
+        active: &Active,
+    ) -> Option<(Active, Active)> {
+        let mut defs = vec![0; active.len()];
+        for (i, r) in self.regions.iter().enumerate() {
+            let bit = 1u64 << (i % 64);
+            if active[i / 64] & bit == 0 {
+                continue;
+            }
+            let text = source[r.range.clone()].trim_ascii();
+            if let Some(rest) = text.strip_prefix(b"#").map(<[u8]>::trim_ascii_start)
+                && rest.starts_with(b"define")
+                && super::super::cxx::tokens::directive_end(text, 0) == Some(text.len())
+            {
+                defs[i / 64] |= bit;
+            }
+        }
+        if defs.iter().all(|n| *n == 0) {
+            return None;
+        }
+        let body = active
+            .iter()
+            .zip(&defs)
+            .map(|(all, d)| all & !d)
+            .collect::<Vec<_>>();
+        Some((defs.into(), body.into()))
+    }
+}

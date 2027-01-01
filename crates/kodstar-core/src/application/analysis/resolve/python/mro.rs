@@ -31,7 +31,7 @@ impl Lookup<'_, '_> {
             self.reason = Some("super is shadowed or not a Python builtin");
             return Ok(());
         }
-        self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT owner_id FROM symbols WHERE id=(SELECT source_id FROM facts WHERE id=?1) AND owner_id IN (SELECT id FROM symbols WHERE kind='class')",[self.fact])?;
+        self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT o.id FROM facts f JOIN symbols s ON s.id=f.source_id JOIN symbols o ON o.id=s.owner_id WHERE f.id=?1 AND o.kind='class'",[self.fact])?;
         self.python_members(member, true)?;
         Ok(())
     }

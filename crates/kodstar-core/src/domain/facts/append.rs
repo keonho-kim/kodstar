@@ -24,6 +24,7 @@ pub(crate) enum Membership {
 
 pub(crate) fn span(fact: &Fact) -> Option<SourceSpan> {
     Some(match fact {
+        Fact::Program { span, .. } => *span,
         Fact::Definition(d) => d.span,
         Fact::Scope(s) => s.span,
         Fact::Binding(b) => b.span,
@@ -33,6 +34,7 @@ pub(crate) fn span(fact: &Fact) -> Option<SourceSpan> {
 }
 pub(crate) fn set_span(fact: &mut Fact, span: SourceSpan) {
     match fact {
+        Fact::Program { span: s, .. } => *s = span,
         Fact::Definition(d) => d.span = span,
         Fact::Scope(s) => s.span = span,
         Fact::Binding(b) => b.span = span,

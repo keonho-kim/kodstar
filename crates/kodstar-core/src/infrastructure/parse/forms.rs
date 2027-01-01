@@ -20,7 +20,9 @@ impl Extractor<'_> {
             Language::Swift => self.swift_package(node)?,
             Language::C | Language::Cpp => {
                 self.cxx_header_guard(node)?;
-                self.cxx_macro(node, context)?;
+                if node.kind() != "macro_block" {
+                    self.cxx_macro(node, context)?;
+                }
                 if self.language == Language::C && node.kind() == "type_definition" {
                     self.c_tag_alias(node, context)?;
                 }

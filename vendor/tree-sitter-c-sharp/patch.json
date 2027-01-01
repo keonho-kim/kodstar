@@ -1,5 +1,5 @@
 {
-  "reason": "Accept region directives at end of file as well as before a newline.",
+  "reason": "Support CRLF, whitespace and EOF in region directives, contextual async and LINQ range variables. Use the existing directive terminator for line-oriented preprocessor directives at EOF, LF and CRLF.",
   "replacements": [
     {
       "file": "grammar.js",
@@ -24,6 +24,42 @@
       "before": "bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {\n    Scanner *scanner = (Scanner *)payload;",
       "after": "bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {\n    if (valid_symbols[DIRECTIVE_END] && (lexer->eof(lexer) || lexer->lookahead == '\\n')) {\n        if (!lexer->eof(lexer)) advance(lexer);\n        lexer->mark_end(lexer);\n        lexer->result_symbol = DIRECTIVE_END;\n        return true;\n    }\n    Scanner *scanner = (Scanner *)payload;",
       "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n  conflicts: $ => [\n    [$._simple_name, $.generic_name],\n    [$._simple_name, $.type_parameter],\n",
+      "after": "\n  conflicts: $ => [\n    [$.modifier, $._lambda_expression_init, $._reserved_identifier],\n    [$.modifier, $._lambda_expression_init, $.anonymous_method_expression, $._reserved_identifier],\n    [$._simple_name, $.generic_name],\n    [$._simple_name, $.type_parameter],\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      'from',\n      optional(field('type', $.type)),\n      field('name', $.identifier),\n      'in',\n      $.expression,\n",
+      "after": "      'from',\n      optional(field('type', $.type)),\n      field('name', choice($.identifier, alias('_', $.identifier))),\n      'in',\n      $.expression,\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      'alias',\n      'ascending',\n      'by',\n      'descending',\n",
+      "after": "      'alias',\n      'ascending',\n      'async',\n      'by',\n      'descending',\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "\nbool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {\n    if (valid_symbols[DIRECTIVE_END] && (lexer->eof(lexer) || lexer->lookahead == '\\n')) {\n        if (!lexer->eof(lexer)) advance(lexer);\n        lexer->mark_end(lexer);\n        lexer->result_symbol = DIRECTIVE_END;\n",
+      "after": "\nbool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {\n    if (valid_symbols[DIRECTIVE_END] && !valid_symbols[INTERPOLATION_STRING_CONTENT]) {\n        while (lexer->lookahead == ' ' || lexer->lookahead == '\\t') skip(lexer);\n        if (lexer->lookahead == '\\r') advance(lexer);\n        else if (!lexer->eof(lexer) && lexer->lookahead != '\\n') return false;\n        if (lexer->lookahead == '\\n') advance(lexer);\n        lexer->mark_end(lexer);\n        lexer->result_symbol = DIRECTIVE_END;\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "preproc_nullable: _ =>",
+      "after": "preproc_nullable: $ =>",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      /\\n/,\n    ),",
+      "after": "      $._directive_end,\n    ),",
+      "occurrences": 7
     }
   ]
 }

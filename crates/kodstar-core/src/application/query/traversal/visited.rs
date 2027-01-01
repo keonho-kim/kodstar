@@ -23,6 +23,7 @@ pub(super) struct Visited<'a, 'conn> {
     nodes: Option<[RoaringTreemap; 3]>,
     groups: BTreeSet<u64>,
     bytes: usize,
+    external_table: bool,
     cancel: &'a Cancellation,
 }
 
@@ -32,6 +33,7 @@ impl<'a, 'conn> Visited<'a, 'conn> {
             sql,
             nodes: Some(std::array::from_fn(|_| RoaringTreemap::new())),
             groups: BTreeSet::new(),
+            external_table: false,
             bytes,
             cancel,
         }
@@ -100,6 +102,8 @@ impl<'a, 'conn> Visited<'a, 'conn> {
 
     fn spill(&mut self) -> Result<()> {
         if let Some(nodes) = self.nodes.take() {
+            self.sql
+                .execute_batch("CREATE TEMP TABLE IF NOT EXISTS q_nodes(id INTEGER PRIMARY KEY)")?;
             for (index, id) in nodes[0].iter().enumerate() {
                 if index.is_multiple_of(256) {
                     self.cancel.check()?;
@@ -123,6 +127,12 @@ impl<'a, 'conn> Visited<'a, 'conn> {
         let exists = if let Some(id) = id {
             self.contains(id)?
         } else if let Some(name) = external {
+            if !self.external_table {
+                self.sql.execute_batch(
+                    "CREATE TEMP TABLE IF NOT EXISTS q_externals(name TEXT PRIMARY KEY)",
+                )?;
+                self.external_table = true;
+            }
             self.sql.cached_row(
                 "SELECT EXISTS(SELECT 1 FROM q_externals WHERE name=?1)",
                 [name],

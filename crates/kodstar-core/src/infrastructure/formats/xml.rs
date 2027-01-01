@@ -92,7 +92,12 @@ pub(crate) fn extract(
         {
             return Err(Error::operation("XML nesting exceeds 1024 levels"));
         }
-        if project {
+        if project
+            || matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("props" | "targets")
+            )
+        {
             super::dotnet::visit(node, source, &positions, emit)?;
         }
         if tag_name(node, source) == "dependency"

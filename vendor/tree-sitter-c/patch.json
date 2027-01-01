@@ -1,5 +1,5 @@
 {
-  "reason": "Recognize native declarations and macro operands, structural wrappers, conditional initializers and target-specific declarators without changing source positions.",
+  "reason": "Recognize macro-based declarations, conditional initializers, compound literals with macro types and calling-convention typedefs. Recognize balanced Microsoft assembly blocks as opaque statements without parsing assembler mnemonics as C calls.",
   "replacements": [
     {
       "before": "\n  conflicts: $ => [\n    [$.type_specifier, $._declarator],\n",
@@ -186,6 +186,36 @@
       "after": "\n    c_config.file(src_dir.join(\"scanner.c\"));\n    println!(\"cargo:rerun-if-changed=src/macro_lookahead.h\");\n    println!(\"cargo:rerun-if-changed=src/scanner.c\");\n    println!(\"cargo:rerun-if-changed=src/macro_scanner.h\");\n    c_config.compile(\"tree-sitter-c\");\n",
       "occurrences": 1,
       "file": "bindings/rust/build.rs"
+    },
+    {
+      "file": "grammar.js",
+      "before": "    $._macro_signature, $._macro_proto, $._macro_string_head,\n    $._macro_init_attr, $._macro_array_value, $._macro_control, $._macro_line_call,\n    $._macro_begin, $._macro_recovery,\n  ],\n\n  conflicts: $ => [\n    [$.macro_group, $.macro_begin_statement],\n    [$._declarator, $._declaration_declarator],\n",
+      "after": "    $._macro_signature, $._macro_proto, $._macro_string_head,\n    $._macro_init_attr, $._macro_array_value, $._macro_control, $._macro_line_call,\n    $._macro_begin, $._macro_literal_type, $._macro_recovery,\n  ],\n\n  conflicts: $ => [\n    [$.parenthesized_type_declarator],\n    [$.macro_group, $.macro_begin_statement],\n    [$._declarator, $._declaration_declarator],\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    parenthesized_type_declarator: $ => prec.dynamic(PREC.PAREN_DECLARATOR, seq(\n      '(',\n      choice(seq(repeat1(alias($.identifier, $.type_qualifier)), alias($.pointer_type_declarator, $.pointer_declarator)), seq(optional($.ms_call_modifier), $._type_declarator)),\n      ')',\n    )),\n",
+      "after": "    parenthesized_type_declarator: $ => prec.dynamic(PREC.PAREN_DECLARATOR, seq(\n      '(',\n      choice(\n        seq(repeat1(alias($.identifier, $.type_qualifier)), alias($.pointer_type_declarator, $.pointer_declarator)),\n        seq(alias($.identifier, $.type_qualifier), $._type_identifier),\n        seq(optional($.ms_call_modifier), $._type_declarator),\n      ),\n      ')',\n    )),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    compound_literal_expression: $ => seq(\n      '(',\n      field('type', $.type_descriptor),\n      ')',\n      field('value', $.initializer_list),\n    ),\n",
+      "after": "\n    compound_literal_expression: $ => seq(\n      choice(\n        seq('(', field('type', $.type_descriptor), ')'),\n        field('type', $.macro_literal_type),\n      ),\n      field('value', $.initializer_list),\n    ),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    ),\n\n    macro_type_specifier: $ => prec.dynamic(-1, seq(\n      field('name', $.identifier),\n",
+      "after": "    ),\n\n    macro_literal_type: $ => seq(\n      field('name', alias($._macro_literal_type, $.identifier)),\n      '(', field('type', $.type_descriptor), ')',\n    ),\n\n    macro_type_specifier: $ => prec.dynamic(-1, seq(\n      field('name', $.identifier),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    _non_case_statement: $ => choice(",
+      "after": "    ms_asm_statement: $ => seq(choice('_asm', '__asm'), $.macro_braces),\n\n    _non_case_statement: $ => choice(\n      $.ms_asm_statement,",
+      "occurrences": 1
     }
   ]
 }

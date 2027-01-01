@@ -40,25 +40,38 @@ impl Memo {
         let i = self.entries.partition_point(|entry| entry.0 < key);
         self.entries.insert(i, (key, found.clone()));
     }
+
+    pub(super) fn visible(
+        &mut self,
+        c: &crate::infrastructure::index::cached::Sql<'_>,
+        index: Option<&super::directives::Index>,
+        file: i64,
+        key: i64,
+        position: usize,
+        cancel: Option<&crate::Cancellation>,
+    ) -> Result<Visible> {
+        if let Some(data) = index
+            && let Some(hit) = self.find(file, data.cutoff(file, position as i64), key)
+        {
+            return Ok(hit);
+        }
+        let result = visibility::visible(c, index, file, key, position, cancel)?;
+        if index.is_some() {
+            self.insert(key, &result)
+        }
+        Ok(result)
+    }
 }
 
 impl Lookup<'_, '_> {
     pub(super) fn macro_at(&self, key: i64, position: usize) -> Result<Visible> {
-        let index = self.prepared.directives.as_deref();
-        let file = self.origin_file;
-        if let Some(data) = index
-            && let Some(hit) = self.prepared.macro_memo.borrow_mut().find(
-                file,
-                data.cutoff(file, position as i64),
-                key,
-            )
-        {
-            return Ok(hit);
-        }
-        let result = visibility::visible(self.connection, index, file, key, position, None)?;
-        if index.is_some() {
-            self.prepared.macro_memo.borrow_mut().insert(key, &result);
-        }
-        Ok(result)
+        self.prepared.macro_memo.borrow_mut().visible(
+            self.connection,
+            self.prepared.directives.as_deref(),
+            self.origin_file,
+            key,
+            position,
+            None,
+        )
     }
 }

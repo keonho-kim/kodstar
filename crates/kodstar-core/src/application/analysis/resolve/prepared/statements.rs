@@ -21,16 +21,17 @@ WHERE file_id=?1
   AND (?5 NOT IN ('javascript','typescript') OR kind_id NOT IN (SELECT id FROM atoms WHERE value IN ('export','export_type','commonjs_export_module','commonjs_export_exports')))
 ORDER BY CASE WHEN start_byte<=?4 OR kind_id IN (SELECT id FROM atoms WHERE value IN ('function','lisp_local_function','type','import','export','rust_constructor','value_constructor','value','razor_injection')) THEN 0 ELSE 1 END,CASE WHEN name_key_id=(SELECT id FROM atoms WHERE value=?3) THEN 0 ELSE 1 END,start_byte DESC,id DESC LIMIT 1"#;
 
+// The symbol join already excludes null targets. An explicit inequality
+// encourages SQLite to enumerate every target in the file before filtering.
 pub(super) const CANDIDATES: &str = r#"INSERT OR IGNORE INTO resolution_candidates SELECT s.id
-FROM bindings b JOIN symbols s ON s.file_id=b.file_id
+FROM bindings_rows b CROSS JOIN symbols_rows s ON s.file_id=b.file_id
   AND s.local_id=b.target_local
 WHERE b.file_id=?1
   AND b.scope_id=?2
-  AND (b.name_key_id=(SELECT id FROM atoms WHERE value=?3) OR (?4='macro'
-  AND b.name_key_id=(SELECT id FROM atoms WHERE value=?5)
-  AND b.kind_id IN (SELECT id FROM atoms WHERE value IN ('import','export'))))
-  AND (?4='any' OR b.namespace_id IN (SELECT id FROM atoms WHERE value IN ('any',?4)))
-  AND b.target_local IS NOT NULL"#;
+  AND b.name_key IN (SELECT id FROM atoms WHERE value=?3 OR (?4='macro' AND value=?5))
+  AND (b.name_key=(SELECT id FROM atoms WHERE value=?3) OR b.kind IN
+       (SELECT id FROM atoms WHERE value IN ('import','export')))
+  AND (?4='any' OR b.namespace IN (SELECT id FROM atoms WHERE value IN ('any',?4)))"#;
 
 // Compare the single candidate's kind directly. Building sets of atom IDs for
 // each individual lookup costs more than fetching the symbol's interned kind.

@@ -21,6 +21,7 @@ pub(super) fn deep_mro(c: &Connection) -> Result<bool> {
         "WITH RECURSIVE bases(child,parent) AS MATERIALIZED (
            SELECT f.source_id,r.target_id FROM facts_rows f CROSS JOIN relationship_rows r ON r.fact_id=f.id
            WHERE f.relation=(SELECT id FROM atoms WHERE value='inherits')
+           AND f.language=(SELECT id FROM atoms WHERE value='python')
            AND r.target_id IS NOT NULL AND r.resolution='resolved'),
          paths(id,level) AS (
            SELECT parent,1 FROM bases UNION

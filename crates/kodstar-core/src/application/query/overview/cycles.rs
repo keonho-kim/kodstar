@@ -3,9 +3,7 @@
 // Usage: overview가 확인된 파일과 관계의 임시 테이블을 전달.
 // Related: crates/kodstar-core/src/application/query/overview.rs.
 
-use std::collections::BTreeMap;
-
-use petgraph::{algo::kosaraju_scc, graph::DiGraph};
+use crate::domain::graph::Graph;
 use rusqlite::Connection;
 
 use crate::domain::{
@@ -15,13 +13,11 @@ use crate::domain::{
 };
 use crate::infrastructure::cache::paths::{encoding, path_from_bytes};
 
-pub(super) fn emit(
-    connection: &Connection,
-    cancel: &Cancellation,
-    output: &mut super::Output<'_>,
-) -> Result<()> {
-    let mut graph = DiGraph::new();
-    let mut nodes = BTreeMap::new();
+pub(super) fn groups<'a>(
+    connection: &'a Connection,
+    cancel: &'a Cancellation,
+) -> Result<impl Iterator<Item = Result<OverviewRow>> + 'a> {
+    let mut arcs = Vec::new();
     let mut statement = connection.prepare(
         "SELECT DISTINCT source_file,target_file FROM overview_edges
          WHERE source_file<>target_file AND relation IN ('imports','reexports','includes')
@@ -32,40 +28,31 @@ pub(super) fn emit(
         cancel.check()?;
         let source = row.get::<_, i64>(0)?;
         let target = row.get::<_, i64>(1)?;
-        let from = *nodes
-            .entry(source)
-            .or_insert_with(|| graph.add_node(source));
-        let to = *nodes
-            .entry(target)
-            .or_insert_with(|| graph.add_node(target));
-        graph.add_edge(from, to, ());
+        arcs.push((source, target));
     }
-    drop(nodes);
+    let graph = Graph::new(arcs, cancel)?;
+    let (component, count) = graph.components(cancel)?;
+    let mut groups = vec![Vec::new(); count];
+    for (id, part) in graph.ids.into_iter().zip(component) {
+        groups[part as usize].push(id)
+    }
+    groups.retain(|g| g.len() > 1);
+    groups.sort_unstable_by_key(|g| (std::cmp::Reverse(g.len()), g[0]));
     let mut lookup = connection.prepare("SELECT path FROM files_rows WHERE id=?1")?;
-    let mut groups = kosaraju_scc(&graph);
-    for group in &mut groups {
+    Ok(groups.into_iter().map(move |group| {
         cancel.check()?;
-        group.sort_unstable_by_key(|node| graph[*node]);
-    }
-    groups.sort_unstable_by_key(|group| (std::cmp::Reverse(group.len()), graph[group[0]]));
-    for group in groups.into_iter().take_while(|group| group.len() > 1) {
-        cancel.check()?;
-        if !output.ready() {
-            break;
-        }
         let mut paths = Vec::with_capacity(group.len().min(32));
         for node in group.iter().take(32) {
-            let raw: Vec<u8> = lookup.query_row([graph[*node]], |row| row.get(0))?;
+            let raw: Vec<u8> = lookup.query_row([node], |row| row.get(0))?;
             let path = path_from_bytes(&raw)?;
             paths.push(OverviewPath {
                 path: path.to_string_lossy().into_owned(),
                 path_encoding: encoding(&path),
             });
         }
-        output.emit(OverviewRow::ImportCycle {
+        Ok(OverviewRow::ImportCycle {
             files: group.len(),
             sample: paths,
-        })?;
-    }
-    Ok(())
+        })
+    }))
 }

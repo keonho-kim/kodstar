@@ -45,7 +45,8 @@ fn partial_lookup_replacement_and_deletion_release_database_handles() -> TestRes
     ] {
         std::fs::write(project.root.join("target.go"), definition)?;
         let output = project.run(&[
-            "symbols",
+            "search",
+            "inspect",
             "caller.go",
             "--all",
             "--jobs",
@@ -58,8 +59,8 @@ fn partial_lookup_replacement_and_deletion_release_database_handles() -> TestRes
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        check_wal(&project.home)?;
-        assert!(!project.root.join(".kodstar").exists());
+        check_wal(&project.root.join(".kodstar"))?;
+        assert!(project.root.join(".kodstar/index.sqlite").is_file());
     }
     Ok(())
 }
@@ -75,10 +76,19 @@ fn initialization_and_queries_stream_structured_results_and_refresh() -> TestRes
         String::from_utf8_lossy(&build.stderr)
     );
     let built: Value = serde_json::from_slice(&build.stdout)?;
-    assert_eq!(built["schema_version"], 3);
+    assert_eq!(built["schema_version"], 5);
     assert_eq!(built["complete"], true);
     assert_eq!(built["generation"], 1);
-    let deps = project.run(&["deps", "main.rs", "caller", "--format", "jsonl"])?;
+    let deps = project.run(&[
+        "search",
+        "inspect",
+        "--direction",
+        "out",
+        "main.rs",
+        "caller",
+        "--format",
+        "jsonl",
+    ])?;
     assert!(
         deps.status.success(),
         "{}",
@@ -97,7 +107,17 @@ fn initialization_and_queries_stream_structured_results_and_refresh() -> TestRes
     );
     assert_eq!(events.last().ok_or("missing summary")?["complete"], true);
     project.write("fn renamed() {}\nfn caller() { renamed(); }\n")?;
-    let refreshed = project.run(&["deps", "main.rs", "caller", "--verify", "--format", "json"])?;
+    let refreshed = project.run(&[
+        "search",
+        "inspect",
+        "--direction",
+        "out",
+        "main.rs",
+        "caller",
+        "--verify",
+        "--format",
+        "json",
+    ])?;
     assert!(refreshed.status.success());
     let updated: Value = serde_json::from_slice(&refreshed.stdout)?;
     assert_eq!(updated["generation"], 2);
@@ -111,7 +131,9 @@ fn output_limit_returns_complete_json_with_a_truncation_exit_code() -> TestResul
     let project = Project::new()?;
     project.write("fn one() {} fn two() {}")?;
     assert!(project.run(&["init"])?.status.success());
-    let output = project.run(&["symbols", "main.rs", "--limit", "1", "--format", "json"])?;
+    let output = project.run(&[
+        "search", "inspect", "main.rs", "--limit", "1", "--format", "json",
+    ])?;
     assert_eq!(output.status.code(), Some(3));
     let value: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(value["complete"], false);
@@ -127,11 +149,37 @@ fn output_limit_returns_complete_json_with_a_truncation_exit_code() -> TestResul
 fn meaningful_options_and_values_are_rejected_before_analysis() -> TestResult {
     let project = Project::new()?;
     for args in [
-        vec!["symbols", "main.rs", "--no-refresh", "--verify"],
-        vec!["deps", "main.rs", "f", "--direction", "in"],
-        vec!["refs", "main.rs", "f", "--direction", "out"],
-        vec!["related", "main.rs", "f", "--depth", "2", "--transitive"],
-        vec!["related", "main.rs", "f", "--relation", "unknown"],
+        vec!["search", "inspect", "main.rs", "--no-refresh", "--verify"],
+        vec![
+            "search",
+            "inspect",
+            "--direction",
+            "out",
+            "main.rs",
+            "f",
+            "--direction",
+            "in",
+        ],
+        vec![
+            "search",
+            "inspect",
+            "--direction",
+            "in",
+            "main.rs",
+            "f",
+            "--direction",
+            "out",
+        ],
+        vec![
+            "search",
+            "inspect",
+            "main.rs",
+            "f",
+            "--depth",
+            "2",
+            "--transitive",
+        ],
+        vec!["search", "inspect", "main.rs", "f", "--relation", "unknown"],
         vec!["init", "--memory-budget", "12garbage"],
         vec!["init", "--jobs", "0"],
         vec!["init", "--sites"],
@@ -152,7 +200,7 @@ fn meaningful_options_and_values_are_rejected_before_analysis() -> TestResult {
 #[test]
 fn missing_index_reports_initialization_guidance_without_creating_cache() -> TestResult {
     let project = Project::new()?;
-    let output = project.run(&["symbols", "main.rs"])?;
+    let output = project.run(&["search", "inspect", "main.rs"])?;
     assert_eq!(output.status.code(), Some(4));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8(output.stderr)?.contains("init"));
@@ -161,29 +209,27 @@ fn missing_index_reports_initialization_guidance_without_creating_cache() -> Tes
 }
 
 #[test]
-fn text_tsv_status_and_languages_have_real_results() -> TestResult {
+fn text_status_and_languages_have_real_results() -> TestResult {
     let project = Project::new()?;
     project.write("fn target() {} fn caller() { target(); }")?;
     assert!(project.run(&["init"])?.status.success());
-    let text = project.run(&["deps", "main.rs", "caller"])?;
+    let text = project.run(&[
+        "search",
+        "inspect",
+        "--direction",
+        "out",
+        "main.rs",
+        "caller",
+        "--format",
+        "text",
+    ])?;
     assert!(text.status.success());
     assert!(String::from_utf8(text.stdout)?.contains("target"));
-    let tsv = project.run(&["symbols", "main.rs", "--format", "tsv"])?;
-    assert!(tsv.status.success());
-    let tsv = String::from_utf8(tsv.stdout)?;
-    assert!(tsv.starts_with("record\t"));
-    assert!(tsv.lines().any(|line| line.starts_with("result\tsymbol\t")));
-    assert!(
-        tsv.lines()
-            .last()
-            .ok_or("missing TSV summary")?
-            .starts_with("summary\t")
-    );
-    let status = project.run(&["doctor", "--format", "json"])?;
+    let status = project.run(&["manage", "doctor", "--format", "json"])?;
     assert!(status.status.success());
     let status: Value = serde_json::from_slice(&status.stdout)?;
     assert_eq!(status["results"][0]["integrity"], "ok");
-    let languages = project.run(&["languages", "--format", "json"])?;
+    let languages = project.run(&["manage", "languages", "--format", "json"])?;
     assert!(languages.status.success());
     let languages: Value = serde_json::from_slice(&languages.stdout)?;
     assert_eq!(
@@ -191,7 +237,7 @@ fn text_tsv_status_and_languages_have_real_results() -> TestResult {
             .as_array()
             .ok_or("missing languages")?
             .len(),
-        25
+        kodstar_core::Language::ALL.len()
     );
     Ok(())
 }
@@ -201,17 +247,24 @@ fn cache_commands_stream_candidates_and_do_not_delete_sources() -> TestResult {
     let project = Project::new()?;
     project.write("fn target() {}")?;
     assert!(project.run(&["init"])?.status.success());
-    let list = project.run(&["cache", "list", "--format", "json"])?;
+    let list = project.run(&["manage", "cache-list", "--format", "json"])?;
     assert!(list.status.success());
     let list: Value = serde_json::from_slice(&list.stdout)?;
     assert_eq!(list["results"].as_array().ok_or("missing caches")?.len(), 1);
-    let clean = project.run(&["cache", "clean", "--format", "json"])?;
+    let clean = project.run(&["manage", "cache-clean", "--format", "json"])?;
     assert!(clean.status.success());
     let clean: Value = serde_json::from_slice(&clean.stdout)?;
     assert_eq!(clean["results"][0]["action"], "removed");
     assert!(project.root.join("main.rs").exists());
-    assert!(!project.root.join(".kodstar").exists());
-    assert!(project.run(&["symbols", "main.rs"])?.status.success());
+    assert!(!project.root.join(".kodstar/index.sqlite").exists());
+    assert!(project.root.join(".kodstar/project.json").is_file());
+    assert!(
+        project
+            .run(&["search", "inspect", "main.rs"])?
+            .status
+            .success()
+    );
+    assert!(project.root.join(".kodstar/index.sqlite").is_file());
     Ok(())
 }
 
@@ -224,5 +277,61 @@ fn positional_initialization_root_must_agree_with_explicit_root() -> TestResult 
     let bad = project.run(&["init", ".", "--root", ".."])?;
     assert_eq!(bad.status.code(), Some(2));
     assert!(bad.stdout.is_empty());
+    Ok(())
+}
+
+#[test]
+fn default_inspection_and_explicit_evidence_work_across_cli_queries() -> TestResult {
+    let p = Project::new()?;
+    std::fs::write(p.root.join("api.h"), "#define SEND(x) sink((x))\n")?;
+    std::fs::write(
+        p.root.join("app.c"),
+        "#include \"api.h\"\nint sink(int n){return n;}\nint invoke(void){return SEND(1);}\n",
+    )?;
+    assert!(p.run(&["init"])?.status.success());
+    for (args, expected) in [
+        (&["search", "inspect", "app.c"][..], 2usize),
+        (&["search", "inspect", "app.c", "sink"], 1),
+        (
+            &[
+                "search",
+                "inspect",
+                "app.c",
+                "sink",
+                "--direction",
+                "in",
+                "--evidence",
+                "strict",
+            ],
+            0,
+        ),
+        (
+            &[
+                "search",
+                "inspect",
+                "--direction",
+                "in",
+                "app.c",
+                "sink",
+                "--evidence",
+                "all",
+            ],
+            1,
+        ),
+    ] {
+        let mut argv = args.to_vec();
+        argv.extend(["--format", "json"]);
+        let output = p.run(&argv)?;
+        assert!(
+            output.status.success(),
+            "{:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(data["result_count"], expected);
+        if expected == 1 {
+            assert_eq!(data["results"][0]["resolution"], "inferred")
+        }
+    }
     Ok(())
 }

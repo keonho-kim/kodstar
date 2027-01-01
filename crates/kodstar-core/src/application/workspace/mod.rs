@@ -5,6 +5,7 @@
 
 //! Project selection, configuration precedence, ignore policy, and module boundaries.
 
+pub(super) mod config;
 pub(crate) mod settings;
 
 use settings::{Settings, SettingsOverrides};
@@ -13,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
-use crate::infrastructure::cache::paths::canonical_directory;
-use crate::infrastructure::{cache::CacheStore, installation};
+use crate::infrastructure::filesystem::canonical_directory;
+use crate::infrastructure::{cache::CacheStore, project};
 
 #[derive(Clone, Debug)]
 pub struct ProjectOptions {
@@ -43,29 +44,41 @@ pub(crate) struct SelectedProject {
     pub auto_jobs: bool,
     pub snapshot: Option<crate::infrastructure::inventory::Snapshot>,
     pub identity: String,
+    pub initialized: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Selection<'a> {
     Init(Option<&'a Path>),
     Existing,
     Cache,
 }
 
-pub(crate) fn select(
+pub(super) struct Location {
+    pub root: PathBuf,
+    pub identity: String,
+    pub initialized: bool,
+    cwd: PathBuf,
+}
+
+pub(super) fn locate(
     store: &CacheStore,
     options: &ProjectOptions,
     selection: Selection<'_>,
     cancel: &Cancellation,
-) -> Result<SelectedProject> {
+) -> Result<Location> {
     cancel.check()?;
     let cwd = canonical_directory(&options.cwd)?;
-    let explicit = options
-        .root
-        .as_ref()
-        .map(|root| canonical_directory(&cwd.join(root)))
-        .transpose()?;
+    let resolve = |path: &Path| {
+        if path == cwd || path == Path::new(".") {
+            Ok(cwd.clone())
+        } else {
+            canonical_directory(&cwd.join(path))
+        }
+    };
+    let explicit = options.root.as_deref().map(resolve).transpose()?;
     let build_path = match selection {
-        Selection::Init(Some(path)) => Some(canonical_directory(&cwd.join(path))?),
+        Selection::Init(Some(path)) => Some(resolve(path)?),
         _ => None,
     };
     if let (Some(root), Some(path)) = (&explicit, &build_path)
@@ -75,44 +88,61 @@ pub(crate) fn select(
             "init path and --root refer to different projects",
         ));
     }
-    let (root, registered) = if let Some(root) = explicit.or(build_path) {
-        (root, None)
+    let (root, initialized) = if let Some(root) = explicit.or(build_path) {
+        let initialized = project::present(&root)?;
+        (root, initialized)
     } else if matches!(selection, Selection::Init(_)) {
-        (cwd.clone(), None)
+        (cwd.clone(), project::present(&cwd)?)
     } else {
-        let (root, id) = installation::locate(store, &cwd, cancel)?.ok_or_else(|| {
-            Error::not_found("no registered project found; run kodstar init first")
+        let root = project::locate(&cwd, cancel)?.ok_or_else(|| {
+            Error::not_found("no project-local .kodstar registration found; run kodstar init first")
         })?;
-        (root, Some(id))
+        (root, true)
     };
-    let identity = installation::project_identity(&root)?;
-    if let Some((expected, bound)) = &store.bound
-        && (identity != bound.as_ref()
-            || &root != expected
+    store.check_root(&root)?;
+    let identity = crate::infrastructure::filesystem::project_identity(&root)?;
+    if let Some(bound) = &store.bound
+        && (identity != bound.identity
+            || root != bound.root
             || options.config.is_some()
             || cwd != root
             || matches!(selection, Selection::Init(Some(_))))
     {
         return Err(Error::argument("request outside bound project"));
     }
-    if matches!(selection, Selection::Init(_)) && root.parent().is_none() {
-        return Err(Error::argument(
-            "refusing to initialize the filesystem root; choose a project directory",
-        ));
-    }
-    if matches!(selection, Selection::Existing)
-        && !match registered {
-            Some(id) => id == identity,
-            None => installation::registered(store, &root, &identity)?,
-        }
-    {
+    if !initialized && matches!(selection, Selection::Existing) {
         return Err(Error::not_found(
-            "project not registered; run kodstar init first",
+            "project not initialized; run kodstar init first",
         ));
     }
-    let config = options.config.as_ref().map(|path| cwd.join(path));
-    let (settings, auto_jobs) = Settings::load(&store.home, config.as_deref(), &options.overrides)?;
-    cancel.set_lock_timeout(settings.lock_timeout_ms);
+    Ok(Location {
+        root,
+        identity,
+        initialized,
+        cwd,
+    })
+}
+
+pub(super) fn select(
+    engine: &crate::Engine,
+    options: &ProjectOptions,
+    selection: Selection<'_>,
+    cancel: &Cancellation,
+) -> Result<SelectedProject> {
+    let Location {
+        root,
+        identity,
+        initialized,
+        cwd,
+    } = locate(&engine.cache, options, selection, cancel)?;
+    let (settings, auto_jobs) = load_settings(
+        engine,
+        options,
+        &root,
+        &cwd,
+        !matches!(selection, Selection::Cache),
+        cancel,
+    )?;
     Ok(SelectedProject {
         root,
         cwd,
@@ -120,5 +150,26 @@ pub(crate) fn select(
         auto_jobs,
         snapshot: None,
         identity,
+        initialized,
     })
+}
+
+pub(super) fn load_settings(
+    engine: &crate::Engine,
+    options: &ProjectOptions,
+    root: &Path,
+    cwd: &Path,
+    local_config: bool,
+    cancel: &Cancellation,
+) -> Result<(Settings, bool)> {
+    let local = local_config.then(|| project::configuration(root));
+    let config = options.config.as_ref().map(|path| cwd.join(path));
+    let (settings, auto_jobs) = engine.configurations.load(
+        &engine.cache.home,
+        local.as_deref(),
+        config.as_deref(),
+        &options.overrides,
+    )?;
+    cancel.set_lock_timeout(settings.lock_timeout_ms);
+    Ok((settings, auto_jobs))
 }

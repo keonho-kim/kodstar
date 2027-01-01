@@ -115,7 +115,7 @@ fn static_html_hono_responses_keep_request_ownership_with_the_handler() -> TestR
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             ..QueryOptions::default()
         },
         &Cancellation::default(),

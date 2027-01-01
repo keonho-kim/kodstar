@@ -39,9 +39,15 @@ fn target(bytes: &mut &[u8]) -> Result<Vec<Value>> {
     let rule = number(bytes)?;
     let reason = number(bytes)?;
     let flags = number(bytes)?;
-    let state = ["resolved", "candidate", "ambiguous", "unresolved"]
-        .get((flags >> 1) as usize)
-        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let state = [
+        "resolved",
+        "candidate",
+        "ambiguous",
+        "unresolved",
+        "inferred",
+    ]
+    .get((flags >> 1) as usize)
+    .ok_or(rusqlite::Error::InvalidQuery)?;
     let external = if flags & 1 == 1 {
         Value::String(text(bytes)?)
     } else {

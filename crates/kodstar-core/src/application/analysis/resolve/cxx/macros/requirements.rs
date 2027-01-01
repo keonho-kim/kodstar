@@ -11,12 +11,16 @@ use rusqlite::params;
 pub(super) fn validate(
     c: &Sql<'_>,
     index: Option<&super::directives::Index>,
+    selected: &crate::application::workspace::SelectedProject,
     cancel: &Cancellation,
 ) -> Result<()> {
     c.cached_execute(
         "DELETE FROM diagnostics WHERE code IN ('source_macro_incomplete','source_external_macro')",
         [],
     )?;
+    if c.cached_row("SELECT EXISTS(SELECT 1 FROM bindings_rows WHERE kind=(SELECT id FROM atoms WHERE value='native_excluded_guard'))",[],|r|r.get::<_,bool>(0))?{
+        numeric_guards(c,index,selected,cancel)?;
+    }
     let present: bool = c.cached_row(
         "SELECT EXISTS(SELECT 1 FROM atoms a CROSS JOIN bindings_rows b ON b.kind=a.id
                  WHERE a.value IN ('native_macro_requirement','native_type_requirement','native_pointer_requirement'))",
@@ -92,6 +96,63 @@ pub(super) fn validate(
                 ],
             )?;
         }
+    }
+    Ok(())
+}
+
+fn numeric_guards(
+    c: &Sql<'_>,
+    index: Option<&super::directives::Index>,
+    selected: &crate::application::workspace::SelectedProject,
+    cancel: &Cancellation,
+) -> Result<()> {
+    let mut guards=c.cached_prepare("SELECT file_id,name_key_id,start_byte,module_name,name FROM bindings WHERE kind='native_excluded_guard'")?;
+    let mut rows = guards.query([])?;
+    let view = selected
+        .snapshot
+        .as_ref()
+        .ok_or_else(|| crate::Error::operation("missing inventory for numeric guard"))?
+        .open(cancel)?;
+    let view = std::rc::Rc::new(view);
+    let mut reader = crate::infrastructure::inventory::inputs::Reader::new(&view)?;
+    let mut cached = None;
+    while let Some(row) = rows.next()? {
+        cancel.check()?;
+        let (file, key, site, expected, spelling): (i64, i64, usize, String, String) = (
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+        );
+        let active = super::visibility::visible(c, index, file, key, site, Some(cancel))?;
+        if let [target] = active.targets.as_slice()
+            && target.object_like
+            && !active.incomplete
+            && !active.conditional
+            && !active.may_be_undefined
+        {
+            let (id,path,start,end):(i64,Vec<u8>,usize,usize)=c.cached_row("SELECT f.id,f.path,s.start_byte,s.end_byte FROM symbols_rows s JOIN files_rows f ON f.id=s.file_id WHERE s.id=?1",[target.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+            if cached.as_ref().is_none_or(|(f, _)| *f != id) {
+                let path = crate::infrastructure::cache::paths::path_from_bytes(&path)?;
+                let entry = reader.get(&path)?;
+                cached = Some((id, entry.read(selected.settings.max_file_bytes, cancel)?));
+            }
+            if let Some(text) = cached
+                .as_ref()
+                .and_then(|(_, bytes): &(i64, Vec<u8>)| bytes.get(start..end))
+                .and_then(|b| std::str::from_utf8(b).ok())
+                && let Some(def) = text.trim_ascii().strip_prefix('#')
+                && def.split_ascii_whitespace().eq([
+                    "define",
+                    spelling.trim_start_matches("@native-macro:"),
+                    expected.as_str(),
+                ])
+            {
+                continue;
+            }
+        }
+        c.cached_execute("INSERT INTO diagnostics(file_id,code,message) VALUES(?1,'source_macro_incomplete',?2)",params![file,format!("Invalid conditional source requires a visible definition of {spelling} equal to {expected}")])?;
     }
     Ok(())
 }

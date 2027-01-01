@@ -17,7 +17,7 @@ pub(crate) fn partial(c: &Connection) -> Result<()> {
         "SELECT id,
         (id IN (SELECT id FROM affected_facts))
         AND NOT (language='go' AND relation='implements' AND expression LIKE '@go-interface:%'),
-        relation IN ('calls','references','imports','reexports')
+        relation IN ('calls','references','indirect_call','imports','reexports')
         FROM facts WHERE id IN ({slots})"
     ))?;
     let mut next_block =

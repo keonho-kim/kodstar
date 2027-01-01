@@ -288,7 +288,7 @@ fn swift_conditional_target_dependencies_remain_candidates() -> TestResult {
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             ..QueryOptions::default()
         },
         &Cancellation::default(),

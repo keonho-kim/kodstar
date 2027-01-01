@@ -12,6 +12,10 @@ pub fn normalized_index(report: &InitReport) -> Result<Vec<String>, Box<dyn Erro
     super::postings::register(&connection)?;
     let mut result = Vec::new();
     for (name, sql) in [
+        ("macro_effects", "
+            SELECT hex(f.path),s.logical_key,u.start_byte,u.end_byte,u.expression,u.condition,m.payload
+            FROM macro_effects m JOIN facts u ON u.id=m.fact JOIN symbols s ON s.id=u.source_id
+            JOIN files f ON f.id=u.file_id ORDER BY 1,2,3,4,5,6,7"),
         ("symbols", "
             SELECT hex(f.path),s.logical_key,s.name,s.qualified_name,s.kind,s.language,
                    s.signature,s.condition,o.logical_key,s.start_byte,s.end_byte,

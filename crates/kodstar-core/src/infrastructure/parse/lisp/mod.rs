@@ -44,7 +44,11 @@ impl Extractor<'_> {
                 Region::Backquote(depth - 1)
             }
             (Region::Code, "unquoting_lit" | "unquote_splicing_lit") => {
-                return Err(Error::operation("Lisp comma outside backquote"));
+                return Err(Error::input(
+                    "source_syntax_error",
+                    "Lisp comma outside backquote",
+                    Some(node.start_position().row + 1),
+                ));
             }
             (region, _) => region,
         };

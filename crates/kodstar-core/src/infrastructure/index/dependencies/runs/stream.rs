@@ -91,9 +91,9 @@ impl Store {
 }
 
 // Positional reads never move the append offset of another run on the same file.
-struct Window {
-    file: Arc<File>,
-    position: u64,
+pub(super) struct Window {
+    pub(super) file: Arc<File>,
+    pub(super) position: u64,
 }
 
 impl Read for Window {
@@ -108,10 +108,12 @@ pub(super) struct Reader {
     left: usize,
 }
 impl Run {
-    pub(super) fn reader(self) -> Reader {
+    pub(super) fn reader(self, concurrent: usize) -> Reader {
+        // Share at most 1 MiB of sequential read buffers across a merge.
+        let capacity = (8192).min((1 << 20) / concurrent.max(1));
         Reader {
             input: BufReader::with_capacity(
-                8192,
+                capacity,
                 Window {
                     file: self.file,
                     position: self.start,

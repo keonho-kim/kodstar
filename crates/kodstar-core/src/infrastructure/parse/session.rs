@@ -122,13 +122,6 @@ impl ParseSession {
         if matches!(self.replay, Replay::Recorded) {
             self.reset_syntax();
         }
-        simdutf8::compat::from_utf8(source).map_err(|error| {
-            Error::input(
-                "source_encoding_error",
-                format!("non-UTF-8 source {}: {error}", path.display()),
-                None,
-            )
-        })?;
         self.parser
             .set_language(grammar)
             .map_err(|error| Error::caused_by("incompatible grammar ABI", error))?;
@@ -147,6 +140,27 @@ impl ParseSession {
         cancel.check()?;
         let tree = tree
             .ok_or_else(|| Error::operation(format!("parser did not finish {}", path.display())))?;
+        // Tree-sitter consumes bytes. A non-UTF8 copyright notice has no
+        // bearing on identifier spelling. Never guess the encoding of code.
+        let mut offset = 0;
+        while let Err(error) = simdutf8::compat::from_utf8(&source[offset..]) {
+            cancel.check()?;
+            let at = offset + error.valid_up_to();
+            if let Some(token) = tree.root_node().descendant_for_byte_range(at, at + 1)
+                && matches!(token.kind(), "comment" | "line_comment" | "block_comment")
+                && !token.has_error()
+                && token.end_byte() > at
+                && !source[token.byte_range()].contains(&0)
+            {
+                offset = token.end_byte();
+                continue;
+            }
+            return Err(Error::input(
+                "source_encoding_error",
+                format!("non-UTF-8 source {} at byte {at}", path.display()),
+                None,
+            ));
+        }
         if matches!(self.replay, Replay::Remember) && !tree.root_node().has_error() {
             self.tree = Some((
                 grammar.clone(),

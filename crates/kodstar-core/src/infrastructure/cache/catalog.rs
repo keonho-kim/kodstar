@@ -1,210 +1,240 @@
-// Purpose: cache 목록·용량·활성 상태를 임시 SQLite에 수집하고 순차 조회.
-// Pattern: Storage Adapter.
-// Usage: application cache 정책이 전체 목록을 메모리에 모으지 않고 소비.
-// Related: crates/kodstar-core/src/application/cache.rs, crates/kodstar-core/src/infrastructure/cache/inspection.rs.
+// Purpose: 프로젝트별 사용량을 확인하고 여러 프로젝트의 정리 순서를 결정한다.
+// Pattern: Bounded Catalog.
+// Usage: 단일 프로젝트는 표식 하나만 열며 전역 관리 요청만 공용 목록을 순회한다.
+// Related: crates/kodstar-core/src/infrastructure/cache/registry.rs, crates/kodstar-core/src/infrastructure/cache/catalog/spill.rs.
 
+mod spill;
 use super::{
     CacheStore,
-    inspection::{ScanBudget, inspect},
-    locks::FileLock,
-    paths::{encoding, path_bytes, path_from_bytes},
+    inspection::{self, Inspection, ScanBudget},
+    legacy,
+    paths::encoding,
+    registry,
 };
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
     results::CacheEntry,
 };
-use rusqlite::{Connection, params};
-use std::fs;
+use crate::infrastructure::project::{self, storage::ProjectCache};
+use std::path::{Path, PathBuf};
 
-pub(crate) struct Record {
-    pub key: String,
-    pub root: Option<std::path::PathBuf>,
-    pub safe: bool,
-    pub entry: CacheEntry,
+pub(super) enum Owner {
+    Local(String),
+    Legacy,
 }
 
+pub(crate) struct Record {
+    pub root: PathBuf,
+    pub(super) owner: Owner,
+    pub(super) directory: PathBuf,
+    pub(crate) state: Inspection,
+    pub last_used: u64,
+    pub active: bool,
+}
+
+impl Record {
+    pub(crate) fn entry(&self, action: &'static str) -> CacheEntry {
+        CacheEntry {
+            root: self.root.to_string_lossy().into_owned(),
+            root_encoding: encoding(&self.root),
+            cache: self.directory.to_string_lossy().into_owned(),
+            cache_encoding: encoding(&self.directory),
+            bytes: self.state.bytes,
+            last_used: self.last_used,
+            active: self.active,
+            bytes_complete: self.state.bytes_complete,
+            action,
+            reason: self.state.reason,
+        }
+    }
+
+    fn local(
+        root: PathBuf,
+        identity: String,
+        cancel: &Cancellation,
+        budget: Option<&mut ScanBudget>,
+    ) -> Result<Option<Self>> {
+        if !project::present(&root)? {
+            return Ok(None);
+        }
+        let directory = project::directory(&root);
+        let idle = ProjectCache::try_lease(directory.clone(), &identity, false)?;
+        let active = idle.is_none();
+        let lease = match idle {
+            Some(lease) => lease,
+            None => match ProjectCache::try_lease(directory.clone(), &identity, true)? {
+                Some(lease) => lease,
+                None => return Ok(None), // An exclusive cleanup owns this marker.
+            },
+        };
+        let state = inspection::inspect(&directory, inspection::Layout::Project, cancel, budget)?;
+        if !state.populated && state.safe {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            root,
+            directory,
+            owner: Owner::Local(identity),
+            state,
+            last_used: lease.last_used,
+            active,
+        }))
+    }
+}
+
+// The automatic pass has a fixed project limit. A larger explicit scan
+// keeps full ordering without accumulating unbounded paths in memory.
+const IN_MEMORY: usize = 64;
+const PATH_BUDGET: usize = 256 * 1024;
+
 pub(crate) struct Catalog {
-    pub complete: bool,
     pub stop_reason: Option<&'static str>,
-    connection: Connection,
+    pub size_complete: bool,
+    pub total_bytes: u64,
+    pub count: u64,
+    pending: Vec<Record>,
+    paths: usize,
+    spill: Option<spill::Ordered>,
 }
 
 impl Catalog {
+    fn empty() -> Self {
+        Self {
+            stop_reason: None,
+            size_complete: true,
+            total_bytes: 0,
+            count: 0,
+            pending: Vec::new(),
+            paths: 0,
+            spill: None,
+        }
+    }
+
+    fn push(&mut self, record: Record) -> Result<()> {
+        self.size_complete &= record.state.bytes_complete;
+        self.total_bytes = self
+            .total_bytes
+            .checked_add(record.state.bytes)
+            .ok_or_else(|| Error::operation("cache byte count overflow"))?;
+        self.count += 1;
+        self.paths = self
+            .paths
+            .saturating_add(record.root.capacity() + record.directory.capacity());
+        if self.spill.is_none() && (self.pending.len() >= IN_MEMORY || self.paths > PATH_BUDGET) {
+            let db = spill::Ordered::new()?;
+            for row in self.pending.drain(..) {
+                db.insert(row)?;
+            }
+            self.spill = Some(db);
+        }
+        match &self.spill {
+            Some(db) => db.insert(record),
+            None => {
+                self.pending.push(record);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn project(
+        store: &CacheStore,
+        root: &Path,
+        identity: &str,
+        cancel: &Cancellation,
+    ) -> Result<Self> {
+        let mut catalog = Self::empty();
+        if let Some(row) = Record::local(root.to_owned(), identity.to_owned(), cancel, None)? {
+            catalog.push(row)?;
+        }
+        match legacy::for_root(store, root, cancel) {
+            Ok(Some(row)) => catalog.push(row)?,
+            Ok(None) => {}
+            Err(_) => {
+                cancel.check()?;
+                catalog.size_complete = false;
+                catalog.stop_reason = Some("protected_cache");
+            }
+        }
+        Ok(catalog)
+    }
+
     pub(crate) fn scan(
         store: &CacheStore,
+        current: Option<(&Path, &str)>,
         cancel: &Cancellation,
         mut budget: Option<&mut ScanBudget>,
     ) -> Result<Self> {
-        let connection = Connection::open("")?;
-        connection.execute_batch("PRAGMA temp_store=FILE; PRAGMA cache_size=-1024; CREATE TABLE caches(cache_key TEXT PRIMARY KEY,root BLOB,bytes INTEGER,last_used INTEGER,active INTEGER,safe INTEGER,reason TEXT,bytes_complete INTEGER);")?;
-        let mut result = Self {
-            connection,
-            complete: true,
-            stop_reason: None,
-        };
-        match fs::symlink_metadata(&store.home) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(result),
-            Err(error) => return Err(Error::io("inspect cache home", &store.home, error)),
-            Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-                return Err(Error::operation("cache home must be a real directory"));
-            }
-            _ => {}
-        }
-        let registry = if budget.is_some() {
-            FileLock::try_acquire(&store.home.join("registry.lock"), true)?
-        } else {
-            Some(FileLock::acquire(
-                &store.home.join("registry.lock"),
-                true,
-                cancel,
-            )?)
-        };
-        let Some(_registry) = registry else {
-            result.complete = false;
-            result.stop_reason = Some("maintenance_registry_busy");
-            return Ok(result);
-        };
-        let mut projects = 0;
-        result.connection.execute_batch("BEGIN")?;
-        for item in fs::read_dir(&store.home)
-            .map_err(|error| Error::io("list project caches", &store.home, error))?
+        let mut catalog = Self::empty();
+        if let Some((root, id)) = current
+            && let Some(row) = Record::local(root.to_owned(), id.to_owned(), cancel, None)?
         {
-            cancel.check()?;
+            catalog.push(row)?;
+        }
+        let mut projects = 0;
+        let auto = budget.is_some();
+        let start = budget.as_ref().and_then(|b| b.resume_after);
+        let result = registry::visit_projects(store, auto, start, cancel, |root, identity| {
             if budget
                 .as_deref_mut()
-                .is_some_and(|budget| !budget.advance())
+                .is_some_and(|b| !b.advance() || projects >= IN_MEMORY)
             {
-                result.complete = false;
-                result.stop_reason = Some("maintenance_scan_limit");
-                break;
-            }
-
-            let item = item.map_err(|error| Error::io("read project cache", &store.home, error))?;
-            let name = item.file_name();
-            let Some(key) = name.to_str().filter(|name| {
-                name.len() == 64
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            }) else {
-                continue;
-            };
-            let kind = item
-                .file_type()
-                .map_err(|error| Error::io("inspect project cache", &item.path(), error))?;
-            if !kind.is_dir() || kind.is_symlink() {
-                continue;
-            }
-            if budget.is_some() && projects == 64 {
-                result.complete = false;
-                result.stop_reason = Some("maintenance_scan_limit");
-                break;
+                catalog.stop_reason = Some("maintenance_scan_limit");
+                return Ok(false);
             }
             projects += 1;
-            let directory = item.path();
-            let mut state = inspect(&directory, cancel, budget.as_deref_mut())?;
-            if state.reason == Some("scan_limit") {
-                result.complete = false;
-                result.stop_reason = Some("maintenance_scan_limit");
-                break;
-            }
-            let marker = directory.join("project.json");
-            let record = if fs::symlink_metadata(&marker)
-                .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+            if current.is_some_and(|(p, _)| root == p)
+                || !project::matches_root(store, &root, &identity)
             {
-                store.read_record(&directory).ok()
-            } else {
-                None
-            };
-            let (root, last_used, active) = if let Some((root, record)) = record {
-                let lease = FileLock::try_acquire(&directory.join("lease.lock"), false)?;
-                (Some(path_bytes(&root)), record.last_used, lease.is_none())
-            } else {
-                state.safe = false;
-                state.reason = Some("invalid_registration");
-                (None, 0, false)
-            };
-            result.connection.execute(
-                "INSERT INTO caches VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                params![
-                    key,
-                    root,
-                    state.bytes,
-                    last_used,
-                    active,
-                    state.safe,
-                    state.reason,
-                    state.bytes_complete
-                ],
-            )?;
+                return Ok(true);
+            }
+            match Record::local(root, identity, cancel, budget.as_deref_mut()) {
+                Ok(Some(row)) if row.state.reason == Some("scan_limit") => {
+                    catalog.stop_reason = Some("maintenance_scan_limit");
+                    return Ok(false);
+                }
+                Ok(Some(row)) => catalog.push(row)?,
+                Ok(None) => {}
+                Err(_) => {
+                    cancel.check()?;
+                    catalog.stop_reason = Some("protected_cache");
+                }
+            }
+            Ok(true)
+        });
+        let next = result?;
+        if let Some(budget) = budget {
+            budget.resume_after = next;
+            // Even the final page of a resumed sweep is only a subset.
+            // Capacity eviction requires a complete, globally ordered catalog.
+            if start.is_some() {
+                catalog
+                    .stop_reason
+                    .get_or_insert("maintenance_partial_sweep");
+            }
         }
-        result.connection.execute_batch("COMMIT")?;
-        Ok(result)
-    }
-
-    pub(crate) fn is_empty(&self) -> Result<bool> {
-        Ok(self
-            .connection
-            .query_row("SELECT NOT EXISTS(SELECT 1 FROM caches)", [], |row| {
-                row.get(0)
-            })?)
-    }
-
-    pub(crate) fn size_complete(&self) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT NOT EXISTS(SELECT 1 FROM caches WHERE bytes_complete=0)",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
-    pub(crate) fn total_bytes(&self) -> Result<u64> {
-        Ok(self
-            .connection
-            .query_row("SELECT COALESCE(SUM(bytes),0) FROM caches", [], |row| {
-                row.get(0)
-            })?)
-    }
-
-    pub(crate) fn visit(
-        &self,
-        store: &CacheStore,
-        consume: &mut dyn FnMut(Record) -> Result<()>,
-    ) -> Result<()> {
-        let mut statement = self.connection.prepare("SELECT cache_key,root,bytes,last_used,active,safe,reason,bytes_complete FROM caches ORDER BY last_used,cache_key")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let key: String = row.get(0)?;
-            let raw: Option<Vec<u8>> = row.get(1)?;
-            let root = raw.map(|bytes| path_from_bytes(&bytes)).transpose()?;
-            let directory = store.home.join(&key);
-            let reason: Option<String> = row.get(6)?;
-            let reason = match reason.as_deref() {
-                Some("unknown_data") => Some("unknown_data"),
-                Some("invalid_registration") => Some("invalid_registration"),
-                _ => None,
-            };
-            consume(Record {
-                key,
-                safe: row.get(5)?,
-                entry: CacheEntry {
-                    root: root
-                        .as_ref()
-                        .map(|root| root.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    root_encoding: root.as_deref().and_then(encoding),
-                    cache: directory.to_string_lossy().into_owned(),
-                    cache_encoding: encoding(&directory),
-                    bytes: row.get(2)?,
-                    last_used: row.get(3)?,
-                    active: row.get(4)?,
-                    bytes_complete: row.get(7)?,
-                    action: "keep",
-                    reason,
-                },
-                root,
+        if !auto {
+            legacy::visit(store, cancel, |row| match row {
+                Ok(row) => catalog.push(row),
+                Err(_) => {
+                    cancel.check()?;
+                    catalog.stop_reason = Some("protected_cache");
+                    Ok(())
+                }
             })?;
+        }
+        catalog.size_complete &= catalog.stop_reason.is_none();
+        Ok(catalog)
+    }
+
+    pub(crate) fn visit(&mut self, mut consume: impl FnMut(Record) -> Result<()>) -> Result<()> {
+        if let Some(db) = self.spill.take() {
+            return db.visit(consume);
+        }
+        self.pending
+            .sort_unstable_by(|a, b| (a.last_used, &a.directory).cmp(&(b.last_used, &b.directory)));
+        for record in self.pending.drain(..) {
+            consume(record)?;
         }
         Ok(())
     }

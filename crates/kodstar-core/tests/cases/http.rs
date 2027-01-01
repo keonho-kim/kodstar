@@ -15,7 +15,7 @@ fn deps(project: &Project, file: &str, name: &str) -> Result<Collected> {
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             limit: Limit::Unlimited,
             ..QueryOptions::default()
         },

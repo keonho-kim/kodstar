@@ -63,7 +63,7 @@ def verify(distribution, temporary):
     if not report["complete"]:
         raise RuntimeError("Initial fixture analysis was incomplete")
     relations = json.loads(
-        run([*command, "deps", "main.cpp", "caller", "--no-refresh", "--format", "json"], project, env)
+        run([*command, "search", "inspect", "main.cpp", "caller", "--view", "explain", "--no-refresh", "--format", "json"], project, env)
     )
     if not relations["complete"] or not any(
         row.get("relation") == "calls"
@@ -78,7 +78,9 @@ def verify(distribution, temporary):
     # Run last: this test removes the disposable installation. The C++ fixture
     # already supplies the independent second project for cross-project checks.
     mcp_management.check(installed, management, home, env)
-    if (project / ".kodstar").exists() or (project / "main.cpp").read_text() != FIXTURE:
+    if ((project / ".kodstar/index.sqlite").exists()
+            or not (project / ".kodstar/project.json").is_file()
+            or (project / "main.cpp").read_text() != FIXTURE):
         raise RuntimeError("Cache cleanup changed the C++ project")
     print(f"Verified {version}: packaged installation and C++ overload lookup passed.")
 

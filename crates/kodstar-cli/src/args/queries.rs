@@ -1,247 +1,116 @@
-// Purpose: 조회 명령의 인자·탐색 옵션과 동작·예시 안내.
-// Pattern: Simple Module.
-// Usage: 최상위 CLI 명령 구성이 조회 subcommand를 등록.
-// Related: crates/kodstar-cli/src/args.rs, crates/kodstar-cli/src/args/options.rs.
+// Purpose: 에이전트 검색 동작별 위치 인자와 조회 옵션을 정의한다.
+// Pattern: CLI Schema.
+// Usage: 최상위 명령이 search 그룹을 생성한다.
+// Related: crates/kodstar-cli/src/search.rs, crates/kodstar-cli/src/args/options.rs.
 
 use super::options::{self, flag};
-use clap::{Arg, ArgAction, Command};
-use kodstar_core::{Direction, RelationKind, Settings};
+use crate::search::{ACTIONS, MODES, VIEWS};
+use clap::{Arg, ArgAction, Command, builder::PossibleValuesParser};
+use kodstar_core::{Direction, Evidence, RelationKind};
 
-pub(super) fn commands() -> Vec<Command> {
-    let symbols = base(
-        Command::new("symbols")
-            .about("List definitions in a file")
-            .long_about("List definitions with original names, kinds, scopes, and definition locations in an indexed source file.")
-            .after_long_help("Examples:\n  kodstar symbols src/api.rs\n  kodstar symbols src/api.rs --no-refresh --format json")
-            .arg(options::path("file", true)),
-    );
-    let list = relations(
-        base(
-            Command::new("list")
-                .about("List directly connected files")
-                .long_about("List other files connected by imports, includes, or object relationships, with direction, kinds, \
-                    and counts. Both incoming and outgoing connections are included by default. Same-file \
-                    relationships are excluded; this is a direct file query, not recursive traversal.")
-                .after_long_help("Examples:\n  kodstar list src/api.rs\n  kodstar list src/api.rs --direction out --relation imports")
-                .arg(options::path("file", true)),
-        ),
-        "list",
-    );
-    let search = base(
-        Command::new("search")
-            .about("Find object definitions by name")
-            .long_about("Find definitions by exact name or prefix using language-specific name rules. Use --ranked to \
-                match words in identifiers, qualified names and paths, then show direct relationships for up to \
-                eight leading definitions. Definitions stay distinct by language, scope, and location.")
-            .after_long_help("Examples:\n  kodstar search target\n  kodstar search Service --prefix --format json\n  kodstar search StoreOrder --ranked")
-            .arg(Arg::new("name").required(true)
-                .help("Definition name, prefix or words"))
-            .arg(flag("prefix", "Match a name prefix"))
-            .arg(flag("ranked", "Rank definitions and show direct relationships").conflicts_with("prefix"))
-            .arg(visited_limit().requires("ranked")
-                .help("Maximum matching definitions scored (0 for unlimited)")
-                .long_help("Limit how many definitions with at least one matching word or word prefix are scored by ranked search. A value of 0 removes this bound.")),
-    );
-    let overview = base(
-        Command::new("overview")
-            .about("Summarize project structure and important dependencies")
-            .long_about("List source directories, connections across directories and package boundaries, objects with many \
-                distinct users, and groups of files that participate in import cycles. Use a single index generation and resolved \
-                internal relationships. File, relationship and output bounds can produce a partial report.")
-            .after_long_help("Examples:\n  kodstar overview\n  kodstar overview --no-refresh --format jsonl")
-            .arg(visited_limit().help("Maximum indexed files examined; 0 removes this bound")
-                .long_help("Limit the indexed files included in the report. The memory budget can further limit files and relationships.")),
-    );
-    let mut commands = vec![symbols, list, search, overview];
-    for (name, about, details, examples) in [
-        (
-            "related",
-            "Show incoming and outgoing relationships",
-            "Show relationships in both directions by default, preserving incoming versus outgoing labels. \
-                Default depth is 1. Transitive both-direction queries combine separate incoming and outgoing \
-                reachability rather than changing direction at each step.",
-            "Examples:\n  kodstar related src/api.rs caller\n  kodstar related src/api.rs Service --members --depth 3",
-        ),
-        (
-            "deps",
-            "Show outgoing dependencies",
-            "Show dependencies leaving the selected symbol. Only the out direction is accepted; default depth \
-                is 1. Use --relation to filter kinds or --transitive to follow further dependencies within the \
-                configured limits.",
-            "Examples:\n  kodstar deps src/api.rs caller\n  kodstar deps src/api.rs caller --relation calls --sites",
-        ),
-        (
-            "refs",
-            "Show incoming references",
-            "Show references entering the selected symbol. Only the in direction is accepted; default depth \
-                is 1. Use --sites for individual use locations or --transitive for callers further upstream.",
-            "Examples:\n  kodstar refs src/api.rs target --sites\n  kodstar refs src/api.rs target --transitive --format json",
-        ),
-        (
-            "explain",
-            "Explain definitions and relationship evidence",
-            "Show definition information and direct relationship evidence, including use locations, \
-                resolution rules, candidates, and unresolved reasons. Ambiguous symbol selections require a \
-                qualified name or --at; the first match is not silently chosen.",
-            "Examples:\n  kodstar explain src/api.rs caller\n  kodstar explain src/api.rs Service::run --at 24:1",
-        ),
-    ] {
-        let command = options::location(base(
-            Command::new(name)
-                .about(about)
-                .long_about(details)
-                .after_long_help(examples)
-                .arg(options::path("file", true))
-                .arg(symbol(true)),
-        ));
-        let command = command.arg(flag("members", "Include owned members as traversal seeds")
-            .long_help("Include members owned by the selected type or class as additional relationship seeds. Without \
-                this flag, start from the selected symbol alone."));
-        let command = if name == "explain" {
-            command
-        } else {
-            relations(command, name)
+pub(super) fn group() -> Command {
+    let actions = ACTIONS.iter().map(|&action| {
+        let (help, example) = match action {
+            "map" => ("Map modules, dependencies, hubs and import cycles", "map"),
+            "find" => ("Find definitions by name. Multiple words use ranked search", "find checkout"),
+            "inspect" => ("List definitions in a file or follow links of a named symbol", "inspect src/api.rs checkout"),
+            "trace" => ("Trace a shortest static path between file::name selectors", "trace src/api.rs::checkout src/db.rs::save"),
+            "impact" => ("Find direct and indirect users of a file or a definition and its members", "impact src/api.rs checkout"),
+            "unused" => ("Review internal functions with no known use from outside the set. Dynamic calls may be missing", "unused"),
+            "status" => ("Check project freshness and analysis coverage", "status"),
+            _ => unreachable!(),
         };
-        let command = if name == "explain" {
-            command
-        } else {
-            traversal(command)
-        };
-        commands.push(command.arg(flag("sites", "Show individual use locations")));
+        Command::new(action).about(help)
+            .long_about(format!("{help}. Saved edits refresh automatically. Use --no-refresh for a saved snapshot."))
+            .after_long_help(format!("Examples:\n  kodstar search {example}\n  kodstar search {example} --no-refresh"))
+            .defer(arguments)
+    });
+
+    Command::new("search").about("Explore the saved project graph")
+        .long_about("Start with map, locate definitions with find, then inspect links, trace paths or estimate impact. Review unused candidates before removing code.")
+        .after_long_help("Examples:\n  kodstar search map\n  kodstar search find checkout")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommands(actions)
+}
+
+fn arguments(cmd: Command) -> Command {
+    let mut cmd = options::format(options::refresh(options::project(cmd, true)));
+    if cmd.get_name() == "status" {
+        return cmd;
     }
-    commands.push(
-        traversal(relations(
-            options::location(base(
-                Command::new("impact")
-                    .about("Find incoming static impact candidates")
-                    .long_about("Find upstream static impact candidates for a file or a selected definition. Traversal follows incoming relationships without a default depth bound. Output and visited-node limits still apply.")
-                    .after_long_help("Examples:\n  kodstar impact src/api.rs target --depth 3\n  kodstar impact src/api.rs --format json")
-                    .arg(options::path("file", true))
-                    .arg(symbol(false)),
-            )),
-            "impact",
-        ))
-        .arg(flag("sites", "Show individual use locations")),
-    );
-    commands.push(
-        traversal(relations(
-            base(
-                Command::new("path")
-                    .about("Find a shortest directed relationship path")
-                    .long_about("Find one shortest directed path between two file::qualified-name selectors using the selected \
-                        directions and relationship filters. Both directions are allowed by default, with no default \
-                        depth bound; result and visited-node limits still apply. --undirected allows a direction change \
-                        between hops while showing each edge's actual direction. Preserve :: inside a qualified symbol name.")
-                    .after_long_help("Examples:\n  kodstar path src/api.rs::caller src/db.rs::save\n  kodstar path src/api.rs::caller src/db.rs::other --undirected --relation calls")
-                    .arg(flag("undirected", "Allow direction changes between hops").conflicts_with("direction"))
-                    .arg(Arg::new("from").required(true)
-                        .help("Start selector: file::qualified-name; file is relative to the current directory or absolute"))
-                    .arg(Arg::new("to").required(true)
-                        .help("Destination selector: file::qualified-name; file is relative to the current directory or absolute")),
-            ),
-            "path",
-        ))
-        .arg(flag("sites", "Show individual use locations")),
-    );
-    commands
-}
-
-fn base(command: Command) -> Command {
-    let details = command
-        .get_long_about()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    let command = command.long_about(format!("{details}\n\nCheck for changes and update the index before reading. Use --no-refresh to read the saved index."));
-    options::format(options::limits(options::refresh(options::project(
-        command, true,
-    ))))
-}
-
-fn relations(command: Command, name: &str) -> Command {
-    let out_only = name == "deps";
-    let in_only = matches!(name, "refs" | "impact");
-    let direction = Arg::new("direction")
-        .long("direction")
-        .help(if out_only {
-            "Relationship direction: out (default and only choice)"
-        } else if in_only {
-            "Relationship direction: in (default and only choice)"
-        } else {
-            "Relationship direction: in, out, or both (default)"
-        })
-        .value_parser(move |value: &str| {
-            let direction: Direction = value
-                .parse()
-                .map_err(|error: kodstar_core::Error| error.to_string())?;
-            if out_only && direction != Direction::Out
-                || in_only && direction != Direction::In
-                || direction == Direction::Undirected
-            {
-                return Err("direction conflicts with this command".to_owned());
+    cmd = options::limits(cmd)
+        .arg(Arg::new("max-nodes").long("max-nodes").value_parser(clap::value_parser!(usize))
+            .help("Maximum items examined for traversal, ranking, map or unused. Zero disables the node cap"));
+    match cmd.get_name() {
+        "find" => {
+            return cmd
+                .arg(
+                    Arg::new("name")
+                        .required(true)
+                        .help("Identifier or quoted keywords"),
+                )
+                .arg(
+                    Arg::new("mode")
+                        .long("mode")
+                        .value_parser(PossibleValuesParser::new(MODES.iter().copied()))
+                        .help("Select exact, prefix or ranked matching"),
+                );
+        }
+        "map" | "unused" => return cmd,
+        "trace" => {
+            cmd = cmd
+                .arg(Arg::new("from").required(true).help("Start file::name"))
+                .arg(Arg::new("to").required(true).help("End file::name"))
+        }
+        _ => {
+            cmd =
+                options::location(cmd.arg(options::path("file", true)).arg(
+                    Arg::new("name").help("Qualified name from find. Omit to select the file"),
+                ));
+            if cmd.get_name() == "inspect" {
+                cmd = cmd.arg(Arg::new("view").long("view").value_parser(PossibleValuesParser::new(VIEWS.iter().copied()))
+                    .help("Use files for connected files, explain for symbol evidence, or flow for function, state or contract dependencies"))
+                    .arg(flag("members", "Include owned members"));
             }
-            Ok(direction)
-        });
-    command
-        .arg(direction)
-        .arg(
-            Arg::new("relation")
-                .long("relation")
-                .action(ArgAction::Append)
-                .help("Filter by relationship kind; repeat to include multiple kinds")
-                .long_help(format!("Include the union of the requested relationship kinds. Available kinds: {}. Omit this option to \
-                    use the command's default relationship selection.", RelationKind::ALL.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(", ")))
-                .value_parser(clap::value_parser!(RelationKind)),
-        )
-        .arg(flag(
-            "include-candidates",
-            "Include ambiguous and candidate relationships",
-        ).long_help("Include candidate and ambiguous relationships alongside resolved ones. \
-            Default relationship queries select resolved results. This does not turn candidates \
-            into confirmed targets; use explain to inspect unresolved evidence."))
-        .arg(flag("include-external", "Include external targets")
-            .long_help("Include external package, module, or symbol targets where the query supports them. \
-                Default relationship queries select internal targets. Resolution filters still apply."))
-}
-
-fn traversal(command: Command) -> Command {
-    let depth = if matches!(command.get_name(), "impact" | "path") {
-        "unbounded"
-    } else {
-        "1"
-    };
-    command
-        .arg(
-            Arg::new("depth")
-                .long("depth")
-                .help("Maximum traversal depth; positive integer, conflicts with --transitive")
-                .long_help(format!("Maximum relationship depth from the selected seeds. Default for this command: {depth}. This does \
-                    not replace output-row or visited-node limits. Conflicts with --transitive."))
-                .value_parser(clap::value_parser!(std::num::NonZeroUsize))
-                .conflicts_with("transitive"),
-        )
-        .arg(flag("transitive", "Traverse without a depth bound")
-            .long_help("Remove the depth bound while retaining the output-row and visited-node limits. Conflicts with --depth."))
-        .arg(visited_limit())
-}
-
-fn visited_limit() -> Arg {
-    Arg::new("max-nodes")
-        .long("max-nodes")
-        .value_parser(clap::value_parser!(usize))
-        .help("Maximum visited objects; 0 removes this bound")
-        .long_help(format!("Limit visited objects separately from output rows and depth. Built-in default: {}; TOML \
-            configuration can override it. A value of 0 removes this bound; traversal still uses its \
-            remaining limits.", Settings::default().max_nodes))
-}
-
-fn symbol(required: bool) -> Arg {
-    let optional = if required {
-        ""
-    } else {
-        " Omitting the name selects the file's definitions."
-    };
-    Arg::new("name").required(required)
-        .help("Symbol name; use a qualified name or --at to disambiguate")
-        .long_help(format!("Original symbol name or owner-qualified name in the selected file, for example Service::run. If \
-            several definitions match, select a qualified name or its definition position with --at.{optional}"))
+        }
+    }
+    if cmd.get_name() != "impact" {
+        cmd = cmd.arg(
+            Arg::new("direction")
+                .long("direction")
+                .value_parser(clap::value_parser!(Direction))
+                .help("in for callers, out for dependencies, both by default. Trace also accepts undirected"),
+        );
+    }
+    if cmd.get_name() == "inspect" {
+        cmd = cmd.arg(
+            flag(
+                "transitive",
+                "Follow indirect links within visit and output limits",
+            )
+            .conflicts_with("depth"),
+        );
+    }
+    cmd.arg(
+        Arg::new("relation")
+            .long("relation")
+            .action(ArgAction::Append)
+            .value_parser(clap::value_parser!(RelationKind))
+            .help("Filter links by kind, e.g. calls. Repeat for a union"),
+    )
+    .arg(
+        Arg::new("evidence")
+            .long("evidence")
+            .value_parser(clap::value_parser!(Evidence))
+            .help("standard includes inferred links, strict keeps resolved links, all adds candidates"),
+    )
+    .arg(flag("include-external", "Include external targets"))
+    .arg(flag("sites", "Separate use sites"))
+    .arg(
+        Arg::new("depth")
+            .long("depth")
+            .value_parser(clap::value_parser!(std::num::NonZeroUsize))
+            .help("Positive hop limit. Inspect defaults to one, trace and impact follow indirect links"),
+    )
 }

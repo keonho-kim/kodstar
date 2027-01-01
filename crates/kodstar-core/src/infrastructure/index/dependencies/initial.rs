@@ -1,6 +1,6 @@
 // Purpose: 최초 분석의 조회 근거를 제한된 버퍼에서 정렬해 사전과 페이지에 전달.
 // Pattern: Bounded Batch.
-// Usage: 해석 저널이 입력 순서로 추가하며 초과 시 기존 SQL 저널로 전부 이관.
+// Usage: Journals transfer supported batches to sorted runs or replay them for SQL readers.
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/journal.rs, crates/kodstar-core/src/infrastructure/index/dependencies/publication.rs.
 
 use crate::domain::{cancellation::Cancellation, diagnostics::Result};
@@ -120,6 +120,15 @@ impl Initial {
         self.text.push_str(key);
         self.text.push('\0');
         true
+    }
+
+    // The run format has a smaller key bound than the in-memory sorter.
+    // Validate all earlier rows before transferring ownership or sorting.
+    pub(super) fn stream_token(&self, max_key: usize) -> Option<&Cancellation> {
+        self.entries
+            .iter()
+            .all(|entry| entry.file > 0 && entry.fact > 0 && usize::from(entry.len) <= max_key)
+            .then_some(&self.cancel)
     }
 
     pub(super) fn replay(

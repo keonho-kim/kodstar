@@ -13,7 +13,15 @@ mod domain;
 mod infrastructure;
 
 /// Engine build version, available without opening a project or initializing resources.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+// Public alpha tags join the date suffix directly to the patch number.
+pub const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_PATCH"),
+    env!("CARGO_PKG_VERSION_PRE")
+);
 
 pub use application::analysis::InitOptions;
 pub use application::cache::CacheRequest;
@@ -27,10 +35,11 @@ pub use application::workspace::{
 pub use domain::cancellation::Cancellation;
 pub use domain::diagnostics::{Error, ErrorKind, Result};
 pub use domain::languages::Language;
-pub use domain::query::{Depth, Limit, Query, QueryOptions, Refresh, Selector};
+pub use domain::query::{Depth, Evidence, Limit, Query, QueryOptions, Refresh, Selector};
 pub use domain::relations::{Direction, RELATION_REGISTRY_VERSION, RelationKind};
 pub use domain::results::{
-    InitReport, OverviewRow, Progress, QueryMetadata, QueryRow, QuerySink, QuerySummary,
-    Relationship,
+    InitReport, MacroEffect, OverviewRow, Progress, QueryMetadata, QueryRow, QuerySink,
+    QuerySummary, Relationship,
 };
+pub use domain::source::validate_project_path;
 pub use domain::symbols::Symbol;

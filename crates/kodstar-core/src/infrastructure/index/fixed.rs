@@ -47,6 +47,7 @@ impl<'conn> Budget<'conn> {
             budget: Rc::clone(self),
             statement: RefCell::new(statement),
             bytes: Cell::new(bytes),
+            measured: Cell::new(false),
         })
     }
 }
@@ -55,6 +56,7 @@ pub(crate) struct Plan<'conn> {
     budget: Rc<Budget<'conn>>,
     statement: RefCell<Statement<'conn>>,
     bytes: Cell<usize>,
+    measured: Cell<bool>,
 }
 
 impl<'conn> Plan<'conn> {
@@ -62,7 +64,7 @@ impl<'conn> Plan<'conn> {
         self.statement.borrow()
     }
 
-    // Only integer/NULL batches may retain bindings between rows.
+    // The owner bounds retained rows and their payloads until execution.
     pub(super) fn bind_row(
         &mut self,
         offset: usize,
@@ -87,6 +89,14 @@ impl<'conn> Plan<'conn> {
         // A failed step can also recompile. Account for that change and release
         // the bound values even when propagating the original SQLite error.
         statement.clear_bindings();
+        // Fixed plans retain no bound values. SQLite walks all VM instructions
+        // for MEMUSED. Charge a new VM after first execution or recompilation.
+        if statement.reset_status(StatementStatus::RePrepare) == 0
+            && self.measured.replace(true)
+            && result.is_ok()
+        {
+            return Ok(result?);
+        }
         let bytes = statement.get_status(StatementStatus::MemUsed) as usize;
         let prior = self.bytes.replace(bytes);
         let total = self

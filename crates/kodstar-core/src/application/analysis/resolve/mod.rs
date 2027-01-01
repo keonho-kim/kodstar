@@ -13,13 +13,15 @@ mod catalog;
 mod cxx;
 mod dispatch;
 mod ejs;
+mod erlang;
 mod external_scopes;
 mod facts;
 mod field_types;
 mod go;
 mod http;
 mod identities;
-pub(super) mod indexed_paths;
+pub(in crate::application) mod indexed_paths;
+mod injection;
 mod inputs;
 mod java;
 mod javascript;
@@ -31,6 +33,7 @@ mod members;
 mod modules;
 mod namespaces;
 mod owners;
+mod paths;
 mod php;
 mod preparation;
 mod prepared;
@@ -45,6 +48,7 @@ mod rust;
 mod scala;
 mod scope_imports;
 mod scopes;
+mod semantic;
 mod sets;
 mod source_quality;
 mod swift;
@@ -77,12 +81,13 @@ struct Binding {
     position: usize,
 }
 
-pub(crate) fn run(
+pub(super) fn run(
     database: &rusqlite::Connection,
     cancel: &Cancellation,
     selection: super::incremental::Resolution,
     progress: &mut dyn FnMut(&crate::domain::results::Progress) -> Result<()>,
     jobs: usize,
+    selected: &crate::application::workspace::SelectedProject,
 ) -> Result<Option<crate::infrastructure::index::links::Counts>> {
     let _span = tracing::info_span!("resolve").entered();
     progress(&crate::domain::results::Progress::phase("resolve_prepare"))?;
@@ -104,16 +109,17 @@ pub(crate) fn run(
     }
     preparation::scratch(connection)?;
     ejs::diagnostics(connection)?;
+    erlang::prepare(connection, cancel)?;
     let mut prepared = prepared::Prepared::new(database)?;
     {
         let _span = tracing::info_span!("prepare_lookup").entered();
         preparation::run(connection, cancel, &mut prepared, all)?;
     }
-    http::routes::prepare(connection, cancel, &prepared)?;
     cxx::macros::diagnostics(
         connection,
         prepared.native_macros,
         prepared.directives.as_deref(),
+        selected,
         cancel,
     )?;
     prepared.prepare_quality(connection, cancel)?;
@@ -125,6 +131,7 @@ pub(crate) fn run(
     if lisp {
         connection.execute_batch(lisp::PACKAGES)?;
     }
+    http::routes::prepare(connection, cancel, &prepared)?;
     let merged: bool =
         connection.cached_row("SELECT EXISTS(SELECT 1 FROM symbol_aliases)", [], |r| {
             r.get(0)
@@ -142,14 +149,11 @@ pub(crate) fn run(
     )?;
     // Drop the scope graph and fixed statements before writing index pages.
     let edges = prepared.buffer.take().map(std::cell::RefCell::into_inner);
-    publication::flush(
-        connection,
-        all,
-        prepared.finish(connection),
-        edges,
-        jobs,
-        cancel,
-    )?;
+    let journal = prepared.finish(connection);
+    if all && jobs > 1 && edges.is_some() {
+        crate::infrastructure::memory::release_unused();
+    }
+    publication::flush(connection, all, journal, edges, jobs, cancel)?;
 
     // Dispatch and Go method-set inference only append candidates. They
     // preserve the IDs and coverage of all resolved and missing relations.
@@ -234,11 +238,14 @@ struct Lookup<'conn, 'operation> {
     external_scope_id: usize,
     scope_sequence: usize,
     external_present: bool,
+    getattr_shadowed: bool,
+    allocation: bool,
     pending_external: smallvec::SmallVec<[String; 2]>,
     reason: Option<&'static str>,
     rule: &'static str,
     source_override: Option<i64>,
     forwarded_from: Option<(i64, bool)>,
+    jump: Option<paths::Jump>,
     position: Option<usize>,
     expression_atom: Option<i64>,
     member_depth: usize,
@@ -286,11 +293,14 @@ impl<'conn, 'operation> Lookup<'conn, 'operation> {
             external_scope_id: 0,
             scope_sequence: 0,
             external_present: false,
+            getattr_shadowed: false,
+            allocation: false,
             pending_external: Default::default(),
             reason: None,
             rule: "lexical_binding",
             source_override: None,
             forwarded_from: None,
+            jump: None,
             position: None,
             expression_atom: None,
             member_depth: 0,

@@ -190,9 +190,13 @@ pub(crate) fn build_indexes(c: &Connection) -> Result<()> {
 }
 
 pub(crate) fn begin_load(c: &Connection, cache: usize, deferred: bool) -> Result<()> {
-    // One scanner and one writer share the three cache reservations. Leave
-    // one for the scanner and a quarter of one for temporary pages.
-    let kib = cache.min(8 << 20) * 7 / (4 * 1024);
+    // Deferred indexes make the main load sequential. Do not retain random
+    // access capacity through a second set of sort and publication buffers.
+    let kib = if deferred {
+        cache.min(3 << 20) / 1024
+    } else {
+        cache.min(8 << 20) * 7 / (4 * 1024)
+    };
     c.pragma_update(Some("main"), "cache_size", -(kib as i64))?;
     if deferred {
         if c.is_autocommit() {
@@ -220,7 +224,7 @@ pub(crate) fn begin_load(c: &Connection, cache: usize, deferred: bool) -> Result
 pub(crate) fn finish_load(c: &Connection, cache: usize) -> Result<()> {
     // The bulk insert cache is no longer needed. SQLite also uses the main
     // cache target to size each sorter for secondary indexes and publication.
-    let kib = cache.min(4 << 20) / 1024;
+    let kib = cache.min(2 << 20) / 1024;
     c.pragma_update(Some("main"), "cache_size", -(kib as i64))?;
     c.release_memory()
 }

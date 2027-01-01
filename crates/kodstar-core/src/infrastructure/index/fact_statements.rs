@@ -12,6 +12,7 @@ use std::rc::Rc;
 const BATCH_ROWS: usize = 16;
 const SCOPE: &str = "INSERT INTO scopes(file_id,local_id,parent,start_byte,end_byte)";
 const BIND: &str = "INSERT INTO bindings_rows(file_id,scope_id,name,name_key,target_local,module_name,imported_name,type_name,kind,start_byte,end_byte,namespace)";
+const PROGRAM: &str = "INSERT INTO program_ir(file_id,local_id,body)";
 const USAGE: &str = "INSERT INTO facts_rows(file_id,source_id,scope_id,expression,relation,condition,type_only,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)";
 
 pub(super) struct Statements<'conn> {
@@ -19,6 +20,7 @@ pub(super) struct Statements<'conn> {
     pub(super) scope: Insert<'conn>,
     pub(super) definition: Plan<'conn>,
     pub(super) binding: Insert<'conn>,
+    program: Insert<'conn>,
     pub(super) usage: Insert<'conn>,
     pub(super) ordinal: Plan<'conn>,
     pub(super) local_symbol: Plan<'conn>,
@@ -42,6 +44,7 @@ impl<'conn> Statements<'conn> {
             definition: budget.prepare("INSERT INTO symbols_rows(file_id,local_id,scope_id,syntax_key,name,name_key,syntax_qualified_name,syntax_kind,signature,condition,owner_id,exported,start_byte,end_byte,line,column_byte,end_line,end_column_byte,language)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)")?,
             binding: Insert::new(&budget, BIND, 12)?,
+            program: Insert::new(&budget,PROGRAM,3)?,
             usage: Insert::new(&budget, USAGE, 14)?,
             ordinal: budget.prepare("SELECT COUNT(*) FROM symbols_rows
             WHERE file_id=?1 AND qualified_id=?2 AND kind_value=?3 AND signature=?4 AND condition IS ?5")?,
@@ -77,14 +80,32 @@ impl<'conn> Statements<'conn> {
         }
         let scope = self.scope.prepare_batch(&self.budget)?;
         let binding = self.binding.prepare_batch(&self.budget)?;
+        let program = self.program.prepare_batch(&self.budget)?;
         let usage = self.usage.prepare_batch(&self.budget)?;
         if self.remaining() >= self.budget.limit.div_ceil(2) {
             self.scope.batch = Some(scope);
             self.binding.batch = Some(binding);
+            self.program.batch = Some(program);
             self.usage.batch = Some(usage);
             return Ok(true);
         }
         Ok(false)
+    }
+
+    pub(super) fn insert_program(
+        &mut self,
+        file: i64,
+        owner: u32,
+        body: &[u8],
+        grouped: bool,
+    ) -> Result<()> {
+        // Scope and binding batches contain integers. A program also holds
+        // a blob, so reserve at most one equal share of the free budget.
+        let batch = grouped && body.len() <= self.remaining() / BATCH_ROWS;
+        if !batch {
+            self.program.flush()?;
+        }
+        self.program.push(params![file, owner, body], batch)
     }
 
     pub(super) fn insert_scope(&mut self, file: i64, scope: &Scope, grouped: bool) -> Result<()> {
@@ -101,6 +122,7 @@ impl<'conn> Statements<'conn> {
     }
 
     pub(super) fn flush(&mut self) -> Result<()> {
+        self.program.flush()?;
         self.binding.flush()?;
         self.usage.flush()
     }

@@ -89,7 +89,7 @@ impl Lookup<'_, '_> {
     }
 }
 
-fn package_name(raw: &str) -> Option<(&str, String)> {
+pub(in crate::application::analysis::resolve) fn package_name(raw: &str) -> Option<(&str, String)> {
     let end = if raw.starts_with('@') {
         let scope = raw.find('/')?;
         raw[scope + 1..]

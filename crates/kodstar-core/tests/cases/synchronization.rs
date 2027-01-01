@@ -96,7 +96,11 @@ fn partial_synchronization_keeps_diagnostics_recovery_and_cleanup_usable() -> Te
     assert!(recovered.summary.ok_or("summary")?.complete);
     project.write("main.rs", "fn broken( {")?;
     project.cleanup(CacheRequest::Clean { all: false })?;
-    assert!(!std::path::Path::new(&first.cache).exists());
+    assert!(
+        !std::path::Path::new(&first.cache)
+            .join("index.sqlite")
+            .exists()
+    );
     Ok(())
 }
 

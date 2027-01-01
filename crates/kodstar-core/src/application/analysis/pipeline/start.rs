@@ -49,6 +49,7 @@ pub(super) fn file(
             [path_bytes(&record.path)],
             |r| r.get(0),
         )?;
+        c.cached_execute("DELETE FROM program_ir WHERE file_id=?1", [id])?;
         granular = index::body_reuse::prepare(c, id, budget)?;
         c.execute(
             "INSERT OR IGNORE INTO body_files(id,granular) VALUES(?1,?2)",
@@ -57,12 +58,12 @@ pub(super) fn file(
         if !granular {
             c.execute(
                 "INSERT OR IGNORE INTO affected_facts SELECT id FROM facts WHERE file_id=?1
-                AND relation IN ('calls','references','dispatch_candidate')",
+                AND relation IN ('calls','references','indirect_call','dispatch_candidate')",
                 [id],
             )?;
             index::statistics::delta::remember_file(c, id)?;
             index::relations::clear_bodies(c, id, false)?;
-            c.execute("DELETE FROM facts WHERE file_id=?1 AND relation IN ('calls','references','dispatch_candidate')", [id])?;
+            c.execute("DELETE FROM facts WHERE file_id=?1 AND relation IN ('calls','references','indirect_call','dispatch_candidate')", [id])?;
         }
         id
     } else {

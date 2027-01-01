@@ -164,6 +164,9 @@ impl Index {
         })
     }
 
+    pub(in crate::application::analysis::resolve) fn is_function(&self, id: i64) -> Result<bool> {
+        Ok(self.symbol(id)?.kind.as_ref() == "function")
+    }
     pub(in crate::application::analysis::resolve) fn is_type(
         &self,
         id: i64,

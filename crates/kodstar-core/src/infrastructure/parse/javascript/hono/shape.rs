@@ -7,16 +7,7 @@ use crate::domain::web::{self, App};
 use crate::infrastructure::parse::text;
 use tree_sitter::Node;
 
-pub(super) fn literal(node: Node<'_>, source: &[u8]) -> Option<String> {
-    if !matches!(node.kind(), "string" | "template_string") {
-        return None;
-    }
-    let value = text(node, source);
-    if value.len() < 2 || value.contains('\\') || value.contains("${") {
-        return None;
-    }
-    Some(value[1..value.len() - 1].into())
-}
+use crate::infrastructure::parse::literals::literal;
 
 pub(super) fn call<'a, 'b>(
     node: Node<'a>,
@@ -70,7 +61,7 @@ pub(super) fn app(node: Node<'_>, source: &[u8], depth: usize) -> Option<App> {
             let (receiver, method, arguments) = call(node, source)?;
             let mut result = app(receiver, source, depth + 1)?;
             if method == "basePath" {
-                let prefix = literal(arguments.named_child(0)?, source)?;
+                let prefix = literal(arguments.named_child(0)?, source, 0)?;
                 result.prefix = web::join(&result.prefix, &prefix)?;
             } else if web::method(method).is_none() && !matches!(method, "route" | "use") {
                 return None;
@@ -85,7 +76,7 @@ pub(super) fn route(node: Node<'_>, source: &[u8]) -> Option<(App, String, Strin
     let (receiver, method, arguments) = call(node, source)?;
     if method == "use" {
         let first = arguments.named_child(0)?;
-        let (path, skip) = if let Some(path) = literal(first, source) {
+        let (path, skip) = if let Some(path) = literal(first, source, 0) {
             (if path == "*" { "/*".into() } else { path }, 1)
         } else if arguments.named_child_count() == 1
             || matches!(first.kind(), "arrow_function" | "function_expression")
@@ -96,9 +87,14 @@ pub(super) fn route(node: Node<'_>, source: &[u8]) -> Option<(App, String, Strin
         };
         return Some((app(receiver, source, 0)?, "USE".into(), path, skip));
     }
+    // A path without a handler cannot register a route. In particular,
+    // Map.get(key) should not trigger constant propagation over key's scope.
+    if arguments.named_child_count() < 2 {
+        return None;
+    }
     let (method, path, first) = if method == "on" {
         (
-            web::method(&literal(arguments.named_child(0)?, source)?)?,
+            web::method(&literal(arguments.named_child(0)?, source, 0)?)?,
             arguments.named_child(1)?,
             2,
         )
@@ -108,7 +104,7 @@ pub(super) fn route(node: Node<'_>, source: &[u8]) -> Option<(App, String, Strin
     Some((
         app(receiver, source, 0)?,
         method.into(),
-        literal(path, source)
+        literal(path, source, 0)
             .map(|p| if p == "*" { "/*".into() } else { p })
             .unwrap_or_else(|| "<dynamic>".into()),
         first,

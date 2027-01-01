@@ -11,7 +11,6 @@ use crate::domain::{
     diagnostics::Result,
     facts::{Binding, Fact},
     languages::Language,
-    relations::RelationKind,
     web::{Mount, Route},
 };
 use crate::infrastructure::parse::{Context, Extractor, span, text};
@@ -86,9 +85,9 @@ impl Extractor<'_> {
                 arguments
                     .named_child(1)
                     .and_then(|n| shape::app(n, self.source, 0)),
-                arguments
-                    .named_child(0)
-                    .and_then(|n| shape::literal(n, self.source)),
+                arguments.named_child(0).and_then(|n| {
+                    crate::infrastructure::parse::literals::literal(n, self.source, 0)
+                }),
             )
         {
             self.hono_metadata(
@@ -128,7 +127,11 @@ impl Extractor<'_> {
                 continue;
             }
             let route = Route {
-                app: app.clone(),
+                app: self
+                    .framework
+                    .router(&app.name, node, self.source)
+                    .is_none()
+                    .then(|| app.clone()),
                 method: method.clone(),
                 path: path.clone(),
                 handler: matches!(handler.kind(), "identifier" | "member_expression")
@@ -136,7 +139,7 @@ impl Extractor<'_> {
                     .transpose()?,
                 last: index + 1 == arguments.named_child_count(),
             };
-            self.hono_registration(route, None, context.scope, context.source, handler)?;
+            self.route_registration(route, None, context.scope, context.source, handler)?;
         }
         Ok(())
     }
@@ -161,34 +164,6 @@ impl Extractor<'_> {
             type_name: None,
             kind,
             span: span(node),
-        }))
-    }
-
-    fn hono_registration(
-        &mut self,
-        route: Route,
-        target: Option<u32>,
-        scope: u32,
-        source: u32,
-        node: Node<'_>,
-    ) -> Result<()> {
-        let expression = format!("{} {}", route.method, route.path);
-        self.hono_metadata(
-            "hono_route",
-            "@hono-route",
-            encode(&route)?,
-            target,
-            scope,
-            node,
-        )?;
-        (self.emit)(Fact::Use(crate::domain::facts::SyntaxUse {
-            source,
-            scope,
-            expression,
-            relation: RelationKind::Handles,
-            span: span(node),
-            condition: None,
-            type_only: false,
         }))
     }
 }

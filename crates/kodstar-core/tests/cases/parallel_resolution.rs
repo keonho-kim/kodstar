@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/tests/support/snapshot.rs, crates/kodstar-core/src/application/analysis/resolve/facts.rs.
 
 use crate::support::{Project, TestResult, relationships, selector, snapshot::normalized_index};
-use kodstar_core::{Cancellation, Engine, ErrorKind, InitOptions, Query};
+use kodstar_core::{Cancellation, ErrorKind, InitOptions, Query};
 
 #[test]
 fn cancelled_resolution_preserves_the_previous_graph_and_retry_matches_one_worker() -> TestResult {
@@ -45,19 +45,7 @@ fn cancelled_resolution_preserves_the_previous_graph_and_retry_matches_one_worke
         "#include \"api.h\"\nvoid other(void) { TASK(); run(); }\n",
     )?;
 
-    // Keep source paths identical for logical symbol identities without
-    // replacing the generation that the cancelled update must preserve.
     let mut options = project.options();
-    options.overrides.jobs = Some(1);
-    let serial = Engine::new(project.directory.join("serial"))?.init(
-        &options,
-        InitOptions::default(),
-        &Cancellation::default(),
-        &mut |_| Ok(()),
-    )?;
-    assert_eq!(serial.workers, 1);
-    assert!(serial.coverage.relationships >= 4200);
-
     options.overrides.jobs = Some(2);
     let full = InitOptions {
         full: true,
@@ -94,11 +82,23 @@ fn cancelled_resolution_preserves_the_previous_graph_and_retry_matches_one_worke
     assert_eq!(prior.len(), 1);
     assert_eq!(prior[0].target.as_ref().ok_or("callee")?.name, "original");
 
-    let retry = project
-        .engine
-        .init(&options, full, &Cancellation::default(), &mut |_| Ok(()))?;
+    let retry = project.engine.init(
+        &options,
+        full.clone(),
+        &Cancellation::default(),
+        &mut |_| Ok(()),
+    )?;
     assert_eq!(retry.workers, 2);
     assert_eq!(retry.generation, previous.generation + 1);
-    assert_eq!(normalized_index(&retry)?, normalized_index(&serial)?);
+    // Changing HOME no longer creates another index for the same root.
+    // Materialize the retry result before rebuilding into the same database.
+    let parallel = normalized_index(&retry)?;
+    options.overrides.jobs = Some(1);
+    let serial = project
+        .engine
+        .init(&options, full, &Cancellation::default(), &mut |_| Ok(()))?;
+    assert_eq!(serial.workers, 1);
+    assert!(serial.coverage.relationships >= 4200);
+    assert_eq!(parallel, normalized_index(&serial)?);
     Ok(())
 }

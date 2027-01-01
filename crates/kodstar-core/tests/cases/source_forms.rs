@@ -36,6 +36,36 @@ fn valid_current_source_forms_keep_their_definitions() -> TestResult {
             "compare",
         ),
         (
+            "allocation.go",
+            "package example\nfunc allocate() *int { return new(3) }\n",
+            "allocate",
+        ),
+        (
+            "declarations.kt",
+            "@file:JvmName(\"Example\") @file:JvmMultifileClass\nclass Options { var limit: Int = 1\n get() = field\n @Deprecated(\"old\") set(value) { field=value } }\nfun dispatch(suspend: Boolean) { if(suspend) return }",
+            "dispatch",
+        ),
+        (
+            "diagnostics.swift",
+            "struct Config {\n #warning(\"Review\")\n var value: Client::ID\n}\nfunc bind() { let p = \\.!; send(action: /Action.run) }",
+            "Config",
+        ),
+        (
+            "modules.java",
+            "import module java.base;\nclass Main { List<String> values; }",
+            "Main",
+        ),
+        (
+            "async.cs",
+            "class Job {\r\n#region run\r\npublic int Work(bool async) => async ? 1 : 0;\r\n#endregion  \r\n}",
+            "Work",
+        ),
+        (
+            "conditional.ts",
+            "interface Render {\n <T extends string>(x:T): T extends string ? R : Promise<R>\n <T extends number>(x:T): R\n}",
+            "Render",
+        ),
+        (
             "available.c",
             "int target(void) { return __builtin_available(macOS 10.12, iOS 5, *) ? 1 : 0; }",
             "target",
@@ -114,7 +144,7 @@ fn valid_current_source_forms_keep_their_definitions() -> TestResult {
         let p = Project::new()?;
         p.write(file, source)?;
         let report = p.build(false)?;
-        if report.coverage.failed_files > 0 {
+        if report.coverage.failed_files > 0 || report.coverage.partial_files > 0 {
             failures.push(format!("rejected {file}"));
         }
         let rows = p.query(Query::Symbols { file: file.into() })?;

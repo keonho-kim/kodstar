@@ -9,6 +9,7 @@ pub(super) mod impact;
 mod memory;
 mod order;
 mod path_neighbors;
+pub(super) mod shortcut;
 #[cfg(test)]
 mod tests;
 mod undirected;
@@ -30,7 +31,13 @@ use crate::domain::results::QuerySummary;
 pub(in crate::application) fn prepare_reader(c: &Connection, query: &crate::Query) -> Result<()> {
     use crate::Query;
     match query {
-        Query::Symbols { .. } | Query::Search { .. } | Query::Overview => return Ok(()),
+        Query::Symbols { .. }
+        | Query::Flow { .. }
+        | Query::Search { .. }
+        | Query::Overview
+        | Query::Unused => {
+            return Ok(());
+        }
         Query::RankedSearch { .. } => c.execute_batch(super::search::ranked::TERMS)?,
         Query::Path { .. } => path_neighbors::prepare(c)?,
         _ => {}
@@ -54,7 +61,7 @@ pub(super) fn setup(connection: &Connection, options: &QueryOptions, explain: bo
     if !prepared(connection)? {
         tables(connection)?;
         views(connection, options, explain)?;
-    } else if explain || options.include_candidates || options.include_external {
+    } else if explain || options.evidence != crate::Evidence::Standard || options.include_external {
         connection.execute_batch("DROP VIEW temp.q_allowed; DROP VIEW temp.q_links;")?;
         views(connection, options, explain)?;
     }
@@ -74,24 +81,23 @@ fn tables(connection: &Connection) -> Result<()> {
         CREATE TEMP TABLE q_frontier(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,file_path BLOB,line INTEGER,column_byte INTEGER,name TEXT,PRIMARY KEY(id,direction));
         CREATE INDEX q_frontier_next ON q_frontier(depth,file_path,line,column_byte,name,direction);
         CREATE TEMP TABLE q_seen(id INTEGER,direction TEXT,depth INTEGER,parent INTEGER,via INTEGER,PRIMARY KEY(id,direction));
-        CREATE TEMP TABLE q_nodes(id INTEGER PRIMARY KEY);
-        CREATE TEMP TABLE q_externals(name TEXT PRIMARY KEY);
         CREATE TEMP TABLE q_relations(name TEXT PRIMARY KEY);")?;
     Ok(())
 }
 
 fn views(connection: &Connection, options: &QueryOptions, explain: bool) -> Result<()> {
-    let links = if !explain && !options.include_candidates && !options.include_external {
-        "resolved_links"
-    } else {
-        "relationships"
-    };
-    let states = if explain {
-        "1"
-    } else if options.include_candidates {
-        "r.resolution IN ('resolved','candidate','ambiguous')"
-    } else {
-        "r.resolution='resolved'"
+    use crate::Evidence;
+    // The default and strict scans seek directly in the indexed projection.
+    // Decoding the evidence blocks is only needed for broader queries.
+    let (links, states) = match (explain, options.evidence, options.include_external) {
+        (true, _, _) => ("relationships", "1"),
+        (false, Evidence::Strict, false) => ("resolved_links", "1"),
+        (false, Evidence::Standard, false) => ("graph_links", "1"),
+        (false, Evidence::Strict, true) => ("relationships", "r.resolution='resolved'"),
+        (false, Evidence::Standard, true) => {
+            ("relationships", "r.resolution IN ('resolved','inferred')")
+        }
+        (false, Evidence::All, _) => ("relationships", "r.resolution<>'unresolved'"),
     };
     let external = if options.include_external || explain {
         "1"

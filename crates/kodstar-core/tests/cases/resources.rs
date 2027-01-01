@@ -121,6 +121,10 @@ fn panicking_progress_rolls_back_and_joins_owned_workers() -> TestResult {
             .any(|row| matches!(row, QueryRow::Symbol(symbol) if symbol.name == "stable"))
     );
     project.cleanup(CacheRequest::Clean { all: false })?;
-    assert!(!std::path::Path::new(&first.cache).exists());
+    assert!(
+        !std::path::Path::new(&first.cache)
+            .join("index.sqlite")
+            .exists()
+    );
     Ok(())
 }

@@ -1,5 +1,5 @@
 {
-  "reason": "Extend native macros, templates, platform declarators, member pointers, conditional calls and raw string handling.",
+  "reason": "Support decltype list initialization and macro-based compound literals in addition to native C++ declarators.",
   "replacements": [
     {
       "before": "\n  externals: $ => [\n    $.raw_string_delimiter,\n    $.raw_string_content,\n  ],\n",
@@ -265,6 +265,18 @@
       "after": "\n    c_config.include(\"../tree-sitter-c/src\");\n    println!(\"cargo:rerun-if-changed=../tree-sitter-c/src/macro_scanner.h\");\n    println!(\"cargo:rerun-if-changed=../tree-sitter-c/src/macro_lookahead.h\");\n    c_config.compile(\"tree-sitter-cpp\");\n",
       "occurrences": 1,
       "file": "bindings/rust/build.rs"
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n  conflicts: $ => [\n    [$._type_declarator, $.sized_type_specifier],\n    [$._type_declarator, $.type_specifier],\n",
+      "after": "\n  conflicts: $ => [\n    [$.parenthesized_type_declarator],\n    [$._type_declarator, $.sized_type_specifier],\n    [$._type_declarator, $.type_specifier],\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        field('type', choice(\n          $._class_name,\n          $.primitive_type,\n          $.sized_type_specifier,\n",
+      "after": "        field('type', choice(\n          $._class_name,\n          $.decltype,\n          $.primitive_type,\n          $.sized_type_specifier,\n",
+      "occurrences": 1
     }
   ]
 }

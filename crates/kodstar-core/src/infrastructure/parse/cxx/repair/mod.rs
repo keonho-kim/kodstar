@@ -3,6 +3,7 @@
 // Usage: 입력 모듈이 원본 또는 조건부 투영의 트리를 전달한다.
 // Related: crates/kodstar-core/src/infrastructure/parse/input/mod.rs, crates/kodstar-core/src/infrastructure/parse/cxx/repair/markers.rs.
 
+mod declaration;
 mod definitions;
 mod discard;
 mod evidence;
@@ -29,7 +30,14 @@ impl ParseSession {
         cancel: &Cancellation,
     ) -> Result<(tree_sitter::Tree, std::borrow::Cow<'src, [u8]>)> {
         let mut prepared = std::borrow::Cow::Borrowed(source);
-        if tree.root_node().has_error() && headers::repair_typedefs(&tree, &mut prepared, cancel)? {
+        let mut changed = false;
+        if tree.root_node().has_error() {
+            changed = headers::repair_typedefs(&tree, &mut prepared, cancel)?;
+            if language == Language::C {
+                changed |= declaration::project(&tree, source, &mut prepared, cancel)?;
+            }
+        }
+        if changed {
             drop(tree);
             tree = self.parse_candidate(grammar, path, &prepared, cancel)?;
         }
@@ -39,6 +47,13 @@ impl ParseSession {
                     && headers::has_macro_functions(&tree, &prepared, cancel)?)
             {
                 break;
+            }
+            if language == Language::C
+                && declaration::project(&tree, source, &mut prepared, cancel)?
+            {
+                drop(tree);
+                tree = self.parse_candidate(grammar, path, &prepared, cancel)?;
+                continue;
             }
             let mut markers =
                 match markers::prepare(&tree, &prepared, source, self.fact_limit / 4, cancel) {
@@ -51,7 +66,8 @@ impl ParseSession {
                             tree = self.parse_candidate(grammar, path, source, cancel)?;
                         }
                         validation::validate_original(&tree, path, source, cancel)?;
-                        self.record_partial(&tree);
+                        // The caller still has conditional recovery available.
+                        // Report only errors in the tree actually extracted.
                         return Ok((tree, std::borrow::Cow::Borrowed(source)));
                     }
                     Err(error) => return Err(error),

@@ -25,7 +25,7 @@ fn missing_sdk_keeps_a_usable_syntax_graph() -> TestResult {
 }
 
 #[test]
-fn recovered_declarations_and_owners_survive_without_confirming_uncertain_calls() -> TestResult {
+fn a_broken_method_preserves_links_between_intact_siblings() -> TestResult {
     let p = Project::new()?;
     p.write("main.ts", "class Service { good() {}\n broken() { const value = ; }\n after() { this.good(); }\n}\nfunction independent() {}\n")?;
     let first = p.build(false)?;
@@ -50,22 +50,30 @@ fn recovered_declarations_and_owners_survive_without_confirming_uncertain_calls(
         .ok_or("after")?;
     assert_eq!(after.qualified_name, "Service::after");
     assert!(!rows.summary.as_ref().ok_or("summary")?.complete);
+    for (name, expected) in [("after", true), ("broken", false), ("independent", true)] {
+        let selected = p.query(Query::Explain {
+            selector: selector("main.ts", name),
+        })?;
+        assert_eq!(
+            selected.summary.as_ref().unwrap().complete,
+            expected,
+            "{name} {:?}",
+            selected.summary
+        );
+        assert_eq!(selected.metadata.unwrap().coverage.partial_files, 1);
+    }
     let edges = candidates(
         &p,
         Query::Related {
             selector: selector("main.ts", "after"),
         },
     )?;
-    assert!(
-        relationships(&edges)
-            .iter()
-            .any(|r| r.target.as_ref().is_some_and(|s| s.name == "good"))
-    );
-    assert!(
-        relationships(&edges)
-            .iter()
-            .all(|r| r.resolution != "resolved")
-    );
+    assert!(relationships(&edges).iter().any(|r| {
+        r.resolution == "resolved"
+            && r.target
+                .as_ref()
+                .is_some_and(|s| s.qualified_name == "Service::good")
+    }));
     assert_eq!(
         normalized_index(&first)?,
         normalized_index(&p.build(true)?)?
@@ -170,7 +178,7 @@ fn candidates(
         &query,
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             limit: Limit::Unlimited,
             ..QueryOptions::default()
         },

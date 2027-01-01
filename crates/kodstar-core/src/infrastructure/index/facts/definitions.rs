@@ -87,7 +87,11 @@ impl FactWriter<'_> {
             .map(|owner| self.local_symbol(context, owner))
             .transpose()?;
         let (name, name_key) = self.name_ids(language, &definition.name)?;
-        let qualified = self.atoms.intern(&definition.qualified_name)?;
+        let qualified = if definition.qualified_name == definition.name {
+            name
+        } else {
+            self.atoms.intern(&definition.qualified_name)?
+        };
         let kind = self.atoms.intern(definition.kind.as_str())?;
         let signature = self.atoms.intern(&definition.signature)?;
         let condition = self.atoms.optional(definition.condition.as_deref())?;

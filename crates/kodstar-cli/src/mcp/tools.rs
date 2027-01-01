@@ -1,242 +1,85 @@
-// Purpose: 검증한 MCP 인자를 코어 명령으로 변환하고 실행 전 확인을 요구한다.
+// Purpose: 검증한 MCP 동작을 공통 엔진 요청에 연결하고 경로와 승인을 확인한다.
 // Pattern: Boundary Parser.
-// Usage: MCP ServerHandler가 작업자를 할당하기 전에 호출한다.
-// Related: crates/kodstar-cli/src/mcp/schema.rs, crates/kodstar-cli/src/session/query.rs, crates/kodstar-cli/src/mcp/host.rs.
+// Usage: 요청 실행기가 작업자를 할당하기 전에 호출한다.
+// Related: crates/kodstar-cli/src/mcp/schema.rs, crates/kodstar-cli/src/search.rs, crates/kodstar-cli/src/mcp/host.rs.
 
-use super::schema::{self, Access};
-use crate::session::query;
-use kodstar_core::{CacheRequest, Command, InitOptions, Refresh, Selector};
+use super::schema::Catalog;
+use crate::{manage::Manage, search::Search};
+use kodstar_core::{Command, Query};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
-use std::path::{Component, Path};
-
-// Only trusted field names and fixed guidance may cross the MCP error boundary.
-// Never format user input, serde errors or engine diagnostics into these messages.
-type Input<T> = Result<T, String>;
-
-fn check_path(field: &'static str, path: &Path) -> Input<()> {
-    if path.as_os_str().is_empty()
-        || path.components().any(|part| {
-            !matches!(part, Component::Normal(_))
-                || part.as_os_str() == ".git"
-                || part.as_os_str() == ".kodstar"
-        })
-    {
-        return Err(format!(
-            "Use a project-relative {field} without .., .git or .kodstar."
-        ));
-    }
-    Ok(())
-}
+use std::path::Path;
 
 pub(super) enum Action {
     Run(Command),
     Uninstall,
 }
-
 pub(super) struct Call {
     pub action: Action,
-    pub limit: usize,
     pub watch_seconds: Option<u64>,
 }
 
-fn confirm(args: &mut JsonObject) -> Input<()> {
-    if args.remove("confirm") != Some(Value::Bool(true)) {
-        return Err(
-            "This operation requires explicit approval before setting confirm=true.".into(),
-        );
-    }
-    Ok(())
+fn check_path(field: &str, path: &Path) -> Result<(), String> {
+    kodstar_core::validate_project_path(path)
+        .map_err(|_| format!("Use a project-relative {field} without .., .git or .kodstar."))
 }
 
-pub(super) fn parse(name: &str, mut args: JsonObject, access: Access) -> Input<Call> {
-    schema::validate(name, access, &args)?;
-    let all = name != "cache" && args.remove("all") == Some(Value::Bool(true));
-    if all && args.contains_key("limit") {
-        return Err("Omit limit when all=true.".into());
+pub(super) fn parse(name: &str, args: JsonObject, catalog: &Catalog) -> Result<Call, String> {
+    let (action, mut p) = catalog.decode(name, args)?;
+    if name == "search" {
+        let params: Search =
+            serde_json::from_value(Value::Object(p)).map_err(|_| "Check search params.")?;
+        if let Some(path) = &params.file {
+            check_path("file", path)?;
+        }
+        let command = params.command(action).map_err(|_| match action {
+            "trace" => "Supply from and to as file::qualified_name.",
+            "find" => "Supply name.",
+            "inspect" => {
+                "Supply file. For explain or flow add name. For files omit name. Use at only with name."
+            }
+            "impact" => "Supply file and use at only with name.",
+            _ => "Check the selected action and options.",
+        })?;
+        if let Command::Query(q) = &command
+            && let Query::Path { from, to } = &q.query
+        {
+            check_path("from", &from.file)?;
+            check_path("to", &to.file)?;
+        }
+        return Ok(Call {
+            action: Action::Run(command),
+            watch_seconds: None,
+        });
     }
-    let limit = args
-        .remove("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(if all { 200 } else { 50 }) as usize;
-    let watch_seconds = args.get("seconds").and_then(Value::as_u64);
-    let command = match name {
-        "uninstall" => {
-            if args.remove("confirm") != Some(json!("remove_kodstar")) {
-                return Err("Uninstall requires explicit confirmation.".into());
-            }
-            return Ok(Call {
-                action: Action::Uninstall,
-                limit,
-                watch_seconds,
-            });
+    let confirm = p.remove("confirm");
+    if action == "uninstall" {
+        if confirm != Some(json!("remove_kodstar")) {
+            return Err("Uninstall requires explicit approval and confirm=remove_kodstar.".into());
         }
-        "init" => {
-            confirm(&mut args)?;
-            Command::Init(InitOptions {
-                path: None,
-                full: args.remove("full") == Some(Value::Bool(true)),
-                verify: args.remove("verify") == Some(Value::Bool(true)),
-            })
-        }
-        "watch" => Command::Watch,
-        "cache" => {
-            let all = args.remove("all") == Some(Value::Bool(true));
-            let dry_run = args.remove("dry_run") == Some(Value::Bool(true));
-            let request = match args.remove("action").as_ref().and_then(Value::as_str) {
-                Some("list") if !dry_run && all => CacheRequest::List,
-                Some("list") if !dry_run => CacheRequest::ListProject,
-                Some("clean") if !dry_run => {
-                    confirm(&mut args)?;
-                    CacheRequest::Clean { all }
-                }
-                Some("gc") if !all => {
-                    if !dry_run {
-                        confirm(&mut args)?;
-                    }
-                    CacheRequest::Gc { dry_run }
-                }
-                _ => return Err("Use dry_run only with gc and omit all for gc.".into()),
-            };
-            Command::Cache {
-                request,
-                refresh: Refresh::None,
-            }
-        }
-        "languages" | "status" | "doctor" => {
-            let refresh = match args.remove("refresh") {
-                Some(value) => serde_json::from_value(value)
-                    .map_err(|_| "Use none, metadata or verify for refresh.")?,
-                None if name == "status" => Refresh::None,
-                None => Refresh::default(),
-            };
-            if name == "languages" {
-                Command::Languages { refresh }
-            } else {
-                Command::Status {
-                    doctor: name == "doctor",
-                    refresh,
-                }
-            }
-        }
-        _ => query_command(name, args, all, limit)?,
+        return Ok(Call {
+            action: Action::Uninstall,
+            watch_seconds: None,
+        });
+    }
+    let watch_seconds = if action == "watch" {
+        Some(
+            p.remove("seconds")
+                .and_then(|v| v.as_u64())
+                .ok_or("Supply seconds for watch.")?,
+        )
+    } else {
+        None
     };
+    let params: Manage =
+        serde_json::from_value(Value::Object(p)).map_err(|_| "Check management params.")?;
+    if (matches!(action, "init" | "cache-clean") || action == "cache-gc" && !params.dry_run)
+        && confirm != Some(Value::Bool(true))
+    {
+        return Err("Explicit approval and confirm=true are required.".into());
+    }
     Ok(Call {
-        action: Action::Run(command),
-        limit,
+        action: Action::Run(params.command(action).map_err(|_| "Action unavailable.")?),
         watch_seconds,
     })
-}
-
-fn query_command(name: &str, mut args: JsonObject, all: bool, limit: usize) -> Input<Command> {
-    if args.get("transitive") == Some(&Value::Bool(true)) && args.contains_key("depth") {
-        return Err("Omit depth when transitive=true.".into());
-    }
-    if let Some(path) = args.get("file").and_then(Value::as_str) {
-        check_path("file", Path::new(path))?;
-    }
-    if args.contains_key("at") && !args.contains_key("name") {
-        return Err("Supply name with at to select a symbol.".into());
-    }
-    let kind = match name {
-        "trace" => {
-            for key in ["from", "to"] {
-                let raw = args
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .ok_or("Supply from and to.")?;
-                let selector = Selector::parse(raw).map_err(|_| {
-                    format!("Use file::qualified-name for {key}, e.g. src/api.rs::run.")
-                })?;
-                check_path(key, &selector.file)?;
-            }
-            "path"
-        }
-        "search" => {
-            if let Some(Value::String(mode)) = args.remove("mode")
-                && mode != "exact"
-            {
-                args.insert(mode, json!(true));
-            }
-            "search"
-        }
-        "inspect" => {
-            inspect_options(&args)?;
-            "inspect"
-        }
-        _ => name,
-    };
-    if name != "inspect" {
-        args.insert("kind".into(), json!(kind));
-    }
-    let mut opts = JsonObject::new();
-    for key in [
-        "refresh",
-        "direction",
-        "relations",
-        "depth",
-        "transitive",
-        "max_nodes",
-        "sites",
-        "members",
-        "include_candidates",
-        "include_external",
-    ] {
-        if let Some(value) = args.remove(key) {
-            opts.insert(key.into(), value);
-        }
-    }
-    if all {
-        opts.insert("all".into(), json!(true));
-    } else {
-        opts.insert("limit".into(), json!(limit));
-    }
-    let invalid = |_: serde_json::Error| "Check the fields for the selected query kind.";
-    let query = query::parse(
-        serde_json::from_value(Value::Object(args)).map_err(invalid)?,
-        serde_json::from_value(Value::Object(opts)).map_err(invalid)?,
-    )
-    .map_err(|_| "Check the selector and traversal options.")?;
-    Ok(Command::Query(Box::new(query)))
-}
-
-fn inspect_options(args: &JsonObject) -> Input<()> {
-    let kind = args.get("kind").and_then(Value::as_str);
-    let direction = args.get("direction").and_then(Value::as_str);
-    match kind {
-        Some("refs") if direction.is_some_and(|d| d != "in") => {
-            return Err("For refs omit direction or use in.".into());
-        }
-        Some("deps") if direction.is_some_and(|d| d != "out") => {
-            return Err("For deps omit direction or use out.".into());
-        }
-        Some("symbols")
-            if direction.is_some()
-                || args
-                    .get("relations")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty())
-                || args.get("include_external") == Some(&Value::Bool(true))
-                || args.get("include_candidates") == Some(&Value::Bool(true)) =>
-        {
-            return Err("Omit direction and relationship filters for symbols.".into());
-        }
-        _ => {}
-    }
-    if matches!(kind, Some("symbols" | "list"))
-        && (args.contains_key("name")
-            || args.contains_key("at")
-            || args.get("sites") == Some(&Value::Bool(true))
-            || args.get("members") == Some(&Value::Bool(true)))
-    {
-        return Err("For symbols and list omit name, at, sites and members.".into());
-    }
-    if matches!(kind, Some("symbols" | "list" | "explain"))
-        && (args.contains_key("depth")
-            || args.get("transitive") == Some(&Value::Bool(true))
-            || args.contains_key("max_nodes"))
-    {
-        return Err("Use depth, transitive and max_nodes only with refs, deps or related.".into());
-    }
-    Ok(())
 }

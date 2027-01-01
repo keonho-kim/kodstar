@@ -17,9 +17,10 @@ use crate::domain::{
     results::{InitReport, MaintenanceReport, Progress, QueryMetadata},
 };
 use crate::infrastructure::{
-    cache::{CacheStore, ProjectCache, locks::FileLock, now_seconds},
+    cache::{inspection, now_seconds},
+    filesystem::locks::FileLock,
     index, installation, inventory,
-    watch::Changes,
+    project::storage::ProjectCache,
 };
 use rusqlite::Connection;
 use std::time::Instant;
@@ -27,7 +28,7 @@ use std::time::Instant;
 #[derive(Clone, Copy)]
 pub(in crate::application) enum Plan<'a> {
     Init(&'a InitOptions),
-    Read(Refresh, &'a crate::Engine, &'a crate::Query),
+    Read(Refresh, &'a crate::Query),
     Diagnostics(Refresh),
     Optional(Refresh),
     Watch,
@@ -36,21 +37,22 @@ pub(in crate::application) enum Plan<'a> {
 
 pub(crate) struct ProjectContext {
     pub connection: Connection,
+    preview: Option<super::demand::Preview>,
     writer: Option<FileLock>,
     pub(super) reader_key: Option<index::idle::Key>,
-    pub(super) observer: Option<Changes>,
+    pub(super) watch: Option<super::watch::Watch>,
     pub cache: ProjectCache,
     pub selected: SelectedProject,
     pub report: Option<InitReport>,
     pub maintenance: Option<MaintenanceReport>,
     pub refresh: Refresh,
     full: bool,
+    init: bool,
     diagnostics: bool,
-    watch: bool,
 }
 
 pub(crate) struct Context<'a> {
-    pub store: &'a CacheStore,
+    pub engine: &'a crate::Engine,
     pub project: Option<ProjectContext>,
     leader: Option<Leader>,
     started: Instant,
@@ -60,11 +62,12 @@ pub(crate) struct Context<'a> {
 
 impl<'a> Context<'a> {
     pub(super) fn prepare(
-        store: &'a CacheStore,
+        engine: &'a crate::Engine,
         options: &ProjectOptions,
         plan: Plan<'_>,
         cancel: &Cancellation,
     ) -> Result<Self> {
+        let store = &engine.cache;
         let started = Instant::now();
         let (selection, refresh) = match plan {
             Plan::Init(options) => (Selection::Init(options.path.as_deref()), options.refresh()),
@@ -77,7 +80,7 @@ impl<'a> Context<'a> {
         let init = matches!(plan, Plan::Init(_));
         let mut context = Self {
             _installation: installation::lease(store, false, cancel)?,
-            store,
+            engine,
             project: None,
             leader: None,
             started,
@@ -85,7 +88,7 @@ impl<'a> Context<'a> {
         if matches!(plan, Plan::Detached) {
             return Ok(context);
         }
-        let selected = match workspace::select(store, options, selection, cancel) {
+        let mut selected = match workspace::select(engine, options, selection, cancel) {
             Ok(selected) => selected,
             Err(error)
                 if matches!(plan, Plan::Optional(_))
@@ -99,53 +102,108 @@ impl<'a> Context<'a> {
         if context._installation.is_none() {
             context._installation = installation::lease(store, true, cancel)?;
         }
-        let maintenance = maintenance::run(store, &selected, now_seconds()?, cancel)?;
+        let cache = ProjectCache::acquire(
+            &selected.root,
+            &selected.identity,
+            selected.initialized,
+            store.bound.as_deref(),
+            cancel,
+        )?;
+        if let Plan::Read(Refresh::Metadata, query) = plan
+            && let Some(lease) = engine.building.claim(&mut selected, query)?
+        {
+            let (preview, connection) = super::demand::Preview::open(lease, &selected)?;
+            context.project = Some(ProjectContext {
+                connection,
+                preview: Some(preview),
+                writer: None,
+                reader_key: None,
+                watch: None,
+                cache,
+                selected,
+                report: None,
+                maintenance: None,
+                refresh,
+                full: false,
+                init: false,
+                diagnostics: false,
+            });
+            return Ok(context);
+        }
+        let maintenance = if matches!(plan, Plan::Watch) {
+            None
+        } else {
+            maintenance::run(store, &selected, now_seconds()?, cancel)?
+        };
+        if let Plan::Read(Refresh::Metadata, query) = plan
+            && let Some((connection, reader_key)) =
+                super::reads::pin_current(engine, &selected, &cache, query, cancel)?
+        {
+            let mut ready = ProjectContext {
+                connection,
+                preview: None,
+                writer: None,
+                reader_key,
+                watch: None,
+                cache,
+                selected,
+                report: None,
+                maintenance,
+                refresh,
+                full: false,
+                init: false,
+                diagnostics: false,
+            };
+            ready.cache.touch()?;
+            context.project = Some(ready);
+            return Ok(context);
+        }
         let writable = refresh != Refresh::None;
-        let cache = store.acquire(&selected.root, writable, cancel)?;
         let mut published = None;
-        if writable && let Plan::Read(_, engine, _) = plan {
+        if writable && let Plan::Read(_, _) = plan {
             match engine.refreshes.join(&selected, refresh, cancel)? {
                 Role::Lead(leader) => context.leader = Some(leader),
                 Role::Follow(value) => published = Some(value),
             }
         }
-        let database = cache.directory.join("index.sqlite");
+        let database = &cache.database;
         let writer = if writable && published.is_none() {
             let shared = context.leader.as_ref().map_or(cancel, |l| &l.cancel);
-            let writer = cache.writer(shared)?;
-            cache.initialize_record()?;
-            Some(writer)
+            Some(cache.writer(shared)?)
         } else {
             None
         };
+        // A previous initializer may have published a database while we waited.
+        let existing = inspection::verify_files(&cache.directory, inspection::INDEX_FILES)?;
+        if writer.is_none() && existing.is_none() {
+            if matches!(plan, Plan::Optional(Refresh::None)) {
+                return Ok(context);
+            }
+            return Err(Error::not_found("no index found; run kodstar init first"));
+        }
         let budget = selected.settings.db_cache_bytes;
-        let (connection, reader_key) = if let Plan::Read(_, engine, query) = plan
-            && (writer.is_none() || database.is_file())
+        let (connection, reader_key) = if let Plan::Read(_, query) = plan
+            && let Some(metadata) = existing
         {
-            let reader = engine.readers.take(&database, &selected.root, budget)?;
+            let reader = engine
+                .readers
+                .take(database, &selected.root, budget, &metadata)?;
             super::super::query::traversal::prepare_reader(&reader.0, query)?;
             reader
         } else {
             (
-                index::open(&database, &selected.root, writer.is_some(), budget)?,
+                index::open(database, &selected.root, writer.is_some(), budget)?,
                 None,
             )
         };
-        let watch = matches!(plan, Plan::Watch);
-        let observer = if watch {
-            Some(Changes::start(
-                &selected.root,
-                &store.home,
-                &selected.settings.exclude,
-            )?)
+        let watch = if matches!(plan, Plan::Watch) {
+            Some(super::watch::Watch::start(options, &selected, store)?)
         } else {
             None
         };
-        if init {
-            installation::register(store, &selected.root, &selected.identity)?;
-        }
         let mut project = ProjectContext {
             connection,
+            preview: None,
             reader_key,
             writer,
             cache,
@@ -155,7 +213,7 @@ impl<'a> Context<'a> {
             refresh,
             full: matches!(plan, Plan::Init(o) if o.full),
             watch,
-            observer,
+            init,
             diagnostics: matches!(plan, Plan::Diagnostics(_)),
         };
         if !writable || published.is_some() {
@@ -174,6 +232,15 @@ impl<'a> Context<'a> {
         let Some(project) = &mut self.project else {
             return Ok(());
         };
+        if let Some(preview) = &project.preview {
+            return preview.build(
+                self.engine,
+                &mut project.selected,
+                &project.cache,
+                &mut project.connection,
+                cancel,
+            );
+        }
         if !project.connection.is_autocommit() {
             return Ok(());
         }
@@ -182,7 +249,7 @@ impl<'a> Context<'a> {
         let _scope = index::runtime::BusyScope::enter(shared);
         let mut delivery = Ok(());
         let result = project.update(
-            self.store,
+            self.engine,
             self.started,
             leader.as_ref(),
             shared,
@@ -237,6 +304,11 @@ impl ProjectContext {
     fn pin(&mut self, expected: Option<&Published>) -> Result<()> {
         self.connection.execute_batch("BEGIN")?;
         let state = index::metadata::binding(&self.connection)?;
+        if state.root != self.selected.root.as_os_str().as_encoded_bytes() {
+            return Err(Error::operation(
+                "project moved; run kodstar init or refresh before reading saved results",
+            ));
+        }
         if state.generation > 0 && state.root_identity.as_deref() != Some(&self.selected.identity) {
             return Err(Error::operation(
                 "analysis belongs to a different directory; run kodstar init",
@@ -257,14 +329,15 @@ impl ProjectContext {
 
     fn update(
         &mut self,
-        store: &CacheStore,
+        engine: &crate::Engine,
         started: Instant,
         leader: Option<&Leader>,
         cancel: &Cancellation,
         progress: &mut dyn FnMut(&Progress) -> Result<()>,
     ) -> Result<()> {
+        let store = &engine.cache;
         progress(&Progress::phase("lock"))?;
-        let _writer = match self.writer.take() {
+        let writer = match self.writer.take() {
             Some(writer) => writer,
             None => self.cache.writer(cancel)?,
         };
@@ -272,8 +345,13 @@ impl ProjectContext {
             leader.seal();
         }
         progress(&Progress::phase("capture"))?;
-        if installation::project_identity(&self.selected.root)? != self.selected.identity {
+        if crate::infrastructure::filesystem::project_identity(&self.selected.root)?
+            != self.selected.identity
+        {
             return Err(Error::operation("project directory changed before refresh"));
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.reload(engine, &mut self.selected, &self.connection, cancel)?;
         }
         self.selected.snapshot = Some(inventory::refresh(
             &self.selected.root,
@@ -283,32 +361,70 @@ impl ProjectContext {
             self.refresh == Refresh::Verify,
             cancel,
         )?);
-        if installation::project_identity(&self.selected.root)? != self.selected.identity {
+        self.cache.verify()?;
+        if crate::infrastructure::filesystem::project_identity(&self.selected.root)?
+            != self.selected.identity
+        {
             return Err(Error::operation("project directory changed during refresh"));
         }
+        let _offer = if self.init && index::metadata::revision(&self.connection)?.0 == 0 {
+            Some(engine.building.offer(&self.selected)?)
+        } else {
+            None
+        };
         let outcome = analysis::run(
             analysis::Session {
+                database: &self.cache.database,
+                memo: &engine.functions,
                 selected: &self.selected,
                 cache: &self.cache,
-                database: &self.cache.directory.join("index.sqlite"),
                 started,
-                maintenance: self.maintenance.clone(),
             },
             &mut self.connection,
             self.full,
             cancel,
             progress,
         );
-        match outcome {
-            Ok(report) => self.report = Some(report),
+        let published = match outcome {
+            Ok(result) => Some(result),
             Err(error) if self.diagnostics && error.kind != ErrorKind::Cancelled => {
                 index::metadata::failed(&self.connection, &error)?;
+                None
             }
             Err(error) => return Err(error),
-        }
-        if !self.watch {
+        };
+        if self.watch.is_none() {
             self.pin(None)?;
         }
-        self.cache.touch()
+        self.cache.touch()?;
+        drop(writer);
+        if self.watch.is_some() {
+            // A watch may have reloaded the global retention policy. Never
+            // clean other projects with stale settings or hold up this writer.
+            self.maintenance = maintenance::run(store, &self.selected, now_seconds()?, cancel)?;
+        }
+        if let Some(analysis::Outcome {
+            mut report,
+            moved_from,
+        }) = published
+        {
+            // A shared catalog is a locator only. Publish it after the local
+            // commit and outside the writer lease, including on explicit retry.
+            if (self.init || moved_from.is_some() || (report.changed && report.generation == 1))
+                && let Err(error) = crate::infrastructure::cache::registry::register(
+                    store,
+                    &self.selected.root,
+                    &self.selected.identity,
+                    moved_from.as_deref(),
+                )
+            {
+                cancel.check()?;
+                tracing::warn!(%error,"shared catalog unavailable after local publication");
+                maintenance::record_registration_failure(&mut self.maintenance, report.indexed_at);
+            }
+            report.maintenance = self.maintenance.clone();
+            self.report = Some(report);
+        }
+        Ok(())
     }
 }

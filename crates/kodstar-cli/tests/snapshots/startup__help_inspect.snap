@@ -1,0 +1,96 @@
+---
+source: crates/kodstar-cli/tests/startup.rs
+expression: help
+---
+List definitions in a file or follow links of a named symbol. Saved edits refresh automatically. Use --no-refresh for a saved snapshot.
+
+Usage: kodstar search inspect [OPTIONS] <file> [name]
+
+Arguments:
+  <file>
+          Source file inside the selected project, relative to the current directory or absolute
+
+  [name]
+          Qualified name from find. Omit to select the file
+
+Options:
+      --config <config>
+          Read this TOML file after ~/.kodstar/config.toml and the project .kodstar/config.toml. CLI options take precedence. Relative paths are resolved from the current directory. This explicitly selected file must exist.
+
+      --verbose <true|false>
+          Use --verbose true for progress, stage timings and result counts on stderr. The default is quiet. This option does not change result rows.
+
+          [default: false]
+          [possible values: true, false]
+
+      --root <root>
+          Select an absolute project directory or a path relative to the current directory. Otherwise project commands use the nearest ancestor with a KodStar project marker. File arguments remain relative to the current directory, not this option.
+
+      --jobs <jobs>
+          Maximum analysis worker count, from 1 to 64. Built-in default: 2; TOML configuration can override it. Memory settings cover inputs, queued work, and worker stacks. C/C++ headers and implementations share the same source parser.
+
+      --memory-budget <memory-budget>
+          Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before parsing. The OS may report higher RSS.
+
+      --max-file-bytes <max-file-bytes>
+          Positive analysis input limit in bytes per file. Built-in default: 10485760; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.
+
+      --no-refresh
+          Read saved results without checking source changes or updating analysis. Freshness is reported as not_checked. Analysis queries need a compatible committed cache. Conflicts with --verify.
+
+      --verify
+          Check file content hashes even when metadata matches. This can update analysis before the result is read. Conflicts with --no-refresh.
+
+      --format <format>
+          Choose text, agent JSON or newline-delimited JSON for results on stdout. Progress and diagnostics go to stderr.
+
+          [default: json]
+          [possible values: text, json, jsonl]
+
+      --limit <limit>
+          Positive output row limit. Agent JSON defaults to 10 rows with a cap of 200. Stream formats use the project limit. Reaching a result limit is reported as truncation with exit code 3. This is separate from traversal depth and --max-nodes.
+
+      --all
+          JSON returns up to 200 rows within its byte budget. Use --format jsonl --all to stream every row. Traversal depth, visited-node, input, and memory limits still apply. Conflicts with --limit.
+
+      --max-nodes <max-nodes>
+          Maximum items examined for traversal, ranking, map or unused. Zero disables the node cap
+
+      --at <at>
+          Disambiguate a symbol by its definition start, for example 24:1. Lines and UTF-8 byte columns start at 1; columns are not character counts or UTF-16 units. impact requires a symbol name when --at is used.
+
+      --view <view>
+          Use files for connected files, explain for symbol evidence, or flow for function, state or contract dependencies
+
+          [possible values: files, explain, flow]
+
+      --members
+          Include owned members
+
+      --direction <direction>
+          in for callers, out for dependencies, both by default. Trace also accepts undirected
+
+      --transitive
+          Follow indirect links within visit and output limits
+
+      --relation <relation>
+          Filter links by kind, e.g. calls. Repeat for a union
+
+      --evidence <evidence>
+          standard includes inferred links, strict keeps resolved links, all adds candidates
+
+      --include-external
+          Include external targets
+
+      --sites
+          Separate use sites
+
+      --depth <depth>
+          Positive hop limit. Inspect defaults to one, trace and impact follow indirect links
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  kodstar search inspect src/api.rs checkout
+  kodstar search inspect src/api.rs checkout --no-refresh

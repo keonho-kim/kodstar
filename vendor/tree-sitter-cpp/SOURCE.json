@@ -61,12 +61,12 @@
     {
       "source": "tree-sitter-c/grammar.js",
       "destination": "node_modules/tree-sitter-c/grammar.js",
-      "sha256": "a0ef609e0ec049d611ee780ddfbca4f2601cdd701ef9d69845352579a7d72033"
+      "sha256": "97049a4c4d1e33137f9fedb6357fa98e070d361fdfefe8ed718e041397f1c799"
     },
     {
       "source": "tree-sitter-c/src/macro_scanner.h",
       "destination": "node_modules/tree-sitter-c/src/macro_scanner.h",
-      "sha256": "b023349dc1416ce5e02e141e9ec8ee2611bdb5deba9967143c86dce5e4c5ae7a"
+      "sha256": "0f06b1ecb5c8636dc3511170c5b12c5d9d6d8ca90256e06cb05d09921efa60ee"
     },
     {
       "source": "tree-sitter-c/src/macro_lookahead.h",
@@ -79,18 +79,18 @@
     "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1",
     "bindings/rust/build.rs": "95713429da1f3006bca7c262aaf16b0cc46496866203d6ecc3135a3b2e6b4a81",
     "bindings/rust/lib.rs": "4b9428107efa70e09ede037a86784d1e24a64957394fdbc641ed451394b63046",
-    "grammar.js": "83b6dc601c6ed908ebb76636cb2e74d00a6a35087374a6ef263216a30d5a8266",
+    "grammar.js": "e143205311a26468c5c6c6688ad0c0a27699884553ab7944590f61407336130c",
     "queries/highlights.scm": "fe36e9bfaca4699bc721a2a3ab0886b1e96f9cb9f696c3d62e144cf2690416f9",
     "queries/injections.scm": "0791a308ef7c0a9e40b8415a2e9cee85b528a8bb21697e65c79872e8848dd972",
     "queries/tags.scm": "029731ca946e32f919491d9f76c85a50e5deb5ad1934e37fd6849312c0d4a705",
-    "src/grammar.json": "e7d8e405adf9c89936276fd2f4dd097c4cd1cc55cf4ca1ff5742f453116de12c",
-    "src/node-types.json": "bc7d75083e38cd15d9839b1fc3d585809e9f5bf8719750c6d8cf6286cf184c1a",
-    "src/parser.c": "9a48b0fa8364faac46a45df35ca9d9c4e7b63532cf8a66355cfedb62dd8b2d42",
+    "src/grammar.json": "f5a869047fe72a8f2e35c2e1c4f0e09d39eee08fb9a353134440d31e25d0334e",
+    "src/node-types.json": "1357bedc3e32de24bb8888812223e0b38e60ba3b096eceb904a1a8ad2a866444",
+    "src/parser.c": "06e529ae9e5c98f518b9e585e19157b85cbeda8729fb7f5757f178e907e95856",
     "src/scanner.c": "e0459ceb118737d9a0ef422c1ce73cb24b77e746be5e1e04de6fcac2f8b99997",
     "src/tree_sitter/alloc.h": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
     "src/tree_sitter/array.h": "31e60a1bff6f715afacce03b5b70efe42b58371b4f9595dd4af52a577ff9608c",
     "src/tree_sitter/parser.h": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
     "tree-sitter.json": "ce25741bbbe08ee97750bc3e34bd33260bc2e8a9d8d5339cec3e744db53e35a0",
-    "patch.json": "68168832b3dcb236b357ec48d858345550c2cf868cc221570223e1f6697d5bce"
+    "patch.json": "794788ae21bbd330516ae30c5d32f29a71d5f9e7c92f43454cfae80e177fa0f2"
   }
 }

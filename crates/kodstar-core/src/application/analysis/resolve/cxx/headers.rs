@@ -22,6 +22,11 @@ pub(super) fn prepare(c: &Connection, cancel: &Cancellation) -> Result<()> {
             WHERE g.file=f.file_id AND g.type_name=a.value)
         FROM facts_rows f WHERE f.relation=(SELECT id FROM atoms WHERE value='includes');",
     )?;
+    let cmake = c.cached_row(
+        "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='cmake_include')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
     let mut statement = c.cached_prepare(
         "SELECT b.file_id,f.path,m.value,b.scope_id,b.module_name,
             coalesce(max(u.conditional),1),
@@ -46,7 +51,7 @@ pub(super) fn prepare(c: &Connection, cancel: &Cancellation) -> Result<()> {
         let scope: u32 = row.get(3)?;
         let key: i64 = row.get(4)?;
         let conditional: bool = row.get(5)?;
-        let found = find(c, &path, raw, cancel)?;
+        let found = find(c, &path, raw, cmake, cancel)?;
         let target = found.map(|(id, _)| id);
         let inferred = found.is_some_and(|(_, inferred)| inferred);
         let site: i64 = row.get(6)?;
@@ -112,6 +117,7 @@ fn find(
     c: &Connection,
     file: &Path,
     spelling: &str,
+    cmake: bool,
     cancel: &Cancellation,
 ) -> Result<Option<(i64, bool)>> {
     let root = Path::new("");
@@ -138,6 +144,51 @@ fn find(
     });
     for base in parent.ancestors() {
         cancel.check()?;
+        if cmake {
+            // The directory can declare multiple targets. A literal search
+            // root supplies a candidate only, and every collision invalidates it.
+            let mut hints=c.cached_prepare(
+                "SELECT b.name,b.module_name FROM files_rows f CROSS JOIN bindings b ON b.file_id=f.id
+                 WHERE f.path=?1 AND b.kind_id=(SELECT id FROM atoms WHERE value='cmake_include')
+                 ORDER BY b.start_byte LIMIT 257")?;
+            let mut rows =
+                hints.query([base.join("CMakeLists.txt").as_os_str().as_encoded_bytes()])?;
+            let mut project = None;
+            let mut count = 0;
+            while let Some(row) = rows.next()? {
+                count += 1;
+                if count > 256 {
+                    return Ok(None);
+                }
+                let anchor = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let dir = match anchor {
+                    "root" => root,
+                    "project" => {
+                        if project.is_none() {
+                            for ancestor in base.ancestors() {
+                                if c.cached_row(
+                                    "SELECT EXISTS(SELECT 1 FROM files_rows f JOIN bindings_rows b ON b.file_id=f.id
+                                     WHERE f.path=?1 AND b.kind=(SELECT id FROM atoms WHERE value='cmake_project'))",
+                                    [ancestor.join("CMakeLists.txt").as_os_str().as_encoded_bytes()],|r|r.get::<_,bool>(0))?{
+                                    project=Some(ancestor);
+                                    break;
+                                }
+                            }
+                        }
+                        let Some(directory) = project else { continue };
+                        directory
+                    }
+                    _ => base,
+                };
+                let relative = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+                if let Some(directory) = normalize(dir, relative)
+                    && let Some(id) = indexed(c, &directory.join(&raw))?
+                    && found.replace(id).is_some_and(|other| other != id)
+                {
+                    return Ok(None);
+                }
+            }
+        }
         let roots = ["include", "src", "lib"]
             .into_iter()
             .map(|dir| base.join(dir));
@@ -145,6 +196,21 @@ fn find(
         for directory in roots.chain(package_root) {
             if let Some(id) = indexed(c, &directory.join(&raw))?
                 && found.replace(id).is_some_and(|other| other != id)
+            {
+                return Ok(None);
+            }
+        }
+    }
+    if found.is_none() && crate::infrastructure::languages::is_header(&raw) {
+        // A checked-in header template is a possible provider only when
+        // no real header matched. Its edges must remain inferred.
+        for base in [parent, root] {
+            let Some(mut path) = normalize(base, angle.unwrap_or(spelling)) else {
+                continue;
+            };
+            path.add_extension("in");
+            if let Some(id) = indexed(c, &path)?
+                && found.replace(id).is_some_and(|old| old != id)
             {
                 return Ok(None);
             }

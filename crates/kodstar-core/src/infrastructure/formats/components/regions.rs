@@ -96,6 +96,7 @@ pub(super) fn next_markup(
     format: Language,
     code: &[u8],
     cancel: &Cancellation,
+    values: bool,
 ) -> Result<Option<usize>> {
     while let Some(start) = source[*offset..]
         .iter()
@@ -124,6 +125,9 @@ pub(super) fn next_markup(
         if source[start] == b'{' {
             if format != Language::Vue || source.get(start + 1) == Some(&b'{') {
                 *offset = matching_brace(source, start)? + 1;
+                if values {
+                    return Ok(Some(start));
+                }
             }
             continue;
         }

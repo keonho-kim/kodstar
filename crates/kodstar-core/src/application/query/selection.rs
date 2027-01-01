@@ -33,6 +33,7 @@ pub(crate) fn requested_files(
         Query::Related { selector }
         | Query::Deps { selector }
         | Query::Refs { selector }
+        | Query::Flow { selector }
         | Query::Explain { selector } => (Some(&selector.file), None),
         Query::Path { from, to } => (Some(&from.file), Some(&to.file)),
         _ => (None, None),
@@ -95,7 +96,7 @@ pub(super) fn select(
             let mut error = Error::input(
                 "source_unavailable",
                 format!(
-                    "object selection is unavailable because analysis of {} is incomplete; run kodstar doctor for details",
+                    "object selection is unavailable because analysis of {} is incomplete; run kodstar manage doctor for details",
                     selector.file.display()
                 ),
                 None,

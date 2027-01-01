@@ -151,3 +151,60 @@ fn swift_environment_requires_swiftui_origin_and_never_types_query_as_an_element
     }
     Ok(())
 }
+
+#[test]
+fn editor_holes_preserve_source_locations_and_do_not_certify_calls() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "File.swift",
+        r#"func target(value: Int) {}
+func sample() {
+    target(value: <#Int#>)
+}
+func later() {}
+"#,
+    )?;
+    let report = p.build(false)?;
+    assert_eq!(report.coverage.partial_files, 1);
+    let rows = p.query(Query::Explain {
+        selector: selector("File.swift", "sample"),
+    })?;
+    assert!(
+        relationships(&rows).iter().any(|r| r.site.span.line == 3
+            && r.resolution == "candidate"
+            && r.target.as_ref().is_some_and(|s| s.name == "target")),
+        "{:?}",
+        rows.rows
+    );
+    let names = p.query(Query::Symbols {
+        file: "File.swift".into(),
+    })?;
+    assert!(
+        names
+            .rows
+            .iter()
+            .any(|r| matches!(r,QueryRow::Symbol(s) if s.name=="later" && s.definition.line==5))
+    );
+    Ok(())
+}
+
+#[test]
+fn unfinished_switch_does_not_taint_a_separate_function() -> TestResult {
+    let p = Project::new()?;
+    p.write("part.swift", "func hit() {}\nfunc demo(_ n:Int) {\n  switch n {\n  case 0:\n    \n  default:\n    hit()\n  }\n}\nfunc sound() { hit() }\n")?;
+    let result = p.build(false)?;
+    assert_eq!(result.coverage.partial_files, 1);
+    for (name, line, state) in [("demo", 7, "candidate"), ("sound", 10, "resolved")] {
+        let rows = p.query(Query::Explain {
+            selector: selector("part.swift", name),
+        })?;
+        assert!(
+            relationships(&rows).iter().any(|r| r.site.span.line == line
+                && r.resolution == state
+                && r.target.as_ref().is_some_and(|t| t.name == "hit")),
+            "{:?}",
+            rows.rows
+        );
+    }
+    Ok(())
+}

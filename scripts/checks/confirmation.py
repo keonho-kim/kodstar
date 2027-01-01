@@ -15,7 +15,7 @@ import tempfile
 import time
 
 
-def confirm(binary, root, home, answer):
+def confirm(binary, root, home, answer, replace=False):
     master, slave = pty.openpty()
     process = subprocess.Popen(
         [str(binary), "init", "--format", "json"], cwd=root,
@@ -40,6 +40,9 @@ def confirm(binary, root, home, answer):
                     raise AssertionError("invalid confirmation transcript")
                 transcript += chunk
         assert str(root.resolve()).encode() in transcript
+        if replace:
+            root.rename(root.with_name("original"))
+            root.mkdir()
         os.write(master, answer.encode() + b"\n")
         # macOS can fill the PTY before init reaches stdout. Drain both until EOF.
         deadline = time.monotonic() + 30
@@ -86,16 +89,20 @@ def main():
         assert status == 2 and not output
         assert not (root / ".kodstar").exists()
         assert not (home / ".kodstar").exists()
+        status, output = confirm(binary, root, home, "yes", replace=True)
+        assert status != 0 and not (root / ".kodstar").exists()
+        root.rmdir()
+        (base / "original").rename(root)
         status, output = confirm(binary, root, home, "yes")
         assert status == 0
         assert json.loads(output)["generation"] == 1
-        assert not (root / ".kodstar").exists()
-        assert list((home / ".kodstar").glob("*/index.sqlite"))
+        assert (root / ".kodstar/index.sqlite").is_file()
+        assert not list((home / ".kodstar").glob("*/index.sqlite"))
         env = {**os.environ, "HOME": str(home), "ZDOTDIR": str(home)}
-        subprocess.run([str(binary), "uninstall", "--yes"], env=env, check=True,
+        subprocess.run([str(binary), "manage", "uninstall", "--yes"], env=env, check=True,
                        stdout=subprocess.PIPE)
         assert not (home / ".kodstar").exists()
-        assert not (root / ".kodstar").exists()
+        assert (root / ".kodstar/index.sqlite").is_file()
         assert (root / "main.rs").read_text(encoding="utf-8") == "fn confirmed() {}"
     print("Terminal confirmation: refusal, acceptance, target and cleanup passed.")
 

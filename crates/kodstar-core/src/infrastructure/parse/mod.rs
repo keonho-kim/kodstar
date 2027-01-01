@@ -11,8 +11,9 @@ mod callable_values;
 mod conditional;
 mod conditions;
 mod context;
+mod contracts;
 mod csharp;
-mod cxx;
+pub(crate) mod cxx;
 mod declaration_metadata;
 mod declarations;
 mod decorators;
@@ -20,19 +21,24 @@ mod definitions;
 mod documentation;
 mod elixir;
 mod erlang;
+mod escapes;
 mod extraction;
 mod fields;
 mod forms;
+mod framework;
 mod go;
 mod imports;
 mod inheritance;
+mod injection;
 mod input;
 mod java;
 mod javascript;
 mod kotlin;
 mod lisp;
+mod literals;
 mod members;
 mod namespaces;
+mod program;
 
 mod nominal;
 mod ownership;
@@ -41,6 +47,7 @@ mod php;
 mod python;
 mod recovery;
 mod references;
+mod reflection;
 mod return_values;
 mod ruby;
 mod rust;
@@ -71,6 +78,7 @@ struct Extractor<'a> {
     source: &'a [u8],
     cancel: &'a Cancellation,
     config: SyntaxConfig,
+    escapes: escapes::Escapes<'a>,
     next: u32,
     fact_limit: usize,
     emit: &'a mut dyn FnMut(Fact) -> Result<()>,
@@ -79,10 +87,12 @@ struct Extractor<'a> {
     swift_manifest: bool,
     cxx_header: bool,
     native_directives: bool,
+    origin: walk::Origin<'a>,
     enum_rules: cxx::enumerators::Rules<'a>,
     expansion: Option<&'a cxx::expansion::Expansion<'a>>,
     ejs_server: bool,
     htmx: bool,
+    framework: framework::Profile,
     hono_contexts: std::collections::BTreeSet<u32>,
     original_source: Option<&'a [u8]>,
     projection: Option<&'a conditional::Projection<'a>>,

@@ -249,6 +249,21 @@ impl Selection<'_> {
         let line = memchr::memrchr(b'\n', &source[..start]).map_or(0, |n| n + 1);
         let prefix = source[line..start].iter().all(u8::is_ascii_whitespace);
         let previous = source[..start].trim_ascii_end().last().copied();
+        // A complete statement inside call parentheses after a closed block
+        // can be a recovery handler. Its guard is verified against both definitions.
+        if prefix
+            && previous == Some(b'}')
+            && macro_name(word)
+            && super::super::preprocessor::contracts::complete_statement(&source[start..])
+            && tail(source, at, false, cancel)?
+        {
+            self.evidence.structural.push(start);
+            self.output.push(Marker {
+                offset: start,
+                byte: b'@',
+            });
+            return Ok(());
+        }
         if known_macro
             && prefix
             && !contains(&self.evidence.protected, start)

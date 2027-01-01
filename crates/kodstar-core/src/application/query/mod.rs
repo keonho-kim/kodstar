@@ -5,13 +5,16 @@
 
 //! Query orchestration on one committed generation.
 mod documentation;
+mod flow;
 mod graph;
 pub(crate) mod metadata;
 mod overview;
 mod relationships;
+mod scope;
 mod search;
 pub(in crate::application) mod selection;
 pub(super) mod traversal;
+mod unused;
 
 use rusqlite::Connection;
 
@@ -45,19 +48,37 @@ pub(super) fn run(
     let selected = scope.selected;
     let (first, second) = selection::requested_files(connection, selected, query);
     // Reading metadata pins the WAL snapshot before publication by another command.
-    let metadata = metadata::read(connection, selected, options.refresh, scope.maintenance)?;
+    let mut metadata = metadata::read(connection, selected, options.refresh, scope.maintenance)?;
+    let building = selected
+        .snapshot
+        .as_ref()
+        .is_some_and(|s| s.subset.is_some());
+    if building {
+        metadata.freshness = "building";
+        metadata.generation = None;
+        metadata.indexed_at = None;
+    }
+    if matches!(query, Query::Unused | Query::Flow { .. }) {
+        crate::infrastructure::index::metadata::require_current_evidence(connection)?;
+    }
+    let mut output = scope::Output::new(connection, sink, query, &metadata.coverage)?;
+    let sink = &mut output;
     sink.begin(&metadata)?;
     let mut summary = QuerySummary {
         complete: true,
         unresolved_count: metadata.unresolved_count,
         ..QuerySummary::default()
     };
-    summary.include_coverage(&metadata.coverage);
+    if building {
+        summary.complete = false;
+        summary.reasons.push("index_building");
+    }
     let limit = options.limit.resolve(selected.settings.limit);
     let outcome: Result<()> = (|| {
         match query {
             Query::Symbols { .. } => {
                 let file = selection::prepared_file(first)?;
+                sink.file(connection, file)?;
                 selection::stream_symbols(
                     connection,
                     "s.file_id=?1 AND s.kind<>'file'",
@@ -82,6 +103,14 @@ pub(super) fn run(
                     &mut summary,
                 )?;
             }
+            Query::Unused => unused::run(
+                connection,
+                &selected.settings,
+                options,
+                cancel,
+                sink,
+                &mut summary,
+            )?,
             Query::Overview => {
                 overview::run(
                     connection,
@@ -94,6 +123,7 @@ pub(super) fn run(
             }
             Query::Files { .. } => {
                 let file = selection::prepared_file(first)?;
+                sink.file(connection, file)?;
                 relationships::files(connection, file, options, limit, cancel, sink, &mut summary)?;
             }
             Query::Impact { .. }
@@ -101,6 +131,7 @@ pub(super) fn run(
             | Query::Related { .. }
             | Query::Deps { .. }
             | Query::Refs { .. }
+            | Query::Flow { .. }
             | Query::Explain { .. } => {
                 graph::Graph {
                     connection,
@@ -114,7 +145,7 @@ pub(super) fn run(
                 .run(query, first, second, metadata.coverage.symbols)?;
             }
         }
-        Ok(())
+        sink.assess(connection, query, &metadata.coverage, cancel, &mut summary)
     })();
     if let Err(error) = &outcome {
         summary.complete = false;

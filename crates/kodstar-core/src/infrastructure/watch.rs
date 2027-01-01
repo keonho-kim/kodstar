@@ -25,6 +25,7 @@ pub(crate) struct Changes {
 
 struct Signal {
     policy: Policy,
+    settings: std::path::PathBuf,
     dirty: AtomicBool,
     error: Mutex<Option<String>>,
 }
@@ -41,7 +42,9 @@ impl Signal {
             return;
         }
         let mut paths = paths.into_iter().peekable();
-        if paths.peek().is_none() || paths.any(|path| self.policy.accepts(path, directory)) {
+        if paths.peek().is_none()
+            || paths.any(|path| path == self.settings || self.policy.accepts(path, directory))
+        {
             self.dirty.store(true, Ordering::Release);
         }
     }
@@ -57,11 +60,9 @@ impl Signal {
 
 impl Changes {
     pub(crate) fn start(root: &Path, cache_home: &Path, excludes: &[String]) -> Result<Self> {
-        let cache_home = cache_home
-            .canonicalize()
-            .map_err(|error| Error::caused_by("resolve watched cache exclusion", error))?;
         let signal = Arc::new(Signal {
-            policy: Policy::new(root, &cache_home, excludes)?,
+            policy: Policy::new(root, cache_home, excludes)?,
+            settings: crate::infrastructure::project::configuration(root),
             dirty: AtomicBool::new(false),
             error: Mutex::new(None),
         });

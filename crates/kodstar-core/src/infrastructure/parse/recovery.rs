@@ -177,3 +177,65 @@ fn earliest(first: Option<SourceSpan>, next: Option<SourceSpan>) -> Option<Sourc
         (a, b) => a.or(b),
     }
 }
+
+// Errors form a cut in the syntax tree. Narrow the damage only if every
+// path to an error crosses a complete, named, brace-delimited function.
+// The disjoint outermost scopes bound both memory and lookup work.
+pub(super) fn damage_scopes(
+    tree: &Tree,
+    syntax: super::ParseSyntax<'_>,
+    source: &[u8],
+    cancel: &crate::Cancellation,
+    emit: &mut dyn FnMut(crate::domain::facts::Fact) -> crate::domain::diagnostics::Result<()>,
+) -> crate::domain::diagnostics::Result<()> {
+    use crate::domain::facts::{Binding, Fact};
+    let config = SyntaxConfig::for_language(syntax.language);
+    let mut ranges = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        cancel.check()?;
+        let node = cursor.node();
+        if node.has_error() || node.is_missing() {
+            if node.is_error() || node.is_missing() {
+                return Ok(());
+            }
+            if config.functions.contains(&node.kind())
+                && header_is_intact(node, false)
+                && scope_is_closed(node)
+                && body(node).is_some_and(|b| {
+                    b.child(0)
+                        .is_some_and(|c| c.kind() == "{" && !c.is_missing())
+                })
+            {
+                if ranges.len() >= 128
+                    || (matches!(syntax.language, crate::Language::C | crate::Language::Cpp)
+                        && source[node.byte_range()].contains(&b'#'))
+                {
+                    return Ok(());
+                }
+                ranges.push(span(node));
+            } else if cursor.goto_first_child() {
+                continue;
+            } else {
+                return Ok(());
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                for span in ranges {
+                    emit(Fact::Binding(Binding {
+                        name: "<damaged-body>".into(),
+                        scope: 0,
+                        target: None,
+                        module: None,
+                        imported_name: None,
+                        type_name: None,
+                        kind: "damaged_body",
+                        span,
+                    }))?;
+                }
+                return Ok(());
+            }
+        }
+    }
+}

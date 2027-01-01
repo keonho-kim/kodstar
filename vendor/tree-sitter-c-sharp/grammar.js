@@ -44,6 +44,8 @@ export default grammar({
   name: 'c_sharp',
 
   conflicts: $ => [
+    [$.modifier, $._lambda_expression_init, $._reserved_identifier],
+    [$.modifier, $._lambda_expression_init, $.anonymous_method_expression, $._reserved_identifier],
     [$._simple_name, $.generic_name],
     [$._simple_name, $.type_parameter],
     [$._simple_name, $.subpattern],
@@ -1586,7 +1588,7 @@ export default grammar({
     from_clause: $ => seq(
       'from',
       optional(field('type', $.type)),
-      field('name', $.identifier),
+      field('name', choice($.identifier, alias('_', $.identifier))),
       'in',
       $.expression,
     ),
@@ -2126,6 +2128,7 @@ export default grammar({
     _reserved_identifier: _ => choice(
       'alias',
       'ascending',
+      'async',
       'by',
       'descending',
       'equals',
@@ -2237,7 +2240,7 @@ export default grammar({
           $.string_literal,
         ),
       ),
-      /\n/,
+      $._directive_end,
     ),
 
     preproc_pragma: $ => seq(
@@ -2252,38 +2255,38 @@ export default grammar({
             ))),
         seq('checksum', $.string_literal, $.string_literal, $.string_literal),
       ),
-      /\n/,
+      $._directive_end,
     ),
 
-    preproc_nullable: _ => seq(
+    preproc_nullable: $ => seq(
       preprocessor('nullable'),
       choice('enable', 'disable', 'restore'),
       optional(choice('annotations', 'warnings')),
-      /\n/,
+      $._directive_end,
     ),
 
     preproc_error: $ => seq(
       preprocessor('error'),
       $.preproc_arg,
-      /\n/,
+      $._directive_end,
     ),
 
     preproc_warning: $ => seq(
       preprocessor('warning'),
       $.preproc_arg,
-      /\n/,
+      $._directive_end,
     ),
 
     preproc_define: $ => seq(
       preprocessor('define'),
       $.preproc_arg,
-      /\n/,
+      $._directive_end,
     ),
 
     preproc_undef: $ => seq(
       preprocessor('undef'),
       $.preproc_arg,
-      /\n/,
+      $._directive_end,
     ),
 
     shebang_directive: _ => token(seq('#!', /.*/)),

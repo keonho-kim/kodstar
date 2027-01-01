@@ -1,5 +1,5 @@
 {
-  "reason": "Keep macro-provided control-flow headers opaque while preserving ordinary clauses and original byte positions.",
+  "reason": "Keep macro-provided control-flow headers opaque while preserving ordinary clauses and original byte positions. Parse clause-prefix macro replacements with their expressions and parameters intact. The consumer must match the missing tail. Disambiguate a complete case from a prefix at its closing token.",
   "replacements": [
     {
       "file": "grammar.js",
@@ -23,6 +23,18 @@
       "file": "grammar.js",
       "before": "    conflicts: $ => [",
       "after": "    conflicts: $ => [\n        [$._function_or_macro_clause, $.macro_case_expr, $._macro_body_expr],\n        [$.macro_case_expr, $._macro_body_expr],\n        [$.macro_case_expr, $.macro_catch_clause, $._macro_body_expr],\n        [$.macro_case_expr, $._cr_clause_or_macro],\n        [$._cr_clause_or_macro, $._macro_body_expr],",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        _macro_def_replacement: $ => choice(",
+      "after": "        macro_case_prefix: $ => seq('case', field(\"expr\", $._expr), 'of', repeat1(seq($.cr_clause, ';'))),\n        macro_catch_prefix: $ => seq(\n            field(\"class\", $.try_class), field(\"pat\", $._catch_pat),\n            optional(field(\"stack\", $.try_stack)),\n            '->', repeat(seq($._expr, ','))\n        ),\n\n        _macro_def_replacement: $ => choice(\n            $.macro_case_prefix,\n            $.macro_catch_prefix,",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        [$.macro_case_expr, $._cr_clause_or_macro],",
+      "after": "        [$.macro_case_expr, $._cr_clause_or_macro],\n        [$._cr_clause_or_macro, $.macro_case_prefix],",
       "occurrences": 1
     }
   ]

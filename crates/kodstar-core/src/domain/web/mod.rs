@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/domain/web/paths.rs.
 
 mod paths;
-pub(crate) use paths::{join, request_path, route_matches};
+pub(crate) use paths::{join, pattern, request_path, route_matches};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) struct App {
@@ -15,7 +15,7 @@ pub(crate) struct App {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) struct Route {
-    pub app: App,
+    pub app: Option<App>,
     pub method: String,
     pub path: String,
     pub handler: Option<String>,
@@ -38,7 +38,8 @@ pub(crate) fn method(value: &str) -> Option<&'static str> {
         "delete" | "DELETE" => Some("DELETE"),
         "head" | "HEAD" => Some("HEAD"),
         "options" | "OPTIONS" => Some("OPTIONS"),
-        "all" | "ALL" => Some("ALL"),
+        "all" | "ALL" | "any" | "ANY" => Some("ALL"),
+        "trace" | "TRACE" => Some("TRACE"),
         _ => None,
     }
 }

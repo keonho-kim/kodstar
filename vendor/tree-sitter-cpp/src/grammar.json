@@ -4854,6 +4854,24 @@
                 "type": "SEQ",
                 "members": [
                   {
+                    "type": "ALIAS",
+                    "content": {
+                      "type": "SYMBOL",
+                      "name": "identifier"
+                    },
+                    "named": true,
+                    "value": "type_qualifier"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "_type_identifier"
+                  }
+                ]
+              },
+              {
+                "type": "SEQ",
+                "members": [
+                  {
                     "type": "CHOICE",
                     "members": [
                       {
@@ -7682,12 +7700,38 @@
         ]
       }
     },
+    "ms_asm_statement": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "_asm"
+            },
+            {
+              "type": "STRING",
+              "value": "__asm"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "macro_braces"
+        }
+      ]
+    },
     "_non_case_statement": {
       "type": "CHOICE",
       "members": [
         {
           "type": "CHOICE",
           "members": [
+            {
+              "type": "SYMBOL",
+              "name": "ms_asm_statement"
+            },
             {
               "type": "SYMBOL",
               "name": "macro_control"
@@ -12487,20 +12531,38 @@
           "type": "SEQ",
           "members": [
             {
-              "type": "STRING",
-              "value": "("
-            },
-            {
-              "type": "FIELD",
-              "name": "type",
-              "content": {
-                "type": "SYMBOL",
-                "name": "type_descriptor"
-              }
-            },
-            {
-              "type": "STRING",
-              "value": ")"
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": "("
+                    },
+                    {
+                      "type": "FIELD",
+                      "name": "type",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "type_descriptor"
+                      }
+                    },
+                    {
+                      "type": "STRING",
+                      "value": ")"
+                    }
+                  ]
+                },
+                {
+                  "type": "FIELD",
+                  "name": "type",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "macro_literal_type"
+                  }
+                }
+              ]
             },
             {
               "type": "FIELD",
@@ -12524,6 +12586,10 @@
                   {
                     "type": "SYMBOL",
                     "name": "_class_name"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "decltype"
                   },
                   {
                     "type": "SYMBOL",
@@ -14588,6 +14654,40 @@
         {
           "type": "STRING",
           "value": ";"
+        }
+      ]
+    },
+    "macro_literal_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_macro_literal_type"
+            },
+            "named": true,
+            "value": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "type",
+          "content": {
+            "type": "SYMBOL",
+            "name": "type_descriptor"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },
@@ -23068,6 +23168,9 @@
   ],
   "conflicts": [
     [
+      "parenthesized_type_declarator"
+    ],
+    [
       "_type_declarator",
       "sized_type_specifier"
     ],
@@ -23403,6 +23506,10 @@
     {
       "type": "SYMBOL",
       "name": "_macro_begin"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_macro_literal_type"
     },
     {
       "type": "SYMBOL",

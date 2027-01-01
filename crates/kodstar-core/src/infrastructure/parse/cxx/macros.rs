@@ -3,7 +3,8 @@
 // Usage: 구문 순회가 전처리 지시문과 매크로 경계를 방문할 때 호출한다.
 // Related: crates/kodstar-core/src/application/analysis/resolve/cxx/macros/mod.rs, crates/kodstar-core/src/infrastructure/parse/cxx/macros/wrappers.rs.
 
-mod annotations;
+pub(super) mod annotations;
+mod blocks;
 mod forward;
 mod headers;
 mod invocations;
@@ -86,6 +87,12 @@ impl Extractor<'_> {
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
             Some(node)
+        } else if node.kind() == "macro_literal_type"
+            && node
+                .parent()
+                .is_some_and(|p| p.kind() == "compound_literal_expression")
+        {
+            node.child_by_field_name("name")
         } else if matches!(
             node.kind(),
             "macro_block"
@@ -125,12 +132,8 @@ impl Extractor<'_> {
         let block_key = (self.language == crate::Language::C
             && wrappers::block_argument(node, self.source).is_some())
         .then(|| expression.clone());
-        let marker = if self.language == crate::Language::Cpp {
-            annotations::site(node, self.source)
-        } else {
-            None
-        };
-        let marker_key = marker.map(|_| expression.clone());
+        let marker = annotations::site(node, self.source);
+        let marker_key = block_key.is_none().then(|| expression.clone());
         self.usage(context, expression, RelationKind::References, span(name))?;
         if expanded || node.kind() == "macro_attribute" {
             // An enum entry cannot introduce a scope around later functions.
@@ -142,7 +145,7 @@ impl Extractor<'_> {
             name: "<native-macro-context>".into(),
             target: None,
             type_name: if outer {
-                None
+                marker_key
             } else {
                 marker_key.or_else(|| {
                     block_key
@@ -151,7 +154,12 @@ impl Extractor<'_> {
                         .map(str::to_owned)
                 })
             },
-            module: block_key,
+            // Several decorators may affect the same declaration. Retain
+            // their distinct token positions without storing argument text.
+            module: block_key.or_else(|| {
+                (name.start_byte() > affected.start_byte)
+                    .then(|| format!("@site:{}", name.start_byte() - affected.start_byte))
+            }),
             imported_name: if outer {
                 Some("outer".into())
             } else {
@@ -221,16 +229,35 @@ impl Extractor<'_> {
                     format!("{hash}:{arity}")
                 },
             ),
-            imported_name: if opaque
+            // A reset immediately followed by the same definition in the
+            // very same branch is atomic for all later uses. Do not infer
+            // this across an intervening include or preprocessor branch.
+            imported_name: if kind == "native_macro_undef"
+                && let Some(next) = node.next_named_sibling()
+                && matches!(next.kind(), "preproc_def" | "preproc_function_def")
+                && !next.has_error()
+                && self.source[node.end_byte()..next.start_byte()]
+                    .iter()
+                    .all(u8::is_ascii_whitespace)
+                && next
+                    .child_by_field_name("name")
+                    .is_some_and(|n| text(n, self.source) == name)
+            {
+                Some("adjacent-redefinition".into())
+            } else if opaque
                 && kind == "native_macro_definition"
                 && headers::plain(node, self.source)
             {
                 Some("function-header".into())
+            } else if target.is_some()
+                && let Some(role) = annotations::definition(node, self.source)
+            {
+                Some(role.to_owned())
             } else if opaque {
                 Some("opaque".into())
-            } else if self.language == crate::Language::Cpp
-                && target.is_some()
-                && let Some(role) = annotations::definition(node, self.source)
+            } else if target.is_some()
+                && self.language == crate::Language::C
+                && let Some(role) = blocks::boundary(node, self.source)
             {
                 Some(role.to_owned())
             } else if kind == "native_macro_object" && self.language == crate::Language::Cpp {

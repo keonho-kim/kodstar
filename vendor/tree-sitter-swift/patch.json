@@ -1,5 +1,5 @@
 {
-  "reason": "Preserve current Swift syntax, lifetime attributes and identifier spelling; keep literal text opaque before comment/operator scanning.",
+  "reason": "Support declaration macros, lifetime modifiers, module selectors, switches, key paths, multiline constraints, diagnostics and prefix operators.",
   "replacements": [
     {
       "file": "grammar.js",
@@ -147,6 +147,84 @@
       "file": "src/scanner.c",
       "before": "    // Figure out our scanner state",
       "after": "    // All external symbols are valid during recovery; do not consume code as literal text.\n    if (valid_symbols[LITERAL_ERROR_SENTINEL]) return false;\n    // Literal content takes priority over comment/operator extras, including after interpolation.\n    if (valid_symbols[LINE_STR_TEXT] || valid_symbols[MULTI_LINE_STR_TEXT]) {\n        const bool multiline = valid_symbols[MULTI_LINE_STR_TEXT];\n        bool consumed = false;\n        while (!lexer->eof(lexer) && lexer->lookahead != '\"' && lexer->lookahead != '\\\\') {\n            if (!multiline && (lexer->lookahead == '\\n' || lexer->lookahead == '\\r')) break;\n            advance(lexer);\n            consumed = true;\n        }\n        if (!consumed) return false;\n        lexer->mark_end(lexer);\n        lexer->result_symbol = multiline ? MULTI_LINE_STR_TEXT : LINE_STR_TEXT;\n        return true;\n    }\n    // Figure out our scanner state",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "  name: \"swift\",\n  conflicts: ($) => [\n    [$._contextual_simple_identifier, $._consume_operator, $._attribute_argument],\n        [$._consume_operator, $._attribute_argument],\n",
+      "after": "  name: \"swift\",\n  conflicts: ($) => [\n    [$.type_modifiers],\n    [$.type_modifiers, $._parameter_ownership_modifier],\n    [$._multiplicative_operator, $._prefix_unary_operator],\n    [$._contextual_simple_identifier, $._consume_operator, $._attribute_argument],\n        [$._consume_operator, $._attribute_argument],\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      ),\n    // The grammar just calls this whole thing a `type-identifier` but that's a bit confusing.\n    user_type: ($) => sep1($._simple_user_type, $._dot),\n    _simple_user_type: ($) =>\n      prec.right(\n",
+      "after": "      ),\n    // The grammar just calls this whole thing a `type-identifier` but that's a bit confusing.\n    user_type: ($) => sep1($._simple_user_type, choice($._dot, \"::\")),\n    _simple_user_type: ($) =>\n      prec.right(\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "            seq(\n              optional(seq(field(\"name\", $.simple_identifier), \":\")),\n              field(\"value\", $._expression)\n            ),\n            \",\"\n",
+      "after": "            seq(\n              optional(seq(field(\"name\", $.simple_identifier), \":\")),\n              field(\"value\", choice($._expression, $.existential_type))\n            ),\n            \",\"\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        )\n      ),\n    switch_statement: ($) =>\n      prec.right(\n",
+      "after": "        )\n      ),\n    _switch_consumed_value: ($) => prec(1, seq($._consume_operator, field(\"expr\", $.simple_identifier))),\n    switch_statement: ($) =>\n      prec.right(\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        seq(\n          \"switch\",\n          field(\"expr\", $._expression),\n          \"{\",\n          repeat($.switch_entry),\n",
+      "after": "        seq(\n          \"switch\",\n          field(\"expr\", choice($._expression, prec.dynamic(2, alias($._switch_consumed_value, $.consume_expression)))),\n          \"{\",\n          repeat($.switch_entry),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      prec.right(\n        PRECS.keypath,\n        seq(\n          \"\\\\\",\n          optional(\n            choice($._simple_user_type, $.array_type, $.dictionary_type)\n          ),\n          repeat(seq(\".\", $._key_path_component))\n        )\n      ),\n",
+      "after": "      prec.right(\n        PRECS.keypath,\n        choice(\n          token(\"\\\\.!\"),\n          seq(\n            \"\\\\\",\n            optional(choice($._simple_user_type, $.array_type, $.dictionary_type)),\n            repeat(seq(choice(\".\", $._dot), $._key_path_component))\n          )\n        )\n      ),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "          \"&\",\n          \"~\",\n          $._dot,\n          $.custom_operator\n",
+      "after": "          \"&\",\n          \"~\",\n          alias(token(prec(PRECS.regex, \"/\")), \"/\"),\n          $._dot,\n          $.custom_operator\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        optional($.type_parameters),\n        $._equal_sign,\n        field(\"value\", $._type)\n      ),\n    function_declaration: ($) =>\n",
+      "after": "        optional($.type_parameters),\n        $._equal_sign,\n        field(\"value\", $._type),\n        optional($.type_constraints)\n      ),\n    function_declaration: ($) =>\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    type_constraints: ($) =>\n      prec.right(seq($.where_keyword, sep1Opt($.type_constraint, \",\"))),\n    type_constraint: ($) =>\n      choice($.inheritance_constraint, $.equality_constraint),\n",
+      "after": "\n    type_constraints: ($) =>\n      prec.right(seq($.where_keyword, $.type_constraint, repeat(seq(\",\", optional($._implicit_semi), $.type_constraint)), optional(\",\"))),\n    type_constraint: ($) =>\n      choice($.inheritance_constraint, $.equality_constraint),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      ),\n    property_behavior_modifier: ($) => \"lazy\",\n    type_modifiers: ($) => repeat1(choice($.attribute, $.isolation_modifier)),\n    isolation_modifier: ($) => seq(\"nonisolated\", \"(\", choice(\"unsafe\", \"nonsending\"), \")\"),\n    member_modifier: ($) =>\n",
+      "after": "      ),\n    property_behavior_modifier: ($) => \"lazy\",\n    type_modifiers: ($) => repeat1(choice($.attribute, $.isolation_modifier, \"sending\")),\n    isolation_modifier: ($) => seq(\"nonisolated\", \"(\", choice(\"unsafe\", \"nonsending\"), \")\"),\n    member_modifier: ($) =>\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      ),\n    diagnostic: ($) =>\n      prec(\n        PRECS.comment,\n        seq(\n          $._hash_symbol,\n          choice(\n            // Using regexes here, rather than actually validating the string literal, because complex string literals\n            // cannot be used inside `token()` and we need that to ensure we get the right precedence.\n            seq(/error([^\\r\\n]*)/),\n            seq(/warning([^\\r\\n]*)/),\n            seq(/sourceLocation([^\\r\\n]*)/)\n          )\n        )\n      ),\n    // Dumping ground for any nodes that used to exist in the grammar, but have since been removed for whatever\n    // reason.\n",
+      "after": "      ),\n    diagnostic: ($) =>\n      prec(PRECS.comment, seq(\n        $._hash_symbol, choice(\"error\", \"warning\", \"sourceLocation\"), $.value_arguments\n      )),\n    // Dumping ground for any nodes that used to exist in the grammar, but have since been removed for whatever\n    // reason.\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": ") {\n    uint32_t hash_count = state->ongoing_raw_str_hash_count;\n    if (!valid_symbols[RAW_STR_PART]) {\n        return false;\n    } else if (hash_count == 0) {\n",
+      "after": ") {\n    uint32_t hash_count = state->ongoing_raw_str_hash_count;\n    if (!valid_symbols[RAW_STR_PART] && !valid_symbols[HASH_SYMBOL] &&\n        !valid_symbols[DIRECTIVE_IF] && !valid_symbols[DIRECTIVE_ELSEIF] &&\n        !valid_symbols[DIRECTIVE_ELSE] && !valid_symbols[DIRECTIVE_ENDIF]) {\n        return false;\n    } else if (hash_count == 0) {\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "\n        if (lexer->lookahead == '\"') {\n            advance(lexer);\n        } else if (hash_count == 1) {\n            lexer->mark_end(lexer);\n            *symbol_result = find_possible_compiler_directive(lexer);\n            return true;\n        } else {\n            return false;\n",
+      "after": "\n        if (lexer->lookahead == '\"') {\n            if (!valid_symbols[RAW_STR_PART]) return false;\n            advance(lexer);\n        } else if (hash_count == 1) {\n            lexer->mark_end(lexer);\n            *symbol_result = find_possible_compiler_directive(lexer);\n            return valid_symbols[*symbol_result];\n        } else {\n            return false;\n",
       "occurrences": 1
     }
   ]

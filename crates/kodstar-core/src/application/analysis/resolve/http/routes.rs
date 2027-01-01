@@ -1,4 +1,4 @@
-// Purpose: Hono 라우트·handler와 정적 mount를 세대 수명의 임시 인덱스로 구성.
+// Purpose: Project declarations, named registrations and static app mounts into one HTTP index.
 // Pattern: Bounded Projection.
 // Usage: HTTP resolver 준비 단계가 기존 binding을 순회.
 // Related: crates/kodstar-core/src/application/analysis/resolve/http/mod.rs, crates/kodstar-core/src/application/analysis/resolve/http/origin.rs.
@@ -18,8 +18,9 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
     prepared: &Prepared<'conn>,
 ) -> Result<()> {
     reset(c)?;
+    declarations(c, cancel)?;
     let present: bool = c.cached_row(
-        "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='hono_route')",
+        "SELECT EXISTS(SELECT 1 FROM atoms WHERE value='http_route')",
         [],
         |r| r.get(0),
     )?;
@@ -27,7 +28,7 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
         return Ok(());
     }
     let mut total: usize = 0;
-    let mut q = c.cached_prepare("SELECT file_id,scope_id,start_byte,target_local,module_name FROM bindings WHERE kind='hono_route' ORDER BY id")?;
+    let mut q = c.cached_prepare("SELECT file_id,scope_id,start_byte,target_local,module_name FROM bindings WHERE kind='http_route' ORDER BY id")?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
         cancel.check()?;
@@ -39,25 +40,49 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
             row.get(4)?,
         );
         let route: Route = serde_json::from_str(&data)
-            .map_err(|e| Error::caused_by("invalid Hono route evidence", e))?;
+            .map_err(|e| Error::caused_by("invalid route evidence", e))?;
         let Some(context) = context(c, file, None)? else {
             continue;
         };
-        let mut lookup = Lookup::new(c, prepared, &context, None, None, "handles", "");
-        let Some(app) = lookup.hono_app(&context, scope, position, &route.app, 0)? else {
-            continue;
+        let mut lookup = Lookup::new(
+            c,
+            prepared,
+            &context,
+            None,
+            None,
+            "calls",
+            route.handler.as_deref().unwrap_or(""),
+        );
+        let (root, prefix) = if let Some(app) = &route.app {
+            let Some(app) = lookup.hono_app(&context, scope, position, app, 0)? else {
+                continue;
+            };
+            (app.root, app.prefix)
+        } else {
+            (format!("file:{file}"), String::new())
         };
-        let Some(path) = web::join(&app.prefix, &route.path) else {
+        let Some(path) = web::join(&prefix, &route.path).and_then(|v| web::pattern(&v)) else {
             continue;
         };
         c.cached_execute("DELETE FROM resolution_candidates;", [])?;
         if let Some(target) = target {
             c.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT id FROM symbols WHERE file_id=?1 AND local_id=?2 AND kind IN ('function','method')",params![file,target])?;
         } else if let Some(handler) = route.handler {
-            lookup.expression(&context, scope, position, &handler, 0)?;
+            if let Some((module, symbol)) = handler
+                .strip_prefix("@module:")
+                .and_then(|s| s.split_once('#'))
+            {
+                lookup.module(&context, scope, module, Some(symbol), 0)?;
+            } else {
+                lookup.expression(&context, scope, position, &handler, 0)?;
+            }
+            if lookup.candidate_only || lookup.has_externals() {
+                lookup.reset_targets()?;
+                continue;
+            }
             c.cached_execute("DELETE FROM resolution_candidates WHERE id NOT IN (SELECT id FROM symbols WHERE kind IN ('function','method'))",[])?;
         }
-        total += c.cached_execute("INSERT OR IGNORE INTO http_routes SELECT ?1,?2,?3,?4,?5,id,?6 FROM resolution_candidates",params![file,position,app.root,route.method,path,route.last])?;
+        total += c.cached_execute("INSERT OR IGNORE INTO http_routes SELECT ?1,?2,?3,?4,?5,id,?6 FROM resolution_candidates",params![file,position,root,route.method,path,route.last])?;
         if total > 16384 || path.len() > 65536 {
             return Err(Error::new(
                 crate::domain::diagnostics::ErrorKind::Limit,
@@ -143,9 +168,43 @@ pub(in crate::application::analysis::resolve) fn prepare<'conn>(
 
 pub(in crate::application::analysis::resolve) fn reset(c: &Sql<'_>) -> Result<()> {
     c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS http_routes(file INTEGER,slot INTEGER,root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,PRIMARY KEY(file,slot,target)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS http_route_handler ON http_routes(target,root);
         CREATE TEMP TABLE IF NOT EXISTS http_mounts(parent TEXT,prefix TEXT,child TEXT,PRIMARY KEY(parent,prefix,child)) WITHOUT ROWID;
-        CREATE TEMP TABLE IF NOT EXISTS http_effective(root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,depth INTEGER,PRIMARY KEY(root,method,path,target,last)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS http_effective(root TEXT,method TEXT,path TEXT,target INTEGER,last INTEGER,depth INTEGER,
+        prefix TEXT AS (CASE WHEN instr(path,'/:')>0 OR instr(path,'/*')>0 THEN
+            substr(path,1,min(instr(path||'/:','/:'),instr(path||'/*','/*'))-1) END) VIRTUAL,
+        PRIMARY KEY(root,method,path,target,last)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS http_method_path ON http_effective(method,path);
+        CREATE INDEX IF NOT EXISTS http_patterns ON http_effective(method,prefix) WHERE prefix IS NOT NULL;
         DELETE FROM http_routes; DELETE FROM http_mounts; DELETE FROM http_effective;")?;
+    Ok(())
+}
+
+fn declarations(c: &Sql<'_>, cancel: &Cancellation) -> Result<()> {
+    use crate::domain::semantic::Space;
+    let mut scan = c.cached_prepare(
+        "SELECT t.name,s.id FROM contract_targets t CROSS JOIN symbols_rows s
+        ON s.file_id=t.file_id AND s.local_id=t.local_id WHERE t.name>=?1 AND t.name<?2",
+    )?;
+    for (space, root) in [(Space::Api, "api"), (Space::Handler, "handler")] {
+        let start = space.key("").stored();
+        let mut end = start.clone();
+        end.pop();
+        end.push(';');
+        let mut rows = scan.query(params![start, end])?;
+        while let Some(row) = rows.next()? {
+            cancel.check()?;
+            let raw: String = row.get(0)?;
+            let Some((method, path)) = raw[start.len()..].split_once(' ') else {
+                continue;
+            };
+            if let Some(normal) = web::pattern(path) {
+                c.cached_execute(
+                    "INSERT OR IGNORE INTO http_effective VALUES(?1,?2,?3,?4,1,0)",
+                    params![root, method, normal, row.get::<_, i64>(1)?],
+                )?;
+            }
+        }
+    }
     Ok(())
 }

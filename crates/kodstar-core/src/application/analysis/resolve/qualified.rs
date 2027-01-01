@@ -87,9 +87,35 @@ impl Lookup<'_, '_> {
                 return Ok(());
             }
         }
-        self.receiver_expression(context, scope, position, receiver, depth + 1, type_path)?;
+        // Descend to the innermost receiver once. Each hop consumes a
+        // member in source order, using the previous target as its scope.
+        // A package prefix remains whole until its namespace is known.
+        let mut pending = super::paths::SymbolPath::new(member, scope);
+        let mut head = receiver;
+        if receiver.contains('.')
+            && !receiver.contains([':', '(', '[', '<'])
+            && let Some((first, _)) = receiver.split_once('.')
+            && self
+                .receiver_binding(context, scope, position, first, type_path)?
+                .is_some()
+        {
+            while let Some((prefix, part)) = head.rsplit_once('.') {
+                if !prefix.contains('.') || part.is_empty() {
+                    break;
+                }
+                pending.push(part);
+                head = prefix;
+            }
+        }
+        self.receiver_expression(context, scope, position, head, depth + 1, type_path)?;
         if self.has_candidates()? || self.has_externals() {
-            return self.members(member);
+            while let Some(part) = pending.pop() {
+                self.members(part)?;
+                if !self.has_candidates()? && !self.has_externals() {
+                    break;
+                }
+            }
+            return Ok(());
         }
         if matches!(context.language, Language::Kotlin | Language::Swift) {
             let head = receiver

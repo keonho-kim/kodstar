@@ -88,7 +88,7 @@ impl SyntaxConfig {
             Language::C => Self {
                 classes: &["struct_specifier", "enum_specifier", "union_specifier"],
                 functions: &["function_definition"],
-                imports: &["preproc_include"],
+                imports: &["preproc_include", "preproc_call"],
                 calls: &["call_expression"],
                 call_field: "function",
             },
@@ -101,7 +101,7 @@ impl SyntaxConfig {
                     "union_specifier",
                 ],
                 functions: &["function_definition"],
-                imports: &["preproc_include"],
+                imports: &["preproc_include", "preproc_call"],
                 calls: &["call_expression"],
                 call_field: "function",
             },

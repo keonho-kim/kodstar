@@ -56,7 +56,43 @@ impl Lookup<'_, '_> {
                 return Ok(Some(Disposition::Discarded));
             }
         }
+        if explicit.is_some()
+            && result.targets.is_empty()
+            && !result.incomplete
+            && self.prepared.native_macros
+            && self.connection.cached_execute(
+                "INSERT OR IGNORE INTO resolution_candidates
+                 SELECT e.target FROM macro_expansions e JOIN symbols_rows s ON s.id=e.target
+                 WHERE e.fact=?1 AND e.operand=0 AND s.name=(SELECT id FROM atoms WHERE value=?2)",
+                rusqlite::params![self.fact, name],
+            )? > 0
+        {
+            self.dependency("native_macro", name, true)?;
+            self.candidate_only = true;
+            self.rule = "native_macro_definition";
+            self.reason = Some("macro supplied by the including source before this header");
+            return Ok(Some(Disposition::Handled));
+        }
         let found = !result.targets.is_empty();
+        if explicit.is_some()
+            && !found
+            && !result.incomplete
+            && self.prepared.native_macros
+            && self.connection.cached_row(
+                "SELECT EXISTS(SELECT 1 FROM macro_effects WHERE fact=?1)",
+                [self.fact],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            self.dependency("native_macro", name, false)?;
+            self.external_target(&format!("macro:{name}"))?;
+            self.rule = "native_header_contract";
+            self.candidate_only = true;
+            self.reason = Some(
+                "the included library establishes the syntax role, but the macro definition is external",
+            );
+            return Ok(Some(Disposition::Handled));
+        }
         if result.incomplete {
             self.candidate_only = true;
             self.reason = Some("macro visibility exceeds the include traversal limit");
@@ -109,6 +145,19 @@ impl Lookup<'_, '_> {
             {
                 return Ok(Some(Disposition::Handled));
             }
+            // Different slices of one translation unit can use different
+            // spellings of the same condition. Lexical dominance is stronger
+            // than comparing reconstructed predicate strings.
+            let proof = if uncertain
+                && !result.incomplete
+                && !result.may_be_undefined
+                && let [target] = result.targets.as_slice()
+            {
+                self.connection.cached_row("SELECT direct FROM macro_aliases WHERE id=?1 AND file=?2 AND until_site>?3",
+                    rusqlite::params![target.id,context.id,position],|r|r.get::<_,usize>(0)).optional()?
+            } else {
+                None
+            };
             // Other references establish a link to the directive only.
             self.rule = "native_macro_definition";
             for target in result.targets {
@@ -117,7 +166,12 @@ impl Lookup<'_, '_> {
                     [target.id],
                 )?;
             }
-            if uncertain {
+            if let Some(direct) = proof {
+                if direct <= position {
+                    self.rule = "guarded_macro_alias";
+                    self.reason = Some("unique local macro alias from a guarded declaration");
+                }
+            } else if uncertain {
                 self.candidate_only = true;
                 self.reason =
                     Some("macro definition depends on preprocessing or include selection");
@@ -134,4 +188,41 @@ impl Lookup<'_, '_> {
         }
         Ok(Some(Disposition::Handled))
     }
+}
+
+// An alias names an object in the preprocessing namespace, independently
+// of C statement recovery. Index only digest-verified, never-removed
+// aliases. A local guard supports an inference outside the protected region.
+pub(super) fn prepare_aliases(c: &crate::infrastructure::index::cached::Sql<'_>) -> Result<()> {
+    c.cached_execute("DELETE FROM macro_aliases", [])?;
+    c.cached_execute("WITH resets(file,key) AS MATERIALIZED (
+          SELECT file_id,name_key FROM bindings_rows WHERE kind=(SELECT id FROM atoms WHERE value='native_macro_undef'))
+        INSERT OR IGNORE INTO macro_aliases
+        SELECT s.id,s.file_id,1,CAST(d.value AS INTEGER),CAST(u.value AS INTEGER)
+        FROM bindings_rows b JOIN symbols_rows s ON s.file_id=b.file_id AND s.local_id=b.target_local
+        JOIN atoms d ON d.id=b.module_name JOIN atoms u ON u.id=b.imported_name
+        WHERE b.kind=(SELECT id FROM atoms WHERE value='native_alias_region')
+          AND NOT EXISTS (SELECT 1 FROM resets x WHERE x.file=b.file_id AND x.key=(SELECT id FROM atoms WHERE value='@native-macro:'||(SELECT value FROM atoms WHERE id=s.name)))",[])?;
+    if !c.cached_row("SELECT EXISTS(SELECT 1 FROM diagnostics WHERE code IN ('source_syntax_partial','source_macro_incomplete'))",[],|r|r.get::<_,bool>(0))? {
+        return Ok(())
+    }
+    c.execute_batch(
+        "WITH guards(file,condition,first) AS MATERIALIZED (
+            SELECT s.file_id, a.id,min(s.start_byte) FROM symbols_rows s
+            JOIN atoms n ON n.id=s.name JOIN atoms a ON a.id=s.condition
+            WHERE s.kind_value=(SELECT id FROM atoms WHERE value='macro')
+              AND a.value='(!defined('||n.value||'))'
+            GROUP BY s.file_id,a.id
+         )
+         INSERT OR IGNORE INTO macro_aliases
+         SELECT s.id,s.file_id,s.condition IS NOT NULL,NULL,NULL
+         FROM bindings_rows b JOIN symbols_rows s
+            ON s.file_id=b.file_id AND s.local_id=b.target_local
+         LEFT JOIN guards g ON g.file=s.file_id AND g.condition=s.condition
+         WHERE b.kind=(SELECT id FROM atoms WHERE value='native_macro_object')
+           AND b.module_name IS NOT NULL AND (s.condition IS NULL OR g.first<s.start_byte)
+           AND b.name_key NOT IN (SELECT name_key FROM bindings_rows WHERE kind=
+                (SELECT id FROM atoms WHERE value='native_macro_undef') AND name_key IS NOT NULL);",
+    )?;
+    Ok(())
 }

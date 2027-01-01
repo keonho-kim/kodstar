@@ -40,6 +40,11 @@ pub(super) fn row(writer: &mut impl Write, row: &OverviewRow) -> io::Result<()> 
             "{} | users {incoming} | {}:{}:{}",
             symbol.qualified_name, symbol.file, symbol.definition.line, symbol.definition.column
         ),
+        OverviewRow::UnusedCandidate { symbol, incoming } => writeln!(
+            writer,
+            "unused candidate {} | internal users {incoming} | {}:{}:{}",
+            symbol.qualified_name, symbol.file, symbol.definition.line, symbol.definition.column
+        ),
         OverviewRow::ImportCycle { files, sample } => {
             write!(writer, "import cycle | files {files}")?;
             for file in sample {

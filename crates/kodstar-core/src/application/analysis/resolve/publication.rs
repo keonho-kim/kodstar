@@ -75,6 +75,10 @@ impl Lookup<'_, '_> {
         let fact = self
             .fact
             .ok_or_else(|| Error::operation("cannot publish lookup without a syntax fact"))?;
+        if self.allocation && !self.candidate_only {
+            self.rule = "factory_allocation";
+            self.reason = Some("all modeled factory exits construct the same receiver type");
+        }
         let mut source = self.source_override.unwrap_or(source);
         if merged {
             source = if let Some(id) = self
@@ -133,7 +137,7 @@ impl Lookup<'_, '_> {
             if counts.0 > 0 {
                 self.native_macro_candidates(context)?;
             }
-            self.recovered_source_candidates(context, counts.0, counts.2)?;
+            self.recovered_source_candidates(context, source, counts.0, counts.2)?;
             counts
         };
         let key = format!(
@@ -195,21 +199,98 @@ impl Lookup<'_, '_> {
                      VALUES(?1,?2,?3,?4,'native_macro_definition')",params![fact,source,id,state])?;
             }
         }
+        // A nested macro contributes to this invocation independently of
+        // which outer definition was selected. Preserve the outer resolution.
+        if matches!(
+            self.rule,
+            "native_macro_definition" | "native_header_contract"
+        ) && self.prepared.native_macros
+            && expression.starts_with("@native-macro:")
+        {
+            let mut nested=self.connection.cached_prepare(
+                "SELECT e.target,a.value,e.conditional,s.file_id,e.operand FROM macro_expansions e JOIN symbols_rows s ON s.id=e.target
+                 JOIN atoms a ON a.id=s.name WHERE e.fact=?1
+                 AND NOT EXISTS(SELECT 1 FROM resolution_candidates c WHERE c.id=e.target)
+                 ORDER BY e.target")?;
+            let mut rows = nested.query([fact])?;
+            while let Some(row) = rows.next()? {
+                let target: i64 = row.get(0)?;
+                let operand: bool = row.get(4)?;
+                let rule = if operand {
+                    "native_macro_operand"
+                } else {
+                    "native_macro_expansion"
+                };
+                self.dependency(
+                    if operand {
+                        "header_name"
+                    } else {
+                        "native_macro"
+                    },
+                    row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
+                    true,
+                )?;
+                let uncertain = self.candidate_only
+                    || count != 1
+                    || row.get::<_, bool>(2)?
+                    || self.prepared.quality.may_be_partial(row.get(3)?);
+                let (state, reason) =
+                    if operand && !self.prepared.quality.may_be_partial(context.id) {
+                        (
+                            "inferred",
+                            Some("unique preceding type used by a visible macro contract"),
+                        )
+                    } else if uncertain {
+                        (
+                            "candidate",
+                            Some("nested replacement depends on the selected macro context"),
+                        )
+                    } else {
+                        ("resolved", None)
+                    };
+                if let Some(buffer) = &mut memory {
+                    buffer.push(
+                        self.connection,
+                        Edge {
+                            target: Some(target),
+                            rule,
+                            ..edge(state, reason)
+                        },
+                    )?;
+                } else {
+                    self.connection.cached_execute(
+                        "INSERT INTO resolution_relationships(fact_id,source_id,target_id,resolution,rule,reason)
+                         VALUES(?1,?2,?3,?4,?6,?5)",
+                        params![fact,source,target,state,reason,rule])?;
+                }
+            }
+        }
         let ambiguous = count + external_count > 1;
         if count > 0 {
-            let state = if ambiguous {
-                "ambiguous"
+            // Only a unique target with independent structural evidence
+            // can enter the default graph. Recovery and ambiguity take priority.
+            let (state, reason) = if ambiguous {
+                (
+                    "ambiguous",
+                    Some("multiple internal or external matching definitions"),
+                )
             } else if self.candidate_only {
-                "candidate"
+                ("candidate", self.reason)
+            } else if matches!(
+                self.rule,
+                "native_macro_forward"
+                    | "cpp_visible_field_type"
+                    | "literal_http_route"
+                    | "contract_identity"
+                    | "component_callback"
+                    | "static_member_invocation"
+                    | "injected_member"
+                    | "factory_allocation"
+                    | "guarded_macro_alias"
+            ) {
+                ("inferred", self.reason)
             } else {
-                "resolved"
-            };
-            let reason = if ambiguous {
-                Some("multiple internal or external matching definitions")
-            } else if self.candidate_only {
-                self.reason
-            } else {
-                None
+                ("resolved", None)
             };
             if let (Some(ram), Some(buffer)) = (&mut self.ram, &mut memory) {
                 for &target in &ram.ids {
@@ -251,6 +332,17 @@ impl Lookup<'_, '_> {
                 output
                     .internal
                     .execute(params![fact, source, state, self.rule, reason])?;
+                if self.prepared.member_bases
+                    && self.prepared.csharp.is_some()
+                    && state == "resolved"
+                    && matches!(self.relation, "inherits" | "implements" | "mixes_in")
+                {
+                    self.connection.cached_execute(
+                        "INSERT OR IGNORE INTO resolution_member_bases
+                         SELECT ?1,id,?2 FROM resolution_candidates",
+                        params![source, fact],
+                    )?;
+                }
             }
         }
         if external_count > 0 {

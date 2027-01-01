@@ -72,7 +72,7 @@ impl Lookup<'_, '_> {
             "SELECT EXISTS(SELECT 1 FROM resolution_returns r JOIN symbols s ON s.id=r.id
              WHERE r.depth=?1 AND NOT EXISTS(SELECT 1 FROM bindings b
                 WHERE b.file_id=s.file_id AND b.target_local=s.local_id AND (
-                    b.kind='return_type' AND ?2=0
+                    b.kind IN ('return_type','allocation_type') AND ?2=0
                     OR ?2 AND b.kind IN ('python_fixture_type','python_fixture_factory','python_fixture_unknown')
                 )
              ))", params![depth,fixture], |r|r.get(0),
@@ -104,6 +104,7 @@ impl Lookup<'_, '_> {
                 producer,
                 kind,
             } = record?;
+            self.allocation |= kind == "allocation_type";
             let Some(context) = crate::application::analysis::resolve::context(
                 self.connection,
                 file,

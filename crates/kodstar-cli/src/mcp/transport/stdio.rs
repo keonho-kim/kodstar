@@ -1,16 +1,14 @@
 // Purpose: MCP 표준 입출력의 크기·신호·정체 및 종료를 관리한다.
 // Pattern: Transport Adapter.
 // Usage: MCP stdio 서버가 SDK와 취소 가능한 Unix I/O를 연결한다.
-// Related: crates/kodstar-cli/src/mcp/mod.rs, crates/kodstar-cli/src/session/input.rs, crates/kodstar-cli/src/session/transport.rs.
+// Related: crates/kodstar-cli/src/mcp/mod.rs, crates/kodstar-cli/src/mcp/transport/stdio/pipe.rs.
 
 use super::{INPUT_LIMIT, IO_TIMEOUT, Server, shutdown};
-use crate::session::{
-    input::{self, Read},
-    transport::Writer,
-};
+mod pipe;
 use kodstar_core::{Cancellation, Error, Result};
+use pipe::{Read, Writer};
 use rmcp::{ServiceExt, transport::async_rw::AsyncRwTransport};
-use std::{sync::atomic::AtomicBool, time::Instant};
+use std::time::Instant;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
     runtime::Handle,
@@ -20,7 +18,7 @@ fn pump_input(mut stream: DuplexStream, cancel: Cancellation) -> Result<()> {
     let mut bytes = [0; 8192];
     let rt = Handle::current();
     while !cancel.is_cancelled() {
-        match input::read(&mut bytes)? {
+        match pipe::read(&mut bytes)? {
             Read::Eof => break,
             Read::Pending => continue,
             Read::Bytes(n) => {
@@ -39,7 +37,6 @@ fn pump_input(mut stream: DuplexStream, cancel: Cancellation) -> Result<()> {
 fn pump_output(mut stream: DuplexStream, cancel: Cancellation) -> Result<()> {
     let rt = Handle::current();
     let writer = Writer::new(std::io::stdout())?;
-    let bounded = AtomicBool::new(true);
     let mut bytes = [0; 8192];
     loop {
         let n = rt
@@ -48,8 +45,7 @@ fn pump_output(mut stream: DuplexStream, cancel: Cancellation) -> Result<()> {
         if n == 0 {
             return Ok(());
         }
-        let mut deadline = Some(Instant::now() + IO_TIMEOUT);
-        writer.send(&mut &bytes[..n], &cancel, &bounded, &mut deadline)?;
+        writer.send(&bytes[..n], &cancel, Instant::now() + IO_TIMEOUT)?;
     }
 }
 

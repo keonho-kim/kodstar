@@ -75,6 +75,11 @@ impl Extractor<'_> {
     }
 
     fn decorator_reference(&mut self, node: Node<'_>, context: &Context) -> Result<()> {
+        let name = context
+            .declaration_name
+            .and_then(|(a, b)| std::str::from_utf8(&self.source[a..b]).ok())
+            .unwrap_or("");
+        self.annotation_contract(node, context, name)?;
         let Some(value) = node.named_child(0) else {
             return Ok(());
         };

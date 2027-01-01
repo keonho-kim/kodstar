@@ -20,8 +20,19 @@ pub(super) struct Directive {
 
 pub(super) fn scan(source: &[u8], budget: usize, cancel: &Cancellation) -> Result<Vec<Directive>> {
     let mut output = Vec::new();
-    let mut at = 0;
     let mut used = 0usize;
+    visit(source, cancel, |range, text| {
+        append(&mut output, range, text, &mut used, budget)
+    })?;
+    Ok(output)
+}
+
+pub(in crate::infrastructure::parse) fn visit(
+    source: &[u8],
+    cancel: &Cancellation,
+    mut directive: impl FnMut(Range<usize>, &str) -> Result<()>,
+) -> Result<()> {
+    let mut at = 0;
     let mut next_check = 0;
     while at < source.len() {
         if at >= next_check {
@@ -46,9 +57,18 @@ pub(super) fn scan(source: &[u8], budget: usize, cancel: &Cancellation) -> Resul
                     None,
                 )
             })?;
-            append(&mut output, start..at, text, &mut used, budget)?;
+            directive(start..at, text)?;
         } else if source[at..].starts_with(b"//") {
-            at += memchr::memchr(b'\n', &source[at..]).unwrap_or(source.len() - at);
+            // A line splice precedes comment removal. An apparent directive
+            // on the following physical line can still be inside the comment.
+            loop {
+                at += memchr::memchr(b'\n', &source[at..]).unwrap_or(source.len() - at);
+                let end = at - usize::from(at > 0 && source[at - 1] == b'\r');
+                if at == source.len() || end == 0 || source[end - 1] != b'\\' {
+                    break;
+                }
+                at += 1;
+            }
         } else if source[at..].starts_with(b"/*") {
             let close = b"*/";
             at += 2;
@@ -69,6 +89,42 @@ pub(super) fn scan(source: &[u8], budget: usize, cancel: &Cancellation) -> Resul
             at += 1;
         }
     }
+    Ok(())
+}
+
+// A disabled arm can contain unmatched braces or even prose. In large
+// amalgamations the full condition graph may not fit. Remove only complete
+// literal-false arms using the same comment, string and continuation rules.
+pub(in crate::infrastructure::parse) fn inactive<'a>(
+    source: &'a [u8],
+    cancel: &Cancellation,
+) -> Result<std::borrow::Cow<'a, [u8]>> {
+    let mut output = std::borrow::Cow::Borrowed(source);
+    let mut disabled = None;
+    let mut nested = 0usize;
+    visit(source, cancel, |range, text| {
+        let text = text.trim_ascii();
+        let word = text
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or("");
+        if let Some(begin) = disabled {
+            match word {
+                "if" | "ifdef" | "ifndef" => nested += 1,
+                "endif" if nested > 0 => nested -= 1,
+                "elif" | "else" | "endif" if nested == 0 => {
+                    if begin < range.start {
+                        super::mask(&mut output.to_mut()[begin..range.start]);
+                    }
+                    disabled = None;
+                }
+                _ => {}
+            }
+        } else if word == "if" && text[2..].trim_ascii() == "0" {
+            disabled = Some(range.end);
+        }
+        Ok(())
+    })?;
     Ok(output)
 }
 

@@ -158,7 +158,7 @@ fn erlang_function_values_publish_references_and_candidate_indirect_calls() -> T
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             ..QueryOptions::default()
         },
         &Cancellation::default(),

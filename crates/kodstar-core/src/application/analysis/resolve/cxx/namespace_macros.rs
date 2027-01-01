@@ -191,26 +191,42 @@ impl Lookup<'_, '_> {
         if root.is_empty() || root.len() > 256 || rest.is_empty() {
             return Ok(false);
         }
-        let digest = blake3::hash(root.as_bytes()).to_hex();
-        if !self.connection.cached_row(
-            "SELECT EXISTS(SELECT 1 FROM cpp_namespace_spans WHERE digest=?1)",
-            [digest.as_str()],
-            |r| r.get::<_, bool>(0),
-        )? || self.binding(context, scope, position, root)?.is_some()
-        {
-            return Ok(false);
+        let path = expression.trim_start_matches("::");
+        let mut visible = false;
+        let mut count = 0;
+        // A wrapper can add more than one namespace. Try only qualified
+        // prefixes actually registered by a matched pair in this generation.
+        for (i, _) in path.match_indices("::").take(8) {
+            let tail = &path[i + 2..];
+            if tail.is_empty() {
+                continue;
+            }
+            let digest = blake3::hash(&path.as_bytes()[..i]).to_hex();
+            if !self.connection.cached_row(
+                "SELECT EXISTS(SELECT 1 FROM cpp_namespace_spans WHERE digest=?1)",
+                [digest.as_str()],
+                |r| r.get::<_, bool>(0),
+            )? {
+                continue;
+            }
+            if !visible {
+                if self.binding(context, scope, position, root)?.is_some() {
+                    return Ok(false);
+                }
+                self.prepare_visibility(context.id, position)?;
+                visible = true;
+            }
+            count += self.connection.cached_execute(
+                &CANDIDATES,
+                params![context.id, position, digest.as_str(), tail],
+            )?;
         }
-        self.prepare_visibility(context.id, position)?;
-        if self.connection.cached_execute(
-            &CANDIDATES,
-            params![context.id, position, digest.as_str(), rest],
-        )? == 0
-        {
+        if count == 0 {
             return Ok(false);
         }
         self.rule = "cpp_macro_namespace";
         self.candidate_only = true;
-        self.reason = Some("namespace supplied by unexpanded macro boundaries");
+        self.reason = Some("namespace supplied by visible macro boundaries");
         Ok(true)
     }
 }

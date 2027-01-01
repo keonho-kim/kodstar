@@ -3,12 +3,12 @@
 // Usage: application installation이 exclusive 실행 lease를 소유하고 호출.
 // Related: crates/kodstar-core/src/infrastructure/installation/mod.rs, crates/kodstar-core/src/infrastructure/cache/inspection.rs.
 
-use super::registry;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
-use crate::infrastructure::cache::{CacheStore, inspection, locks::FileLock};
+use crate::infrastructure::cache::registry;
+use crate::infrastructure::cache::{CacheStore, legacy};
 
 use std::{fs, path::Path};
 
@@ -25,7 +25,7 @@ const HOME_FILES: &[&str] = &[
 pub(crate) fn run(store: &CacheStore, cancel: &Cancellation) -> Result<()> {
     let path = store.home.join("projects.sqlite");
     if path.exists() {
-        registry(store, None)?;
+        registry::open(store, registry::Access::List)?;
     }
     home(store, false, cancel)?;
     home(store, true, cancel)?;
@@ -37,18 +37,6 @@ pub(crate) fn run(store: &CacheStore, cancel: &Cancellation) -> Result<()> {
     {
         regular(&registry_lock)?;
         remove_file(&registry_lock)?;
-    }
-    Ok(())
-}
-
-fn directory(path: &Path) -> Result<()> {
-    let m = fs::symlink_metadata(path)
-        .map_err(|e| Error::io("inspect uninstall directory", path, e))?;
-    if !m.is_dir() || m.file_type().is_symlink() {
-        return Err(Error::operation(format!(
-            "uninstall target is not a real directory: {}",
-            path.display()
-        )));
     }
     Ok(())
 }
@@ -69,13 +57,6 @@ fn regular(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hex_name(name: &str) -> bool {
-    name.len() == 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 fn home(store: &CacheStore, remove: bool, cancel: &Cancellation) -> Result<()> {
     let entries = fs::read_dir(&store.home)
         .map_err(|e| Error::io("inspect uninstall contents", &store.home, e))?;
@@ -91,29 +72,8 @@ fn home(store: &CacheStore, remove: bool, cancel: &Cancellation) -> Result<()> {
             if remove && !matches!(name, "installation.lock" | "install.json" | "registry.lock") {
                 remove_file(&entry.path())?;
             }
-        } else if hex_name(name) {
-            directory(&entry.path())?;
-            let (root, _) = store.read_record(&entry.path())?;
-            if remove {
-                use crate::infrastructure::cache::removal::{self, Removal};
-                if !matches!(
-                    removal::remove(store, name, &root, None, false, cancel)?,
-                    Removal::Removed
-                ) {
-                    return Err(Error::operation(
-                        "cache changed or became active during uninstall; remaining data was preserved",
-                    ));
-                }
-            } else {
-                let _lease = FileLock::try_acquire(&entry.path().join("lease.lock"), false)?
-                    .ok_or_else(|| Error::operation("analysis cache is in use"))?;
-                if !inspection::inspect(&entry.path(), cancel, None)?.safe {
-                    return Err(Error::operation(format!(
-                        "unknown cache data was preserved: {}",
-                        entry.path().display()
-                    )));
-                }
-            }
+        } else if legacy::is_key(name) {
+            legacy::uninstall(store, &entry.path(), remove, cancel)?;
         } else {
             return Err(Error::operation(format!(
                 "unknown application data was preserved: {}",

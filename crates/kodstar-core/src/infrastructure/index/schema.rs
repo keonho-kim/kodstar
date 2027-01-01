@@ -1,6 +1,6 @@
 // Purpose: 분석 DB 생성 순서와 세대·통계·가상 테이블을 잇는 SQLite 제약.
 // Pattern: Storage Schema.
-// Usage: 새 분석 저장소의 트랜잭션에서만 실행한다.
+// Usage: 새 분석 저장소의 초기화와 쓰기 잠금 안의 스키마 변경에 사용한다.
 // Related: crates/kodstar-core/src/infrastructure/index/mod.rs, crates/kodstar-core/src/infrastructure/index/records/mod.rs.
 
 use super::{atoms, dependencies, dictionary, ranked_terms, records, relations};
@@ -11,12 +11,39 @@ pub(super) fn create(c: &Connection) -> Result<()> {
     c.execute_batch(dictionary::SCHEMA)?;
     c.execute_batch(INDEX)?;
     records::create(c)?;
+    c.execute_batch(MACRO_EFFECTS)?;
+    c.execute_batch(super::routes::SCHEMA)?;
+    c.execute_batch(PROGRAM)?;
     c.execute_batch(ranked_terms::SCHEMA)?;
+    c.execute_batch(ranked_terms::INSERT_TRIGGER)?;
     c.execute_batch(dependencies::SCHEMA)?;
     c.execute_batch(relations::SCHEMA)?;
     c.execute_batch(super::links::SCHEMA)?;
+    c.execute_batch(super::links::VIEWS)?;
     Ok(())
 }
+
+pub(super) const MACRO_EFFECTS: &str = "CREATE TABLE macro_effects (
+    fact INTEGER PRIMARY KEY REFERENCES facts_rows(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL CHECK(length(payload)<=4096)
+);";
+
+pub(super) const PROGRAM: &str = "
+CREATE TABLE contract_targets(
+ name TEXT NOT NULL, file_id INTEGER NOT NULL, local_id INTEGER NOT NULL,
+ PRIMARY KEY(name,file_id,local_id),
+ FOREIGN KEY(file_id,local_id) REFERENCES symbols_rows(file_id,local_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+) WITHOUT ROWID;
+CREATE INDEX contract_file ON contract_targets(file_id,local_id);
+CREATE TABLE program_ir (
+ file_id INTEGER NOT NULL, local_id INTEGER NOT NULL, body BLOB NOT NULL,
+ PRIMARY KEY(file_id,local_id),
+ FOREIGN KEY(file_id,local_id) REFERENCES scopes(file_id,local_id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE function_summary(
+ id INTEGER PRIMARY KEY REFERENCES symbols_rows(id) ON DELETE CASCADE,
+ outputs BLOB NOT NULL
+);";
 
 const INDEX: &str = r#"CREATE TABLE metadata (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

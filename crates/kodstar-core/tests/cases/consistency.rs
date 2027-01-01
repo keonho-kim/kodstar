@@ -158,6 +158,13 @@ fn unchanged_oversized_inputs_do_not_create_new_generations() -> TestResult {
         &mut |_| Ok(()),
     )?;
     assert_eq!(first.coverage.skipped_files, 1);
+    let result = project.query(Query::Symbols {
+        file: "large.rs".into(),
+    })?;
+    assert_eq!(
+        result.summary.ok_or("summary")?.reasons,
+        ["source_input_limit"]
+    );
     assert_eq!(first.generation, next.generation);
     assert!(!next.changed);
     Ok(())
@@ -224,6 +231,7 @@ fn stored_relation_registry_is_reported_until_an_explicit_refresh_rebuilds_it() 
         rusqlite::Connection::open(std::path::Path::new(&report.cache).join("index.sqlite"))?;
     connection.execute("UPDATE metadata SET relation_registry_version=1", [])?;
     drop(connection);
+    assert!(matches!(p.query(Query::Unused), Err(e) if e.kind==ErrorKind::Operation));
     let query = || Query::Symbols {
         file: "lib.rs".into(),
     };
@@ -237,6 +245,7 @@ fn stored_relation_registry_is_reported_until_an_explicit_refresh_rebuilds_it() 
     let refreshed = p.build(false)?;
     assert!(refreshed.changed);
     assert_eq!(refreshed.parsed_files, 1);
+    assert!(p.query(Query::Unused)?.rows.is_empty());
     assert_eq!(
         p.query(query())?
             .metadata

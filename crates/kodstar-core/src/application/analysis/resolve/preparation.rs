@@ -118,6 +118,8 @@ DELETE FROM go_workspace_ready;"#;
 
 pub(super) fn scratch(c: &Sql<'_>) -> Result<()> {
     c.execute_batch(STAGING)?;
+    c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS erl_links(fact INTEGER,target INTEGER,PRIMARY KEY(fact,target)) WITHOUT ROWID;
+        DELETE FROM erl_links;")?;
     super::modules::scopes::reset(c)?;
     c.execute_batch(PATH_CACHES)?;
     super::python::mro::reset(c)?;

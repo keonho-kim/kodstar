@@ -111,7 +111,8 @@ impl FromStr for RelationKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Direction {
     In,
     Out,
@@ -139,6 +140,7 @@ impl FromStr for Direction {
 #[serde(rename_all = "snake_case")]
 pub enum Resolution {
     Resolved,
+    Inferred,
     Candidate,
     Ambiguous,
     Unresolved,
@@ -148,6 +150,7 @@ impl Resolution {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Resolved => "resolved",
+            Self::Inferred => "inferred",
             Self::Candidate => "candidate",
             Self::Ambiguous => "ambiguous",
             Self::Unresolved => "unresolved",

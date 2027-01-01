@@ -38,10 +38,23 @@ impl Hasher for Digest {
 pub(crate) struct Fingerprinter {
     all: Digest,
     environment: Digest,
+    declaration: usize,
 }
 
 impl Fingerprinter {
-    pub(crate) fn push(&mut self, language: Language, fact: &mut Fact) {
+    pub(crate) fn push(&mut self, language: Language, fact: &mut Fact, source: &[u8]) {
+        // The replacement is intentionally absent from public signatures.
+        // A same-width edit can still change a consumer's active branch.
+        if matches!(language, Language::C | Language::Cpp)
+            && let Fact::Definition(def) = fact
+            && def.kind == crate::domain::symbols::SymbolKind::Macro
+        {
+            let body = source
+                .get(def.span.start_byte..def.span.end_byte)
+                .unwrap_or(source);
+            body.hash(&mut self.all);
+            body.hash(&mut self.environment);
+        }
         let original = match fact {
             Fact::Scope(s) if s.local_id != 0 => {
                 let original = s.span;
@@ -60,7 +73,30 @@ impl Fingerprinter {
         language.as_str().hash(&mut self.all);
         fact.hash(&mut self.all);
         restore_span(fact, original);
-        if !matches!(fact, Fact::Use(u) if matches!(u.relation, RelationKind::Calls | RelationKind::References))
+        // A declaration can move as a unit. Keep argument positions relative
+        // to that declaration so a length change in a preceding body stops here.
+        if let Fact::Definition(d) = fact {
+            self.declaration = d.span.start_byte;
+        }
+        if let Fact::Program { owner, .. } = fact {
+            ("callable_body", owner).hash(&mut self.environment);
+            return;
+        }
+        if let Fact::Binding(b) = fact
+            && super::movable_arguments(language.as_str())
+            && matches!(b.kind, "parameter" | "callable_value")
+            && b.span.start_byte >= self.declaration
+        {
+            let prior = b.span;
+            b.span = ZERO_SPAN;
+            b.span.start_byte = prior.start_byte - self.declaration;
+            b.span.end_byte = prior.end_byte - self.declaration;
+            language.as_str().hash(&mut self.environment);
+            fact.hash(&mut self.environment);
+            restore_span(fact, Some(prior));
+            return;
+        }
+        if !matches!(fact, Fact::Use(u) if matches!(u.relation, RelationKind::Calls | RelationKind::IndirectCall | RelationKind::References))
         {
             let position = replace_span(fact, language);
             language.as_str().hash(&mut self.environment);
@@ -82,8 +118,8 @@ fn replace_span(fact: &mut Fact, language: Language) -> Option<SourceSpan> {
         Fact::Scope(s) => &mut s.span,
         Fact::Definition(d) => &mut d.span,
         Fact::Binding(b) if matches!(b.kind, "function" | "go_signature") => {
-            if language == Language::Go {
-                // Package functions are visible independently of their source order.
+            if language == Language::Go || super::movable_arguments(language.as_str()) {
+                // The writer relocates named callable spans by stable local identity.
                 return Some(std::mem::replace(&mut b.span, ZERO_SPAN));
             }
             let original = b.span;

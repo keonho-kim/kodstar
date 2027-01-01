@@ -34,7 +34,7 @@ impl Lookup<'_, '_> {
                 self.external_target(&format!("route:{value}"))?;
                 self.rule = "static_route_declaration";
             }
-            "@component" => {
+            "@component" | "@island" => {
                 let tag = value;
                 let name =
                     if context.path.extension().is_some_and(|s| s == "vue") && tag.contains('-') {
@@ -52,6 +52,9 @@ impl Lookup<'_, '_> {
                     };
                 self.expression(context, scope, position, &name, 0)?;
                 self.razor_component_file(context, tag)?;
+                if kind == "@island" {
+                    self.rule = "hydrated_component";
+                }
             }
             _ => return Ok(false),
         }

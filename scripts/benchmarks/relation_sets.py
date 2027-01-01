@@ -11,10 +11,10 @@ from packed import Input
 
 def target(reader):
     identity, rule, reason, flags = (reader.number() for _ in range(4))
-    if flags > 7 or rule == 0:
+    if flags > 8 or rule == 0:
         raise ValueError("invalid relationship target")
     external = reader.text().decode("utf-8") if flags & 1 else None
-    state = ["resolved", "candidate", "ambiguous", "unresolved"][flags >> 1]
+    state = ["resolved", "candidate", "ambiguous", "unresolved", "inferred"][flags >> 1]
     return [identity or None, external, state, rule, reason or None]
 
 

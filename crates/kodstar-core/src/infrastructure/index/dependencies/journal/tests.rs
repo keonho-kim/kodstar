@@ -97,3 +97,45 @@ fn oversized_evidence_preserves_prior_misses_and_later_replacements() -> Result<
     assert_eq!(summary, (3, 1, 65536));
     Ok(())
 }
+
+#[test]
+fn dependencies_survive_rollover_and_an_oversized_last_write() -> Result<()> {
+    use crate::infrastructure::index::fixed::Budget;
+    let c = Connection::open_in_memory()?;
+    c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 8 << 20)?;
+    c.execute_batch(
+        "BEGIN;
+         CREATE TABLE resolution_dependencies(fact_id,kind,lookup_key,found,
+             PRIMARY KEY(fact_id,kind,lookup_key)) WITHOUT ROWID;
+         CREATE TABLE dictionary_blocks(id);
+         CREATE TABLE dictionary_routes(id);
+         CREATE TABLE lookup_pages(id);
+         CREATE TABLE atoms(id,value);
+         CREATE TABLE facts_rows(language);",
+    )?;
+    let budget = Budget::new(&c, "lookup budget")?;
+    budget.reserve((4 << 20) + (512 << 10))?;
+    let mut journal = Journal::new(&c, budget.limit);
+    journal.buffer_initial(&budget, &crate::Cancellation::default())?;
+    // The same lookup crosses a full batch, a later batch and SQL replay.
+    let key = "a".repeat(4096);
+    for fact in 1..=640 {
+        journal.record(1, fact, "scope", &key, true)?;
+    }
+    journal.record(1, 1, "scope", &key, false)?;
+    journal.record(1, 2, "scope", &"x".repeat(65536), false)?;
+    journal.prepare_read()?;
+    let saved = c.query_row(
+        "SELECT count(*), sum(found),max(length(lookup_key)) FROM resolution_dependencies",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, usize>(0)?,
+                r.get::<_, usize>(1)?,
+                r.get::<_, usize>(2)?,
+            ))
+        },
+    )?;
+    assert_eq!(saved, (641, 639, 65536));
+    Ok(())
+}

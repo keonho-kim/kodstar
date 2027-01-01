@@ -9,6 +9,7 @@ use crate::domain::languages::Language;
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::{OptionalExtension, params};
 
+pub(super) mod csharp;
 pub(super) mod cxx;
 #[cfg(test)]
 mod tests;
@@ -29,6 +30,51 @@ pub(super) fn prepare_paths(connection: &Connection) -> Result<()> {
            AND s.language_id IN (SELECT id FROM atoms WHERE value IN ('rust','csharp','php','elixir'))
            AND (s.language<>'rust' OR f.status_id=(SELECT id FROM atoms WHERE value='analyzed'));",
     )?;
+    referenced_namespaces(connection)
+}
+
+fn referenced_namespaces(c: &Connection) -> Result<()> {
+    use crate::infrastructure::cache::paths::{cache_key, path_from_bytes};
+    let mut q = c.cached_prepare(
+        "SELECT f.path,m.value FROM bindings_rows b
+         JOIN files_rows f ON f.id=b.file_id JOIN atoms m ON m.id=b.module_name
+         WHERE b.kind=(SELECT id FROM atoms WHERE value='dotnet_reference')",
+    )?;
+    let mut refs = q.query([])?;
+    let mut root = None;
+    while let Some(row) = refs.next()? {
+        let source = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
+        if source.extension().is_none_or(|ext| ext != "csproj") {
+            continue;
+        }
+        let raw: String = row.get(1)?;
+        if raw.contains(['$', '*', '?', ';', '@', '%']) {
+            continue;
+        }
+        let Some(target) = source
+            .parent()
+            .and_then(|p| super::indexed_paths::normalize(p, &raw.replace('\\', "/")))
+        else {
+            continue;
+        };
+        if target.extension().is_none_or(|ext| ext != "csproj") || source == target {
+            continue;
+        }
+        let base = match &root {
+            Some(path) => path,
+            None => root.insert(path_from_bytes(
+                &crate::infrastructure::index::metadata::root(c)?,
+            )?),
+        };
+        // Materialize only declarations owned by the referenced assembly. Do
+        // not forward an already imported namespace through another project.
+        c.cached_execute("INSERT OR IGNORE INTO namespace_paths
+            SELECT n.language,p.id,n.name,n.file_id,n.owner_id,n.analyzed
+            FROM atoms p JOIN namespace_paths n JOIN files_rows f ON f.id=n.file_id AND f.package=n.package
+            WHERE p.value=?1 AND n.language=(SELECT id FROM atoms WHERE value='csharp')
+             AND n.package=(SELECT id FROM atoms WHERE value=?2)",
+             params![cache_key(&base.join(source)),cache_key(&base.join(target))])?;
+    }
     Ok(())
 }
 
@@ -228,7 +274,9 @@ impl Lookup<'_, '_> {
             WHERE n.file_id=?1 AND n.kind='module' ORDER BY p.depth LIMIT 1
           ) INSERT OR IGNORE INTO resolution_candidates
             SELECT s.id FROM symbols s JOIN symbols n ON n.id=s.owner_id JOIN files f ON f.id=s.file_id
-            WHERE s.language=?3 AND f.package=?4 AND s.name_key=?5
+            WHERE s.name_key_id=(SELECT id FROM atoms WHERE value=?5)
+              AND s.language_id=(SELECT id FROM atoms WHERE value=?3)
+              AND f.package_id=(SELECT id FROM atoms WHERE value=?4)
               AND (n.kind='module' AND replace(replace(n.qualified_name,'.','::'),char(92),'::') IN (SELECT name FROM nearest)
                    OR n.kind='file' AND NOT EXISTS(SELECT 1 FROM nearest))",
             params![context.id,scope,context.language.as_str(),context.package,name])?;

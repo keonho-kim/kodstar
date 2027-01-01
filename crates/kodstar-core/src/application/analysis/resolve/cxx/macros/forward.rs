@@ -76,9 +76,10 @@ impl Lookup<'_, '_> {
         }
         self.forwarded_from = Some((definition, conditional));
         self.rule = "native_macro_forward";
-        self.candidate_only = true;
-        self.reason =
-            Some("direct macro forwarding; expansion and overload selection are unverified");
+        self.candidate_only |= conditional;
+        self.reason = Some(
+            "direct macro forwarding preserves the argument list; runtime dispatch is unverified",
+        );
         Ok(true)
     }
 }

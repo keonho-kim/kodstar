@@ -7,11 +7,19 @@ use crate::domain::diagnostics::{Error, Result};
 use std::path::{Path, PathBuf};
 
 // Change when a built-in exclusion changes the set of discoverable paths.
-pub(crate) const REVISION: &[u8] = b"scan-policy/2";
+pub(crate) const REVISION: &[u8] = b"scan-policy/3";
+
+// An external application home has no effect on source discovery. The
+// standard .kodstar component is already excluded anywhere in the tree.
+pub(crate) fn cache_exclusion<'a>(root: &Path, cache: &'a Path) -> Option<&'a Path> {
+    let relative = cache.strip_prefix(root).ok()?;
+    (!relative.iter().any(crate::domain::source::internal_name)).then_some(cache)
+}
 
 pub(crate) struct Policy {
     root: PathBuf,
     cache: PathBuf,
+    nested_cache: bool,
     excluded: Vec<globset::GlobMatcher>,
 }
 
@@ -24,7 +32,8 @@ impl Policy {
             .map_err(|e| Error::caused_by("compile excluded paths", e))?;
         Ok(Self {
             root: root.into(),
-            cache: cache.into(),
+            cache: cache.to_owned(),
+            nested_cache: cache_exclusion(root, cache).is_some(),
             excluded,
         })
     }
@@ -47,18 +56,19 @@ impl Policy {
         if path == self.root {
             return true;
         }
-        if path.starts_with(&self.cache) {
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return !path.starts_with(&self.cache);
+        };
+        if self.nested_cache && path.starts_with(&self.cache) {
             return false;
         }
-        let Ok(relative) = path.strip_prefix(&self.root) else {
-            return true;
-        };
         !self.excludes(relative, directory)
     }
 
     fn excludes(&self, relative: &Path, directory: bool) -> bool {
-        let name = relative.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        matches!(name, ".git" | ".kodstar")
+        let filename = relative.file_name().unwrap_or_default();
+        let name = filename.to_str().unwrap_or_default();
+        crate::domain::source::internal_name(filename)
             || directory && name == "vendor" && !in_fixture(relative)
             || directory
                 && matches!(
@@ -101,6 +111,7 @@ mod tests {
             "/project/target/a",
             "/project/generated/a",
             "/project/.git",
+            "/project/lib/.kodstar/index.sqlite-wal",
             "/cache/a",
         ] {
             assert!(!p.accepts(Path::new(path), false), "{path}");

@@ -96,7 +96,9 @@ fn readers(source: &Connection, count: usize, cancel: &Cancellation) -> Result<V
     copy(source, file, pages, size, cancel)?;
     for db in &mut readers {
         cancel.check()?;
-        super::configure(db, false, 2 << 20)?;
+        // Main pages are immutable and shared by the OS. Each reader only
+        // needs its own small working set and independent temp tables.
+        super::configure(db, false, 768 << 10)?;
         db.set_limit(
             Limit::SQLITE_LIMIT_LENGTH,
             source.limit(Limit::SQLITE_LIMIT_LENGTH)?,

@@ -16,6 +16,7 @@ enum TokenType {
     SET,
     DOLLAR,
     PRIMARY_CONSTRUCTOR_SEMI,
+    ACCESSOR_SEMI,
 };
 
 #define MAX_WORD_SIZE 16
@@ -35,9 +36,15 @@ static bool scan_word(TSLexer *lexer, const char *const word) {
     return true;
 }
 
-static bool annotated_primary_constructor(TSLexer *lexer) {
+static bool annotated_member(TSLexer *lexer, bool constructor) {
     for (unsigned tokens = 0; tokens < 512 && !lexer->eof(lexer); ++tokens) {
         while (iswspace(lexer->lookahead)) skip(lexer);
+        if (lexer->lookahead == '/') {
+            skip(lexer);
+            if (lexer->lookahead != '/') return false;
+            while (!lexer->eof(lexer) && lexer->lookahead != '\n') skip(lexer);
+            continue;
+        }
         if (lexer->lookahead == '@') {
             skip(lexer);
             while (iswalnum(lexer->lookahead) || lexer->lookahead == '_' ||
@@ -71,7 +78,7 @@ static bool annotated_primary_constructor(TSLexer *lexer) {
             word[length++] = (char)lexer->lookahead;
             skip(lexer);
         }
-        if (!strcmp(word, "constructor")) return true;
+        if (constructor ? !strcmp(word, "constructor") : (!strcmp(word, "get") || !strcmp(word, "set"))) return true;
         if (strcmp(word, "internal") && strcmp(word, "private") &&
             strcmp(word, "protected") && strcmp(word, "public")) return false;
     }
@@ -82,7 +89,7 @@ static bool scan_words(TSLexer *lexer, const char words[MAX_WORDS][MAX_WORD_SIZE
                        uint8_t *index) {
     if (!scanned_word[0]) {
         for (uint8_t i = 0; i < MAX_WORD_SIZE - 1; i++) {
-            if (!iswalpha(lexer->lookahead)) {
+            if (!iswalnum(lexer->lookahead) && lexer->lookahead != '_') {
                 if (i == 0) {
                     return false;
                 }
@@ -222,9 +229,11 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
         char scanned_word[16] = {0};
     _switch:
         switch (lexer->lookahead) {
+            case ':':
+                skip(lexer);
+                return lexer->lookahead == ':';
             case ',':
             case '.':
-            case ':':
             case '*':
             case '%':
             case '>':
@@ -285,7 +294,7 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                 while (scan_words(lexer,
                                   (const char[16][16]){"public", "private", "protected", "internal", "abstract",
                                                        "final", "open", "override", "lateinit", "vararg", "noinline",
-                                                       "crossinline", "external", "suspend", "inline"},
+                                                       "crossinline", "external", "suspend", "inline", "actual"},
                                   scanned_word, NULL)) {
                     memset(scanned_word, 0, MAX_WORD_SIZE);
                     while (iswspace(lexer->lookahead)) {
@@ -327,8 +336,20 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                     }
                 }
                 // If `get` was found and the keyword is not valid, return a semi since it's being used as an identifier
-                else if (index == 3 && (!valid_symbols[GET] || lexer->lookahead == '[')) {
-                    return true;
+                else if (index == 3) {
+                    if (!valid_symbols[GET] || lexer->lookahead == '[' || lexer->lookahead == '.') return true;
+                    while (iswspace(lexer->lookahead)) skip(lexer);
+                    if (lexer->lookahead == '{') return true;
+                    if (lexer->lookahead == '(') {
+                        skip(lexer);
+                        while (iswspace(lexer->lookahead)) skip(lexer);
+                        // An accessor has no arguments. A DSL call starts a new statement.
+                        if (lexer->lookahead != ')') return true;
+                    }
+                }
+                else if (index == 4 && valid_symbols[SET] && iswspace(lexer->lookahead)) {
+                    while (iswspace(lexer->lookahead)) skip(lexer);
+                    if (lexer->lookahead == '=') return true;
                 }
                 // If `set` was found and the keyword is not valid, return a semi since it's being used as an identifier
                 else if (index == 4 && (!valid_symbols[SET] || lexer->lookahead == '[' || lexer->lookahead == '(' ||
@@ -340,8 +361,10 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                         if (lexer->lookahead == ')') return true;
                         // skip until the closing parenthesis
                         while (lexer->lookahead != ')' && !lexer->eof(lexer)) {
+                            if (lexer->lookahead == ',' || lexer->lookahead == '(') return true;
                             skip(lexer);
                         }
+                        if (lexer->eof(lexer)) return true;
                         skip(lexer);
 
                         while (iswspace(lexer->lookahead)) {
@@ -366,44 +389,14 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                 return true;
             case '@':
                 if (valid_symbols[PRIMARY_CONSTRUCTOR_SEMI]) {
-                    if (annotated_primary_constructor(lexer)) lexer->result_symbol = PRIMARY_CONSTRUCTOR_SEMI;
+                    if (annotated_member(lexer, true)) lexer->result_symbol = PRIMARY_CONSTRUCTOR_SEMI;
                     return true;
                 }
-                if (valid_symbols[CONSTRUCTOR]) {
-                    while (!iswspace(lexer->lookahead)) {
-                        skip(lexer);
-                    }
-                    while (iswspace(lexer->lookahead)) {
-                        skip(lexer);
-                    }
-                    char ctor[12] = "constructor";
-                    for (uint8_t i = 0; i < 11; i++) {
-                        if (lexer->lookahead != ctor[i]) {
-                            return true;
-                        }
-                        skip(lexer);
-                    }
-                    return false;
+                if (valid_symbols[ACCESSOR_SEMI]) {
+                    if (annotated_member(lexer, false)) lexer->result_symbol = ACCESSOR_SEMI;
+                    return true;
                 }
-                if (valid_symbols[GET] || valid_symbols[SET]) {
-                    bool saw_paren = false;
-                    while ((saw_paren ? lexer->lookahead != '\n' : !iswspace(lexer->lookahead))) {
-                        skip(lexer);
-                        if (lexer->lookahead == '(') {
-                            saw_paren = true;
-                        }
-                        if (lexer->lookahead == ')') {
-                            saw_paren = false;
-                        }
-                    }
-                    while (iswspace(lexer->lookahead)) {
-                        skip(lexer);
-                    }
-                    if (lexer->lookahead == '/') {
-                        return true;
-                    }
-                    goto _switch;
-                }
+                if (valid_symbols[CONSTRUCTOR]) return !annotated_member(lexer, true);
                 return true;
 
             default:
@@ -425,7 +418,7 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                     advance(lexer);
                     lexer->result_symbol = NOT_IS;
                     lexer->mark_end(lexer);
-                    return !iswalnum(lexer->lookahead);
+                    return !iswalnum(lexer->lookahead) && lexer->lookahead != '_';
                 }
             }
         }
@@ -438,7 +431,7 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
                 advance(lexer);
                 lexer->result_symbol = IN;
                 lexer->mark_end(lexer);
-                return !iswalnum(lexer->lookahead);
+                return !iswalnum(lexer->lookahead) && lexer->lookahead != '_';
             }
         }
     }

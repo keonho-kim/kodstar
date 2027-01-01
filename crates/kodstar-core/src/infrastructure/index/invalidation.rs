@@ -145,7 +145,7 @@ pub(crate) fn prepare_partial(connection: &Connection) -> Result<()> {
     connection.execute_batch("INSERT OR IGNORE INTO affected_facts
         SELECT id FROM facts WHERE file_id IN (SELECT id FROM changed_files)
         AND (file_id NOT IN (SELECT id FROM body_files)
-            OR file_id IN (SELECT id FROM body_files WHERE granular=0) AND relation IN ('calls','references'));
+            OR file_id IN (SELECT id FROM body_files WHERE granular=0) AND relation IN ('calls','references','indirect_call'));
         INSERT OR IGNORE INTO dependent_files SELECT file_id FROM facts WHERE id IN (SELECT id FROM affected_facts);
         INSERT OR IGNORE INTO dependent_files SELECT id FROM body_files;")?;
     include_dispatch(connection)?;

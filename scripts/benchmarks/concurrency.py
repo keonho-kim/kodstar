@@ -1,7 +1,7 @@
-# Purpose: Compare latency and semantic results of concurrent independent JSONL clients.
+# Purpose: Compare latency and semantic results of concurrent independent MCP clients.
 # Pattern: Benchmark Driver.
 # Usage: python3 scripts/benchmarks/concurrency.py --baseline PATH --candidate PATH --output REPORT
-# Related: crates/kodstar-cli/src/session/mod.rs, docs/development.md.
+# Related: crates/kodstar-cli/src/mcp/host.rs, docs/development.md.
 
 import argparse
 import concurrent.futures
@@ -23,10 +23,13 @@ import time
 
 @contextlib.contextmanager
 def session(binary, root, env):
-    child = subprocess.Popen([binary, "--verbose", "false", "serve", "--stdio"],
+    child = subprocess.Popen([binary, "--verbose", "false", "serve", "--root", root],
                              cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              bufsize=0)
     try:
+        exchange(child, -1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                           "clientInfo": {"name": "benchmark", "version": "1"}})
+        child.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         yield child
     finally:
         child.stdin.close()
@@ -42,43 +45,31 @@ def session(binary, root, env):
             raise RuntimeError(f"stdio server exited with {code}")
 
 
-def query(child, number, refresh):
-    request = {"protocol_version": 2, "id": number, "method": "query",
-               "params": {"query": {"kind": "symbols", "file": "main.rs"},
-                          "options": {"refresh": refresh}}}
-    child.stdin.write(json.dumps(request).encode() + b"\n")
-    digest = hashlib.sha256()
-    buffer = bytearray()
-    seen = []
+def exchange(child, number, method, params):
+    msg = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+    child.stdin.write(json.dumps(msg).encode() + b"\n")
+    body = bytearray()
     end = time.monotonic() + 30
-    while True:
+    while not body.endswith(b"\n"):
         if not select.select([child.stdout], [], [], max(0, end - time.monotonic()))[0]:
-            raise TimeoutError("query timeout")
+            raise TimeoutError("MCP timeout")
         data = os.read(child.stdout.fileno(), 65536)
-        if not data:
-            raise RuntimeError("incomplete response")
-        buffer.extend(data)
-        while b"\n" in buffer:
-            line, _, buffer = buffer.partition(b"\n")
-            event = json.loads(line)
-            kind = event["type"]
-            if event.get("id") != number or kind == "error":
-                raise RuntimeError(f"unexpected event {kind}: {event.get('message')}")
-            if kind == "complete":
-                if event["exit_code"] or seen != ["metadata", "result", "summary"]:
-                    raise RuntimeError(f"unexpected response {seen}")
-                return digest.hexdigest()
-            if kind == "progress":
-                continue
-            seen.append(kind)
-            row = event["data"]
-            if kind == "metadata":
-                row = {k: row[k] for k in ("coverage", "freshness", "generation")}
-            if kind == "result":
-                # Parallel extraction may assign different physical row IDs.
-                row.pop("id", None)
-                row["owner"] = row.get("owner") is not None
-            digest.update(json.dumps(row, sort_keys=True).encode())
+        if not data or len(body) + len(data) > 1024 * 1024:
+            raise RuntimeError("invalid MCP frame")
+        body.extend(data)
+    reply = json.loads(body)
+    if reply.get("id") != number or "error" in reply or reply["result"].get("isError"):
+        raise RuntimeError(f"failed MCP {method}")
+    return reply["result"]
+
+
+def query(child, number, refresh):
+    result = exchange(child, number, "tools/call", {"name": "search", "arguments": {
+        "action": "inspect", "params": {"file": "main.rs", "refresh": refresh},
+    }})["structuredContent"]
+    if not result["complete"] or [r["name"] for r in result["results"]] != ["target"]:
+        raise ValueError("expected one complete definition")
+    return hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
 
 
 def sample(binary, clients, count, refresh, temp):

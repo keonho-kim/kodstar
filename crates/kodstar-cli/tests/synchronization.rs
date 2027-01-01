@@ -13,10 +13,10 @@ fn metadata_commands_share_synchronization_and_keep_explicit_recovery_paths() ->
     project.write("fn first() {}")?;
     assert!(project.run(&["init"])?.status.success());
     for (index, args) in [
-        vec!["status"],
-        vec!["doctor"],
-        vec!["languages"],
-        vec!["cache", "list"],
+        vec!["search", "status"],
+        vec!["manage", "doctor"],
+        vec!["manage", "languages"],
+        vec!["manage", "cache-list"],
     ]
     .into_iter()
     .enumerate()
@@ -36,23 +36,22 @@ fn metadata_commands_share_synchronization_and_keep_explicit_recovery_paths() ->
     }
     project.write("fn broken( {")?;
     for args in [
-        vec!["status"],
-        vec!["doctor"],
-        vec!["languages"],
-        vec!["cache", "list"],
+        vec!["search", "status"],
+        vec!["manage", "doctor"],
+        vec!["manage", "languages"],
+        vec!["manage", "cache-list"],
     ] {
         let result = project.run(&args)?;
         assert_eq!(
             result.status.code(),
-            Some(if matches!(args[0], "status" | "doctor") {
+            Some(if matches!(args[1], "status" | "doctor") {
                 3
             } else {
                 0
             })
         );
-        if matches!(args[0], "status" | "doctor") {
-            let diagnostic = project.run(&[args[0], "--format", "json"])?;
-            let data: Value = serde_json::from_slice(&diagnostic.stdout)?;
+        if matches!(args[1], "status" | "doctor") {
+            let data: Value = serde_json::from_slice(&result.stdout)?;
             assert_eq!(data["coverage"]["partial_files"], 1);
             assert_eq!(data["complete"], false);
             assert!(
@@ -68,7 +67,7 @@ fn metadata_commands_share_synchronization_and_keep_explicit_recovery_paths() ->
         let result = project.run(&args)?;
         assert!(
             result.status.code()
-                == Some(if matches!(args[0], "status" | "doctor") {
+                == Some(if matches!(args[1], "status" | "doctor") {
                     3
                 } else {
                     0
@@ -81,6 +80,6 @@ fn metadata_commands_share_synchronization_and_keep_explicit_recovery_paths() ->
     }
     assert!(project.run(&["--help"])?.status.success());
     assert!(project.run(&["--version"])?.status.success());
-    assert!(project.run(&["cache", "clean"])?.status.success());
+    assert!(project.run(&["manage", "cache-clean"])?.status.success());
     Ok(())
 }

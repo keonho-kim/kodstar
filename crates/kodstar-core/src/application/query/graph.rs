@@ -15,17 +15,17 @@ use crate::domain::{
 use crate::infrastructure::index::reader::SymbolReader;
 use rusqlite::Connection;
 
-pub(super) struct Graph<'a> {
+pub(super) struct Graph<'a, 'out> {
     pub connection: &'a Connection,
     pub selected: &'a SelectedProject,
     pub options: &'a QueryOptions,
     pub cancel: &'a Cancellation,
-    pub sink: &'a mut dyn QuerySink,
+    pub sink: &'a mut super::scope::Output<'out>,
     pub summary: &'a mut QuerySummary,
     pub limit: Option<usize>,
 }
 
-impl Graph<'_> {
+impl Graph<'_, '_> {
     pub(super) fn run(
         &mut self,
         query: &Query,
@@ -34,9 +34,22 @@ impl Graph<'_> {
         symbols: u64,
     ) -> Result<()> {
         let db = self.connection;
+        let file = selection::prepared_file(first)?;
+        if let Query::Flow { selector } = query {
+            let id = selection::select(
+                db,
+                file,
+                selector,
+                self.limit,
+                self.cancel,
+                self.sink,
+                self.summary,
+            )?;
+            self.sink.symbol(id)?;
+            return self.flow(id);
+        }
         let explain = matches!(query, Query::Explain { .. });
         traversal::setup(db, self.options, explain)?;
-        let file = selection::prepared_file(first)?;
         let settings = &self.selected.settings;
         let limits = traversal::Limits {
             maximum: self.options.max_nodes.resolve(settings.max_nodes),
@@ -58,6 +71,7 @@ impl Graph<'_> {
                     };
                     self.seed(file, &selector, true)?;
                 } else {
+                    self.sink.file(db, file)?;
                     db.execute(
                         "INSERT INTO q_seeds SELECT id FROM symbols WHERE file_id=?1",
                         [file],
@@ -87,16 +101,45 @@ impl Graph<'_> {
                 if from == to {
                     return self.emit_symbol(from);
                 }
-                traversal::traverse(
-                    db,
-                    direction,
-                    depth,
-                    limits,
-                    self.cancel,
-                    self.summary,
-                    Some(to),
-                )?;
-                traversal::restrict_to_path(db, to, direction)?;
+                // Labels cover a superset of strict and filtered internal walks.
+                // Candidates and externals can add paths absent from this index.
+                let indexed = self.options.evidence != crate::Evidence::All
+                    && !self.options.include_external
+                    && matches!(self.options.max_nodes, crate::Limit::Default);
+                let possible = if indexed {
+                    crate::infrastructure::index::routes::possible(db, from, to, direction)?
+                } else {
+                    Some(direction)
+                };
+                if indexed
+                    && depth.is_none()
+                    && let Some(orientation) = possible
+                    && let Some(count) = traversal::shortcut::try_path(
+                        db,
+                        from,
+                        to,
+                        orientation,
+                        limits
+                            .memory_bytes
+                            .min(limits.maximum.unwrap_or(usize::MAX).saturating_mul(128)),
+                        self.cancel,
+                    )?
+                {
+                    self.summary.visited_count = count as u64;
+                } else if possible.is_some() {
+                    traversal::traverse(
+                        db,
+                        direction,
+                        depth,
+                        limits,
+                        self.cancel,
+                        self.summary,
+                        Some(to),
+                    )?;
+                    traversal::restrict_to_path(db, to, direction)?;
+                }
+                // Both endpoints belong to the answer even when disconnected.
+                self.sink.symbol(to)?;
             }
             Query::Explain { selector } => {
                 let id = self.seed(file, selector, self.options.members)?;
@@ -122,9 +165,11 @@ impl Graph<'_> {
             }
             _ => return Err(Error::operation("expected a graph query")),
         }
+        self.sink.seeds(db)?;
         relationships::stream_relationships(
             db,
             self.options.sites || explain,
+            matches!(query, Query::Impact { .. }),
             self.limit,
             self.cancel,
             self.sink,

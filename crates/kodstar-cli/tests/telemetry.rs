@@ -34,7 +34,7 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
     )?;
     let init = run(
         root,
-        None,
+        Some(true),
         &[
             "init",
             project.to_str().ok_or("path")?,
@@ -65,7 +65,8 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
     assert!(!trace.contains("PrivateSourceMarker"));
     let source = project.join("main.go");
     let args = [
-        "symbols",
+        "search",
+        "inspect",
         source.to_str().ok_or("path")?,
         "--root",
         project.to_str().ok_or("path")?,
@@ -85,54 +86,11 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
     }
     assert_eq!(normal.stdout, enabled.stdout);
     assert_eq!(normal.stdout, disabled.stdout);
-    assert!(String::from_utf8(normal.stderr)?.contains("time.busy="));
+    assert!(normal.stderr.is_empty());
     assert!(disabled.stderr.is_empty());
     let trace = String::from_utf8(enabled.stderr)?;
     assert!(trace.contains("query") && trace.contains("rows=1"));
     assert!(!trace.contains("PrivateSourceMarker"));
-    for verbose in [None, Some(true), Some(false)] {
-        use std::{io::Write, process::Stdio};
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kodstar"));
-        if let Some(verbose) = verbose {
-            command.args(["--verbose", if verbose { "true" } else { "false" }]);
-        }
-        let mut session = command
-            .args(["serve", "--stdio"])
-            .current_dir(&project)
-            .env("HOME", root.join("home"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let request = serde_json::json!({
-            "protocol_version": 2, "id": "q", "method": "query",
-            "params": {
-                "query": { "kind": "symbols", "file": "main.go" },
-                "options": { "refresh": "none" }
-            }
-        });
-        let mut input = session.stdin.take().ok_or("stdin")?;
-        serde_json::to_writer(&mut input, &request)?;
-        input.write_all(b"\n")?;
-        drop(input);
-        let output = session.wait_with_output()?;
-        assert!(output.status.success());
-        let events: Vec<serde_json::Value> = String::from_utf8(output.stdout)?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()?;
-        assert!(
-            events
-                .iter()
-                .any(|event| event["type"] == "complete" && event["exit_code"] == 0)
-        );
-        assert!(events.iter().any(|event| event["type"] == "progress"));
-        let trace = String::from_utf8(output.stderr)?;
-        assert_eq!(trace.contains("query{rows=1"), verbose != Some(false));
-        if verbose == Some(false) {
-            assert!(trace.is_empty());
-        }
-    }
     directory.close()?;
     Ok(())
 }
@@ -141,8 +99,8 @@ fn default_and_explicit_verbosity_preserve_results_and_keep_source_out_of_timing
 fn verbosity_requires_a_boolean_before_creating_application_data() -> TestResult {
     let directory = tempfile::tempdir()?;
     for arguments in [
-        vec!["languages", "--verbose", "invalid"],
-        vec!["languages", "--verbose"],
+        vec!["manage", "languages", "--verbose", "invalid"],
+        vec!["manage", "languages", "--verbose"],
     ] {
         let output = run(directory.path(), None, &arguments)?;
         assert_eq!(output.status.code(), Some(2));

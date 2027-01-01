@@ -24,6 +24,8 @@ impl Lookup<'_, '_> {
                     {
                         self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT id FROM symbols WHERE file_id=?1 AND kind='file'",[file])?;
                         self.rule = "explicit_configuration_reference";
+                    } else if kind == "extends" {
+                        self.missing_base(context, raw)?;
                     } else {
                         self.reason = Some("configuration is external, excluded or missing");
                     }

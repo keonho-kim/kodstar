@@ -87,6 +87,9 @@ if (tree_sitter_version_supports_emoji()) {
 module.exports = grammar({
   name: "swift",
   conflicts: ($) => [
+    [$.type_modifiers],
+    [$.type_modifiers, $._parameter_ownership_modifier],
+    [$._multiplicative_operator, $._prefix_unary_operator],
     [$._contextual_simple_identifier, $._consume_operator, $._attribute_argument],
         [$._consume_operator, $._attribute_argument],
     // @Type(... could either be an annotation constructor invocation or an annotated expression
@@ -464,7 +467,7 @@ module.exports = grammar({
         )
       ),
     // The grammar just calls this whole thing a `type-identifier` but that's a bit confusing.
-    user_type: ($) => sep1($._simple_user_type, $._dot),
+    user_type: ($) => sep1($._simple_user_type, choice($._dot, "::")),
     _simple_user_type: ($) =>
       prec.right(
         PRECS.ty,
@@ -1055,7 +1058,7 @@ module.exports = grammar({
           optional(sep1Opt(
             seq(
               optional(seq(field("name", $.simple_identifier), ":")),
-              field("value", $._expression)
+              field("value", choice($._expression, $.existential_type))
             ),
             ","
           )),
@@ -1192,12 +1195,13 @@ module.exports = grammar({
           $._block
         )
       ),
+    _switch_consumed_value: ($) => prec(1, seq($._consume_operator, field("expr", $.simple_identifier))),
     switch_statement: ($) =>
       prec.right(
         PRECS["switch"],
         seq(
           "switch",
-          field("expr", $._expression),
+          field("expr", choice($._expression, prec.dynamic(2, alias($._switch_consumed_value, $.consume_expression)))),
           "{",
           repeat($.switch_entry),
           "}"
@@ -1245,12 +1249,13 @@ module.exports = grammar({
     key_path_expression: ($) =>
       prec.right(
         PRECS.keypath,
-        seq(
-          "\\",
-          optional(
-            choice($._simple_user_type, $.array_type, $.dictionary_type)
-          ),
-          repeat(seq(".", $._key_path_component))
+        choice(
+          token("\\.!"),
+          seq(
+            "\\",
+            optional(choice($._simple_user_type, $.array_type, $.dictionary_type)),
+            repeat(seq(choice(".", $._dot), $._key_path_component))
+          )
         )
       ),
     key_path_string_expression: ($) =>
@@ -1304,6 +1309,7 @@ module.exports = grammar({
           $.bang,
           "&",
           "~",
+          alias(token(prec(PRECS.regex, "/")), "/"),
           $._dot,
           $.custom_operator
         )
@@ -1601,7 +1607,8 @@ module.exports = grammar({
         field("name", alias($.simple_identifier, $.type_identifier)),
         optional($.type_parameters),
         $._equal_sign,
-        field("value", $._type)
+        field("value", $._type),
+        optional($.type_constraints)
       ),
     function_declaration: ($) =>
       prec.right(
@@ -1728,7 +1735,7 @@ module.exports = grammar({
       ),
 
     type_constraints: ($) =>
-      prec.right(seq($.where_keyword, sep1Opt($.type_constraint, ","))),
+      prec.right(seq($.where_keyword, $.type_constraint, repeat(seq(",", optional($._implicit_semi), $.type_constraint)), optional(","))),
     type_constraint: ($) =>
       choice($.inheritance_constraint, $.equality_constraint),
     inheritance_constraint: ($) =>
@@ -2151,7 +2158,7 @@ module.exports = grammar({
         $.isolation_modifier
       ),
     property_behavior_modifier: ($) => "lazy",
-    type_modifiers: ($) => repeat1(choice($.attribute, $.isolation_modifier)),
+    type_modifiers: ($) => repeat1(choice($.attribute, $.isolation_modifier, "sending")),
     isolation_modifier: ($) => seq("nonisolated", "(", choice("unsafe", "nonsending"), ")"),
     member_modifier: ($) =>
       choice(
@@ -2256,19 +2263,9 @@ module.exports = grammar({
         )
       ),
     diagnostic: ($) =>
-      prec(
-        PRECS.comment,
-        seq(
-          $._hash_symbol,
-          choice(
-            // Using regexes here, rather than actually validating the string literal, because complex string literals
-            // cannot be used inside `token()` and we need that to ensure we get the right precedence.
-            seq(/error([^\r\n]*)/),
-            seq(/warning([^\r\n]*)/),
-            seq(/sourceLocation([^\r\n]*)/)
-          )
-        )
-      ),
+      prec(PRECS.comment, seq(
+        $._hash_symbol, choice("error", "warning", "sourceLocation"), $.value_arguments
+      )),
     // Dumping ground for any nodes that used to exist in the grammar, but have since been removed for whatever
     // reason.
     // Neovim applies updates non-atomically to the parser and the queries. Meanwhile, `tree-sitter` rejects any query

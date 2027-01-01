@@ -161,3 +161,18 @@ fn a_configuration_error_alone_adds_no_declarations_but_live_code_still_needs_co
     }
     Ok(())
 }
+
+#[test]
+fn inactive_literal_arms_keep_line_offsets_and_never_consume_a_live_sibling() -> Result<()> {
+    let source=b"// continued \\\n#if 0\nint keep;\n#if 0\n}\n#if PLATFORM\nbad tokens\n#endif\n#else\nint good;\n#endif\n#if 0\nunterminated\n";
+    let marked = directives::inactive(source, &Cancellation::default())?;
+    let expected = String::from_utf8_lossy(source);
+    assert_eq!(marked.len(), source.len());
+    for word in ["int keep", "int good", "unterminated"] {
+        let start = expected.find(word).unwrap();
+        assert_eq!(&marked[start..start + word.len()], word.as_bytes());
+    }
+    assert!(!marked.contains(&b'}'));
+    assert!(!marked.windows(3).any(|w| w == b"bad"));
+    Ok(())
+}

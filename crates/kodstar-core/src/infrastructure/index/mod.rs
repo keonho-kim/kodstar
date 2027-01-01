@@ -29,6 +29,7 @@ pub(crate) mod ranked_terms;
 pub(crate) mod reader;
 pub(crate) mod records;
 pub(crate) mod relations;
+pub(crate) mod routes;
 pub(crate) mod runtime;
 mod schema;
 pub(crate) mod snapshot;
@@ -42,8 +43,9 @@ use rusqlite::{Connection, OpenFlags};
 use crate::domain::diagnostics::{Error, Result};
 use crate::infrastructure::cache::paths::path_bytes;
 
-pub(crate) const STORAGE_VERSION: u32 = 22;
-pub(crate) const EXTRACTION_VERSION: u32 = 65;
+pub(crate) const STORAGE_VERSION: u32 = 25;
+pub(crate) const EXTRACTION_VERSION: u32 = 77;
+const EVIDENCE_UPDATE: &str = "this project needs an evidence index update; run kodstar init";
 const APPLICATION_ID: u32 = 0x4b535441;
 
 pub(crate) fn open(
@@ -52,21 +54,14 @@ pub(crate) fn open(
     writable: bool,
     cache_bytes: usize,
 ) -> Result<Connection> {
-    if !writable && !path.is_file() {
-        return Err(Error::not_found("no index found; run kodstar init first"));
-    }
-    if path
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
-        return Err(Error::operation("refusing symlink index database"));
-    }
+    // The project lease validates the database family before opening.
+    // NOFOLLOW also covers SQLite opens outside a normal project context.
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     } | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let mut connection = Connection::open_with_flags(path, flags)
+    let mut connection = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
         .map_err(|error| Error::caused_by(format!("open index {}", path.display()), error))?;
     configure(&mut connection, writable, cache_bytes)?;
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -93,16 +88,40 @@ pub(crate) fn open(
         transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
         transaction.pragma_update(None, "user_version", STORAGE_VERSION)?;
         transaction.commit()?;
-    } else if version != STORAGE_VERSION || application != APPLICATION_ID {
+    } else if matches!(version, 22..=24) && application == APPLICATION_ID && !writable {
+        return Err(Error::operation(EVIDENCE_UPDATE));
+    } else if !matches!(version, 22..=24 | STORAGE_VERSION) || application != APPLICATION_ID {
         return Err(Error::operation(format!(
             "incompatible index storage version {version}; explicitly clean this cache and run kodstar init"
         )));
     }
     let stored = metadata::root(&connection)?;
-    if stored != path_bytes(root) {
+    // Renaming a directory preserves its filesystem identity. A refresh
+    // can rebind just that directory; unrelated copies must never be used.
+    if stored != root.as_os_str().as_encoded_bytes()
+        && metadata::binding(&connection)?.root_identity.as_deref()
+            != Some(crate::infrastructure::filesystem::project_identity(root)?.as_str())
+    {
         return Err(Error::operation(
-            "index root does not match the selected project",
+            "index belongs to a different project directory",
         ));
+    }
+    if writable && matches!(version, 22..=24) {
+        // The writer lock and root check precede the additive projection upgrade.
+        // Existing edges retain their meaning until the new analysis commits.
+        let tx = connection.transaction()?;
+        if version == 22 {
+            tx.execute_batch("ALTER TABLE graph_edges ADD COLUMN inferred INTEGER NOT NULL DEFAULT 0 CHECK(inferred IN (0,1));
+                          DROP VIEW resolved_links;")?;
+            tx.execute_batch(links::VIEWS)?;
+        }
+        if version < 24 {
+            tx.execute_batch(schema::MACRO_EFFECTS)?;
+        }
+        tx.execute_batch(routes::SCHEMA)?;
+        tx.execute_batch(schema::PROGRAM)?;
+        tx.pragma_update(None, "user_version", STORAGE_VERSION)?;
+        tx.commit()?;
     }
     if writable {
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -158,6 +177,14 @@ fn configure(connection: &mut Connection, writable: bool, cache_bytes: usize) ->
     atoms::register(connection)?;
     dependencies::register(connection)?;
     packed::register_modules(connection)?;
+    set_cache_budget(connection, writable, cache_bytes)
+}
+
+pub(crate) fn set_cache_budget(
+    connection: &Connection,
+    writable: bool,
+    cache_bytes: usize,
+) -> Result<()> {
     // Compact rows and disk staging share the budget with prepared lookups and block codecs.
     let page_cache_bytes = if writable {
         cache_bytes.div_ceil(4)

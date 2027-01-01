@@ -28,3 +28,40 @@ fn include_bytes_are_separate_from_fact_transport_and_preserve_local_calls() -> 
     );
     Ok(())
 }
+
+#[test]
+fn large_c_keeps_declarations_guards_and_calls_across_windows() -> TestResult {
+    let p = Project::new()?;
+    let mut src = String::from(
+        "int leaf(int n){return n;}\n#define callback_hook(x)\nvoid apply(int (*cb)(int));\n#if FEATURE\n",
+    );
+    let filler = format!("/*{}*/\n#if CONFIG\n/* no-op */\n#endif\n", "x".repeat(510));
+    src.push_str(&filler.repeat(2100));
+    src.push_str("int here(void){return leaf(\n#if CONFIG\n3\n#else\n2\n#endif\n); }\n#endif\n");
+    src.push_str("int flags=1\n#if CFG\n#define BIT 4\n#endif\n#if MORE\n | BIT\n#endif\n;\n");
+    let line = src.lines().count() + 1;
+    src.push_str("int after(void){apply(callback_hook);return leaf(2);}\n");
+    p.write("large.c", &src)?;
+    let result = p.build(false)?;
+    assert_eq!(result.coverage.partial_files, 0);
+    let symbols = p.query(Query::Symbols {
+        file: "large.c".into(),
+    })?;
+    assert!(
+        symbols
+            .rows
+            .iter()
+            .any(|r| matches!(r,QueryRow::Symbol(s) if s.name=="after" && s.definition.line==line))
+    );
+    assert!(symbols.rows.iter().any(|r|matches!(r,QueryRow::Symbol(s) if s.name=="here" && s.condition.as_deref().is_some_and(|c|c.contains("FEATURE")))));
+    assert!(symbols.rows.iter().any(|r|matches!(r,QueryRow::Symbol(s) if s.name=="BIT" && s.condition.as_deref().is_some_and(|g|g.contains("CFG")))));
+    let rows = p.query(Query::Explain {
+        selector: selector("large.c", "after"),
+    })?;
+    assert!(
+        relationships(&rows).iter().any(
+            |r| r.site.span.line == line && r.target.as_ref().is_some_and(|s| s.name == "leaf")
+        )
+    );
+    Ok(())
+}

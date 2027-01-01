@@ -39,10 +39,15 @@ pub enum Language {
     Ejs,
     Blade,
     Razor,
+    Sql,
+    Protobuf,
+    Graphql,
+    OpenApi,
+    Css,
 }
 
 impl Language {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 30] = [
         Self::Python,
         Self::JavaScript,
         Self::TypeScript,
@@ -68,6 +73,11 @@ impl Language {
         Self::Ejs,
         Self::Blade,
         Self::Razor,
+        Self::Sql,
+        Self::Protobuf,
+        Self::Graphql,
+        Self::OpenApi,
+        Self::Css,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -97,7 +107,19 @@ impl Language {
             Self::Ejs => "ejs",
             Self::Blade => "blade",
             Self::Razor => "razor",
+            Self::Sql => "sql",
+            Self::Protobuf => "protobuf",
+            Self::Graphql => "graphql",
+            Self::OpenApi => "openapi",
+            Self::Css => "css",
         }
+    }
+
+    pub const fn is_contract(self) -> bool {
+        matches!(
+            self,
+            Self::Sql | Self::Protobuf | Self::Graphql | Self::OpenApi | Self::Css
+        )
     }
 
     pub const fn is_component(self) -> bool {
@@ -140,6 +162,18 @@ impl Language {
             Self::Ejs => &["ejs"],
             Self::Blade => &["blade.php"],
             Self::Razor => &["razor", "cshtml"],
+            Self::Sql => &["sql"],
+            Self::Protobuf => &["proto"],
+            Self::Graphql => &["graphql", "gql", "graphqls"],
+            Self::Css => &["css"],
+            Self::OpenApi => &[
+                "openapi.yaml",
+                "openapi.yml",
+                "openapi.json",
+                "swagger.json",
+                "swagger.yaml",
+                "swagger.yml",
+            ],
         }
     }
 

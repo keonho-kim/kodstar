@@ -177,6 +177,13 @@ impl Key for Fact {
                 f.number(7, *type_only)?;
                 f.span(11, *span)
             }
+            Fact::Program { owner, body, span } => {
+                f.number(1, 6u8)?;
+                f.number(2, *owner)?;
+                f.header(3, WireType::LengthDelimited, body.len() as u64)?;
+                f.0.write_all(body)?;
+                f.span(11, *span)
+            }
             Fact::Module {
                 name,
                 declaration_only,

@@ -124,6 +124,66 @@ impl Extractor<'_> {
     }
     pub(super) fn definition_exported(&self, node: Node<'_>, name: &str) -> bool {
         match self.language {
+            // Conservative visibility for the unused-code query. Attributes,
+            // foreign entry points and decorated functions can be registered
+            // without an ordinary caller in this project.
+            Language::Rust if node.kind() == "function_item" => {
+                let mut cursor = node.walk();
+                let exposed = node.named_children(&mut cursor).any(|n| {
+                    n.kind() == "visibility_modifier"
+                        || n.kind() == "function_modifiers"
+                            && child_kind(n, &["extern_modifier"]).is_some()
+                });
+                let mut previous = node.prev_named_sibling();
+                while let Some(comment) = previous.filter(|n| n.is_extra()) {
+                    previous = comment.prev_named_sibling();
+                }
+                exposed || previous.is_some_and(|n| n.kind() == "attribute_item")
+            }
+            Language::Python if node.kind() == "function_definition" => {
+                !name.starts_with('_')
+                    || node
+                        .parent()
+                        .is_some_and(|p| p.kind() == "decorated_definition")
+            }
+            Language::C | Language::Cpp if node.kind() == "function_definition" => {
+                let mut cursor = node.walk();
+                !node.named_children(&mut cursor).any(|n| {
+                    n.kind() == "storage_class_specifier" && text(n, self.source) == "static"
+                })
+            }
+            Language::CSharp
+            | Language::Java
+            | Language::Kotlin
+            | Language::Scala
+            | Language::Php
+                if matches!(
+                    node.kind(),
+                    "method_declaration" | "function_declaration" | "function_definition"
+                ) =>
+            {
+                let mut cursor = node.walk();
+                let mut private = false;
+                for child in node.named_children(&mut cursor) {
+                    match child.kind() {
+                        "annotation" | "attribute_list" => return true,
+                        "modifiers" | "visibility_modifier" | "modifier" | "access_modifier" => {
+                            let modifiers = text(child, self.source);
+                            if modifiers.contains('@')
+                                || modifiers.contains("override")
+                                || modifiers.contains("protected")
+                            {
+                                return true;
+                            }
+                            private |= modifiers
+                                .split_whitespace()
+                                .any(|m| m.eq_ignore_ascii_case("private"));
+                        }
+                        _ => break,
+                    }
+                }
+                !private
+            }
             Language::Swift => self.swift_exported(node),
             Language::Zig => {
                 let declaration = if matches!(

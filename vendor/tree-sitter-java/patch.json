@@ -1,10 +1,16 @@
 {
-  "reason": "Preserve current valid source forms using pinned official grammar inputs and reproducible generation.",
+  "reason": "Support static imports and Java module imports in the pinned grammar.",
   "replacements": [
     {
       "file": "grammar.js",
       "before": "      $._unannotated_type,\n      '...',",
       "after": "      $._unannotated_type,\n      repeat($._annotation),\n      '...',",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    import_declaration: $ => seq(\n      'import',\n      optional('static'),\n      $._name,\n      optional(seq('.', $.asterisk)),\n",
+      "after": "    import_declaration: $ => seq(\n      'import',\n      optional(choice('static', 'module')),\n      $._name,\n      optional(seq('.', $.asterisk)),\n",
       "occurrences": 1
     }
   ]

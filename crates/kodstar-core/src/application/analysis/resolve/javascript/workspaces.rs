@@ -133,20 +133,7 @@ impl Lookup<'_, '_> {
         let patterns = patterns.query_map([root], |r| r.get::<_, String>(0))?;
         for pattern in patterns {
             let pattern = pattern?;
-            if pattern.len() > 4096 {
-                return Err(Error::new(
-                    ErrorKind::Limit,
-                    "workspace pattern exceeds 4096 bytes",
-                ));
-            }
-            let (exclude, pattern) = pattern
-                .strip_prefix('!')
-                .map_or((false, pattern.as_str()), |p| (true, p));
-            let matcher = globset::GlobBuilder::new(pattern.trim_start_matches("./"))
-                .literal_separator(true)
-                .build()
-                .map_err(|e| Error::caused_by("invalid workspace pattern", e))?
-                .compile_matcher();
+            let (exclude, matcher) = workspace_pattern(&pattern)?;
             let mut packages=self.connection.cached_prepare("SELECT f.id,f.path,f.declared_module FROM files f WHERE f.status='auxiliary' AND f.declared_module<>'' AND EXISTS(SELECT 1 FROM bindings b WHERE b.file_id=f.id AND b.kind='package_manifest') ORDER BY f.id")?;
             let packages = packages.query_map([], |r| {
                 Ok((
@@ -162,7 +149,8 @@ impl Lookup<'_, '_> {
                 else {
                     continue;
                 };
-                if !(matches!(pattern, "." | "./") && relative.as_os_str().is_empty()
+                if !(matches!(pattern.trim_start_matches('!'), "." | "./")
+                    && relative.as_os_str().is_empty()
                     || matcher.is_match(relative))
                 {
                     continue;
@@ -183,4 +171,24 @@ impl Lookup<'_, '_> {
         self.connection.cached_execute("DELETE FROM resolution_workspace_packages WHERE root=?1 AND manifest IN (SELECT manifest FROM resolution_workspace_excluded WHERE root=?1)",[root])?;
         Ok(())
     }
+}
+
+pub(in crate::application::analysis::resolve) fn workspace_pattern(
+    pattern: &str,
+) -> Result<(bool, globset::GlobMatcher)> {
+    if pattern.len() > 4096 {
+        return Err(Error::new(
+            ErrorKind::Limit,
+            "workspace pattern exceeds 4096 bytes",
+        ));
+    }
+    let (exclude, pattern) = pattern
+        .strip_prefix('!')
+        .map_or((false, pattern), |p| (true, p));
+    let matcher = globset::GlobBuilder::new(pattern.trim_start_matches("./"))
+        .literal_separator(true)
+        .build()
+        .map_err(|e| Error::caused_by("invalid workspace pattern", e))?
+        .compile_matcher();
+    Ok((exclude, matcher))
 }

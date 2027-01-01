@@ -95,6 +95,11 @@ pub(super) fn row(writer: &mut impl Write, row: &QueryRow) -> io::Result<()> {
                 edge.resolution,
                 edge.rule
             )?;
+            if let Some(evidence) = edge.path_evidence
+                && evidence != edge.resolution
+            {
+                writeln!(writer, "  impact path: {evidence}")?;
+            }
             if let Some(target) = &edge.target {
                 writeln!(
                     writer,
@@ -148,6 +153,13 @@ pub(super) fn row(writer: &mut impl Write, row: &QueryRow) -> io::Result<()> {
                 status.coverage.unsupported_files,
                 status.coverage.unresolved
             )?;
+            if status.coverage.modeled_macro_files > 0 {
+                writeln!(
+                    writer,
+                    "files with modeled macro syntax: {}",
+                    status.coverage.modeled_macro_files
+                )?;
+            }
             if let Some(error) = &status.last_error {
                 writeln!(writer, "last error: {error}")?;
             }
@@ -165,6 +177,12 @@ pub(super) fn row(writer: &mut impl Write, row: &QueryRow) -> io::Result<()> {
             cache.active,
             cache.reason.unwrap_or("")
         ),
+        QueryRow::Flow {
+            kind,
+            line,
+            target,
+            inputs,
+        } => writeln!(writer, "{line}  {kind}  {target}  {}", inputs.join(", ")),
         QueryRow::Diagnostic(diagnostic) => {
             writeln!(writer, "{}  {}", diagnostic.code, diagnostic.message)
         }

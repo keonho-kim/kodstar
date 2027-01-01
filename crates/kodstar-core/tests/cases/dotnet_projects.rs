@@ -184,3 +184,60 @@ fn over_budget_patterns_report_uncertainty_without_partial_merging() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn traversal_and_metadata_imports_do_not_claim_or_split_sources() -> TestResult {
+    let p = Project::new()?;
+    sources(&p)?;
+    p.write("Build.csproj",r#"<Project Sdk="Microsoft.Build.Traversal/2.0"><ItemGroup><ProjectReference Include="**/*.csproj"/></ItemGroup></Project>"#)?;
+    p.write("Directory.Build.props",r#"<Project><Import Project="$(MSBuildProjectDirectory)/Version.props" Condition="Exists('$(MSBuildProjectDirectory)/Version.props')"/></Project>"#)?;
+    p.write(
+        "app/Version.props",
+        "<Project><PropertyGroup><Version>1.0</Version></PropertyGroup></Project>",
+    )?;
+    p.write("app/App.csproj", r#"<Project Sdk="Microsoft.NET.Sdk"/>"#)?;
+    p.write("signed/Signed.csproj",r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../app/**/*.cs"/></ItemGroup></Project>"#)?;
+    p.build(false)?;
+    assert_eq!(key(&p, "app/First.cs")?, key(&p, "app/Second.cs")?);
+    assert!(
+        !p.doctor()?.rows.iter().any(
+            |r| matches!(r,QueryRow::Diagnostic(d) if d.code.starts_with("dotnet_membership"))
+        )
+    );
+    p.write(
+        "app/Version.props",
+        r#"<Project><ItemGroup><Compile Remove="Second.cs"/></ItemGroup></Project>"#,
+    )?;
+    p.build(false)?;
+    assert_ne!(key(&p, "app/First.cs")?, key(&p, "app/Second.cs")?);
+    Ok(())
+}
+
+#[test]
+fn explicit_project_reference_controls_namespace_imports() -> TestResult {
+    let p = Project::new()?;
+    let sdk = r#"<Project Sdk="Microsoft.NET.Sdk"/>"#;
+    p.write("lib/Lib.csproj", sdk)?;
+    p.write(
+        "lib/Target.cs",
+        "namespace Sample.Library { public class Target { public static void Run() {} } }",
+    )?;
+    p.write("app/App.csproj",r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><ProjectReference Include="..\lib\Lib.csproj"/></ItemGroup></Project>"#)?;
+    p.write("app/Caller.cs","using Sample.Library; namespace Application { class Caller { public void Work() { Target.Run(); } } }")?;
+    for expected in [true, false] {
+        p.build(false)?;
+        let rows = p.query(Query::Deps {
+            selector: selector("app/Caller.cs", "Application::Caller::Work"),
+        })?;
+        assert_eq!(
+            relationships(&rows)
+                .iter()
+                .any(|r| r.target.as_ref().is_some_and(|t| t.file == "lib/Target.cs")),
+            expected,
+            "{:?}",
+            rows.rows
+        );
+        p.write("app/App.csproj", sdk)?;
+    }
+    Ok(())
+}

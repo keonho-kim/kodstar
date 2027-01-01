@@ -33,9 +33,13 @@ impl Extractor<'_> {
             .named_children(&mut cursor)
             .position(|n| n.id() == node.id());
         if let Some(index) = index.filter(|i| *i >= first) {
-            self.hono_registration(
+            self.route_registration(
                 Route {
-                    app,
+                    app: self
+                        .framework
+                        .router(&app.name, node, self.source)
+                        .is_none()
+                        .then_some(app),
                     method,
                     path,
                     handler: None,

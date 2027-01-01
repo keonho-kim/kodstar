@@ -33,7 +33,7 @@ impl Options {
             .clone();
         let addr = args.get_one::<SocketAddr>("bind").copied();
         let bind = match args.get_one::<String>("transport").map(String::as_str) {
-            Some("stdio") if addr.is_none() => None,
+            None | Some("stdio") if addr.is_none() => None,
             Some("http") => {
                 let addr = addr.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 8765)));
                 if !addr.ip().is_loopback() {
@@ -60,7 +60,7 @@ impl Options {
 #[derive(Clone)]
 struct Server {
     host: Arc<host::Host>,
-    access: Access,
+    catalog: Arc<schema::Catalog>,
     queue: Arc<Semaphore>,
     workers: Arc<Semaphore>,
     updates: Arc<Semaphore>,
@@ -72,8 +72,8 @@ pub(crate) fn run(options: Options) -> Result<ExitCode> {
         .canonicalize()
         .map_err(|e| Error::caused_by("open MCP root", e))?;
     let server = Server {
-        host: Arc::new(host::Host::open(root, options.access)?),
-        access: options.access,
+        host: Arc::new(host::Host::open(root)?),
+        catalog: Arc::new(schema::Catalog::new(options.access)),
         queue: Arc::new(Semaphore::new(16)),
         workers: Arc::new(Semaphore::new(4)),
         updates: Arc::new(Semaphore::new(2)),
@@ -85,8 +85,8 @@ pub(crate) fn run(options: Options) -> Result<ExitCode> {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("kodstar", env!("CARGO_PKG_VERSION")))
-            .with_instructions(schema::instructions(self.access))
+            .with_server_info(Implementation::new("kodstar", kodstar_core::VERSION))
+            .with_instructions(schema::instructions(self.catalog.access))
     }
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Owned(vec![
@@ -99,7 +99,7 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(schema::list(self.access)))
+        Ok(ListToolsResult::with_all_items(self.catalog.list()))
     }
     async fn call_tool(
         &self,

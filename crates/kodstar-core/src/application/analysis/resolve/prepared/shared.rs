@@ -8,6 +8,23 @@ use crate::domain::diagnostics::Result;
 use rusqlite::Connection;
 
 impl Prepared<'_> {
+    pub(in crate::application::analysis::resolve) fn prepare_csharp(
+        &mut self,
+        c: &Connection,
+        cancel: &crate::Cancellation,
+    ) -> Result<()> {
+        let limit = (self.budget.remaining() / 4).min(4 << 20);
+        let mut budget = super::super::budget::Budget {
+            remaining: limit,
+            cancel,
+        };
+        if let Some(index) = super::super::namespaces::csharp::Index::load(c, &mut budget)? {
+            self.budget.reserve(limit - budget.remaining)?;
+            self.csharp = Some(std::sync::Arc::new(index));
+        }
+        Ok(())
+    }
+
     pub(in crate::application::analysis::resolve) fn prepare_quality(
         &mut self,
         c: &crate::infrastructure::index::cached::Sql<'_>,

@@ -23,6 +23,7 @@ fn candidate_query(language: Language) -> &'static str {
         Language::Rust
             | Language::C
             | Language::Cpp
+            | Language::CSharp
             | Language::Java
             | Language::Kotlin
             | Language::Swift
@@ -60,6 +61,14 @@ impl Lookup<'_, '_> {
         if context.language == Language::Python {
             return self.python_module_name(name, depth);
         }
+        if matches!(
+            context.language,
+            Language::JavaScript | Language::TypeScript
+        ) && self.prepared.script_modules.borrow().remaining > 0
+            && self.script_export(name, depth)?
+        {
+            return Ok(());
+        }
         let (head, tail) = name
             .split_once("::")
             .map_or((name, None), |(a, b)| (a, Some(b)));
@@ -95,6 +104,16 @@ impl Lookup<'_, '_> {
             |r| r.get(0),
         )?;
         if found {
+            if self.relation == "calls" && matches!(context.language,Language::JavaScript|Language::TypeScript)
+                && self.connection.cached_row(
+                    // Candidate sets are usually singletons. Starting with the
+                    // symbol table turns every imported call into a full scan.
+                    "SELECT EXISTS(SELECT 1 FROM resolution_candidates c CROSS JOIN symbols_rows s ON s.id=c.id
+                      WHERE s.kind_value=(SELECT id FROM atoms WHERE value='field'))",
+                    [],|r|r.get::<_,bool>(0))? {
+                self.candidate_only=true;
+                self.reason=Some("exported member value is known, its runtime callable is not established");
+            }
             if let Some(tail) = tail {
                 self.members(tail)?;
             }
@@ -112,6 +131,13 @@ impl Lookup<'_, '_> {
         }
         // Explicit names win over star exports. Star exports never forward `default`.
         if let Some(record) = self.single_export(head, rust_key, depth, indexed)? {
+            if context.language == Language::Rust
+                && let Some(next) = super::super::paths::Jump::exported(&record, head, tail)
+            {
+                self.jump = Some(next);
+                self.rule = "explicit_module_export";
+                return Ok(());
+            }
             self.resolve_export(context, &record, head, tail, depth)?;
             self.component_default(head, depth)?;
             self.rule = "explicit_module_export";

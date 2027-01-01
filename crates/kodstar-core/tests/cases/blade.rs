@@ -227,3 +227,19 @@ fn blade_php_attributes_are_not_comments_and_php_close_terminates_line_comments(
     }
     Ok(())
 }
+
+#[test]
+fn php_at_template_eof_can_omit_the_close_tag_only_outside_lexical_tokens() -> TestResult {
+    let p = Project::new()?;
+    p.write("page.blade.php", "Page\n<?php $foo(); // done")?;
+    let report = p.build(false)?;
+    assert_eq!(
+        report.coverage.failed_files + report.coverage.partial_files,
+        0
+    );
+    p.write("page.blade.php", "Page\n<?php $foo('unfinished")?;
+    assert_eq!(p.build(false)?.coverage.failed_files, 1);
+    p.write("page.blade.php", "Page\n@php $foo();")?;
+    assert_eq!(p.build(false)?.coverage.failed_files, 1);
+    Ok(())
+}

@@ -16,7 +16,7 @@ pub(crate) fn prepare(c: &Connection, file: i64, budget: usize) -> Result<bool> 
     let limit = budget / 144;
     let count: usize = c.query_row(
         "SELECT count(*) FROM (SELECT 1 FROM facts_rows WHERE file_id=?1
-        AND relation IN (SELECT id FROM atoms WHERE value IN ('calls','references')) LIMIT ?2)",
+        AND relation IN (SELECT id FROM atoms WHERE value IN ('calls','references','indirect_call')) LIMIT ?2)",
         params![file, limit.saturating_add(1)],
         |r| r.get(0),
     )?;
@@ -25,7 +25,7 @@ pub(crate) fn prepare(c: &Connection, file: i64, budget: usize) -> Result<bool> 
     }
     let mut select = c.prepare(&format!(
         "SELECT f.id,{FIELDS} FROM facts_rows f WHERE f.file_id=?1
-        AND f.relation IN (SELECT id FROM atoms WHERE value IN ('calls','references'))"
+        AND f.relation IN (SELECT id FROM atoms WHERE value IN ('calls','references','indirect_call'))"
     ))?;
     let mut rows = select.query([file])?;
     let mut insert = c.prepare("INSERT INTO body_original VALUES(?1,?2,?3)")?;

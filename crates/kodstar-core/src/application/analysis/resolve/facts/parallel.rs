@@ -25,7 +25,10 @@ pub(super) fn resolve<'conn>(
 ) -> Result<Option<u64>> {
     // Small inputs stay on the caller without creating any readers.
     let count: usize = c.query_row("SELECT count(*) FROM facts_rows", [], |r| r.get(0))?;
-    let ranges = count / 2048;
+    // Every additional reader requires a copy of the current dirty pages.
+    // Small local proofs are cheaper than copying and checking that image.
+    let pages: usize = c.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let ranges = count / 2048usize.max(pages.saturating_mul(16).min(8192));
     if ranges < 2 || prepared.buffer.is_none() {
         return Ok(None);
     }
@@ -67,6 +70,7 @@ pub(super) fn resolve<'conn>(
             };
             prepare_reader(c, &db, &shared)?;
             let indexes = Indexes {
+                csharp: prepared.csharp.clone(),
                 catalog: prepared.catalog.clone(),
                 directives: prepared.directives.clone(),
                 headers: prepared.headers.clone(),
@@ -180,6 +184,7 @@ fn prepare_reader(c: &Connection<'_>, db: &Database, cancel: &Cancellation) -> R
     crate::application::analysis::configurations::swift::reset(sql)?;
     http::routes::reset(sql)?;
     for (table, fields) in [
+        ("erl_links", "fact,target"),
         ("swift_membership", "file_id,manifest,target"),
         ("http_routes", "file,slot,root,method,path,target,last"),
         ("http_effective", "root,method,path,target,last,depth"),
@@ -232,6 +237,7 @@ fn has_table(c: &Database, name: &str) -> Result<bool> {
 }
 
 struct Indexes {
+    csharp: Option<Arc<namespaces::csharp::Index>>,
     catalog: Option<Arc<super::super::catalog::Catalog>>,
     directives: Option<Arc<super::super::cxx::macros::directives::Index>>,
     headers: Option<Arc<super::super::cxx::providers::Index>>,
@@ -249,6 +255,7 @@ fn worker(
     let c = &Connection::new(db)?;
     namespaces::prepare_paths(c)?;
     let mut prepared = Prepared::new(db)?;
+    prepared.csharp = indexes.csharp;
     prepared.catalog = indexes.catalog;
     prepared.directives = indexes.directives;
     prepared.headers = indexes.headers;

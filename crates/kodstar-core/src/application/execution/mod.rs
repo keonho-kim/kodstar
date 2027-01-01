@@ -5,17 +5,18 @@
 
 pub(crate) mod commands;
 pub(crate) mod context;
+pub(super) mod demand;
 mod reads;
 pub(super) mod refresh;
 mod watch;
 
 use super::{engine::Engine, workspace::ProjectOptions};
 use crate::domain::{cancellation::Cancellation, diagnostics::Result, results::Progress};
-use crate::infrastructure::{cache::CacheStore, index::runtime::BusyScope};
+use crate::infrastructure::index::runtime::BusyScope;
 use context::{Context, Plan};
 
 struct Request<'a> {
-    store: &'a CacheStore,
+    engine: &'a Engine,
     project: &'a ProjectOptions,
     cancel: Cancellation,
     _wait: BusyScope,
@@ -32,7 +33,7 @@ impl<'a> Request<'a> {
         let cancel = cancel.request();
         cancel.check()?;
         Ok(Self {
-            store: &engine.cache,
+            engine,
             project,
             _wait: BusyScope::enter(&cancel),
             _span: tracing::info_span!("command", handler).entered(),
@@ -47,7 +48,7 @@ impl<'a> Request<'a> {
     ) -> Result<Context<'_>> {
         let mut context = {
             let _prepare = tracing::info_span!("prepare").entered();
-            Context::prepare(self.store, self.project, plan, &self.cancel)?
+            Context::prepare(self.engine, self.project, plan, &self.cancel)?
         };
         {
             let _sync = tracing::info_span!("synchronize").entered();

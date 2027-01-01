@@ -58,19 +58,19 @@
     "LICENSE": "2e0110e07abef7c2548b26ec9d6969775617ca539a0dc8dbeeb14d6452c711d1",
     "bindings/rust/build.rs": "2f422ef1d6bcd274b39c95286678344b60db54bc7503205f84e6edd108a7d2c2",
     "bindings/rust/lib.rs": "786c8ab81d2325234b60e5e321a74486875c88e11a15a9479e1d049911e343c1",
-    "grammar.js": "a0ef609e0ec049d611ee780ddfbca4f2601cdd701ef9d69845352579a7d72033",
+    "grammar.js": "97049a4c4d1e33137f9fedb6357fa98e070d361fdfefe8ed718e041397f1c799",
     "queries/highlights.scm": "3378d854dda695b2b282b9468247524ed4271ef74af691033d2e36883379409c",
     "queries/tags.scm": "774ca67cfe23b0e0d1d3a4f01788049a822beb1311feee72b20a595a37be1e28",
-    "src/grammar.json": "3c46a770976ab2d3d84c9668a11f8ba136d01fe238ef3eb56bc83344ca656331",
-    "src/node-types.json": "cfeb6aae887a294fd8b4f685915554ca268e4996dd6d337fe5ca3728ef675db2",
-    "src/parser.c": "6158e03d23cb80cd9de6216ad736c5d2ebcb60da5c1afd962b86222621062763",
+    "src/grammar.json": "c2627fa1dbb4150cda1abd5628c430fadf08ce2be58bcf87bcdb1d5a74e72bef",
+    "src/node-types.json": "e0cb5de7ce60c95b923d44765c95f6ddbe364d25f42609ff979d80b7dd1ce6cc",
+    "src/parser.c": "b4fbab307ef59cbbb224cda528c83299634c6b2cc94c6eac04f86ec64bbe8ac2",
     "src/tree_sitter/alloc.h": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
     "src/tree_sitter/array.h": "31e60a1bff6f715afacce03b5b70efe42b58371b4f9595dd4af52a577ff9608c",
     "src/tree_sitter/parser.h": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
     "tree-sitter.json": "9a823f24385fbb5fa06e52c258c726449c4e417a4476306589b6dcfaf9b831ee",
     "src/scanner.c": "79c37af7448d92512484c6cd4aade348e2dc074a9fd52f382d66b9a1271e16eb",
-    "src/macro_scanner.h": "b023349dc1416ce5e02e141e9ec8ee2611bdb5deba9967143c86dce5e4c5ae7a",
+    "src/macro_scanner.h": "0f06b1ecb5c8636dc3511170c5b12c5d9d6d8ca90256e06cb05d09921efa60ee",
     "src/macro_lookahead.h": "c63888ef1bab87155a9295787b8db8b13f99dfb3440812aeed82d60ce19c45ca",
-    "patch.json": "05661185b37264c3030ec96195b6765706ffd11afd1762dd55e4c86ce13b9c77"
+    "patch.json": "54c45c3667326184e2785c4f3078d502f828c8937975005feba33e7065066832"
   }
 }

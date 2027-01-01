@@ -48,15 +48,15 @@
     "LICENSE": "0eea8dc45e89deeb03c7799bbbc7b4688f365fb274562f4540ecfebdea82e727",
     "bindings/rust/build.rs": "8f497bb1459c09529efecfb9ae0dbc6e6f3c5892911e535f6551e15337d2cd6c",
     "bindings/rust/lib.rs": "1e3ede5fbdb4106d84452424d796facd175b130e0c55d6b3887809e9642d0fcc",
-    "grammar.js": "959743ada0b641667346b1ba0ac10e468f0d4fd6a0b4c4ad97c89d838a31f91c",
-    "src/grammar.json": "044ee9ce11c535af9c28110c370d335cfddc09bdba679938941e4eeff19a6de5",
-    "src/node-types.json": "9342d6e1b62af77f1cd735e99a1576749c07292929d53686ad7b4ddbfac469e5",
-    "src/parser.c": "e46ae44044a261ed080734b4398f20d29678e6791d119d00b52068da1d0391d9",
-    "src/scanner.c": "6469b760b6943ba97ec9ab9d3c9da63d44aef90943aebde21dbfc1faa20c96ab",
+    "grammar.js": "ffa2e7c2f5a507a6171b0fdd07b51a368d7794cba87415dc642aa5c2a79e6614",
+    "src/grammar.json": "2551b6b2c83d60f2e56d5c5a8feef0090d97579bf6219ee687bb2e5ec00803de",
+    "src/node-types.json": "91fbd6c35efa32084acc5f750577a3224cc451eb829f2aa3a258518de1085b3c",
+    "src/parser.c": "cd4835320a263549755cf825f505bb51d3c0b63b45b36aaec2c9d3159992b898",
+    "src/scanner.c": "92c0852971cba2adead84edbd361eead2cad463049ce8af74ebf31e8818bd43c",
     "src/tree_sitter/alloc.h": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
     "src/tree_sitter/array.h": "31e60a1bff6f715afacce03b5b70efe42b58371b4f9595dd4af52a577ff9608c",
     "src/tree_sitter/parser.h": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
     "tree-sitter.json": "d4f3dd0850836457ede7ee82e3f1b8803bd40343b9b17af7e02741ff4daf6fcb",
-    "patch.json": "46ea43675bd9c863da10d3560aeba71ac5bd90cb88aecf054f86c1ac2080efcc"
+    "patch.json": "7d50599efc8f15cd00e2771c229eddf2040333e9c28b76cab8af492ace566295"
   }
 }

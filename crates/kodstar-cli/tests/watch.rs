@@ -22,7 +22,7 @@ fn sigint_finishes_watch_and_returns_130() -> support::TestResult {
     assert!(project.run(&["init"])?.status.success());
     let mut child = project
         .command()
-        .args(["watch", "--format", "jsonl"])
+        .args(["manage", "watch", "--format", "jsonl"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

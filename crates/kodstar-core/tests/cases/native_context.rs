@@ -379,3 +379,84 @@ fn external_pointer_macro_keeps_its_site_and_never_invents_a_definition() -> Tes
     );
     Ok(())
 }
+
+#[test]
+fn declaration_specifiers_require_visible_binding_safe_replacements() -> TestResult {
+    for extension in ["c", "cpp"] {
+        let p = Project::new()?;
+        p.write(&format!("client.{extension}"),"#include \"api.h\"\nLIB_API int leaf(void) { return 3; }\nint caller(void){return leaf();}\n")?;
+        for (definition, unknown) in [
+            (
+                "#define LIB_API __attribute__((visibility(\"default\")))",
+                false,
+            ),
+            ("#define LIB_API struct Shadow", true),
+            ("#define LIB_API inline\n#undef LIB_API", true),
+            ("#define LIB_API", false),
+        ] {
+            p.write("api.h", &format!("{definition}\n"))?;
+            p.build(false)?;
+            let rows = p.doctor()?;
+            assert_eq!(
+                rows.rows.iter().any(
+                    |r| matches!(r,QueryRow::Diagnostic(d) if d.code=="unexpanded_native_macros")
+                ),
+                unknown,
+                "{extension} {definition} {:?}",
+                rows.rows
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cmake_include_hints_bind_balanced_blocks_and_reject_colliding_roots() -> TestResult {
+    let p = Project::new()?;
+    p.write("CMakeLists.txt", "project(sample)\n")?;
+    p.write(
+        "tests/CMakeLists.txt",
+        r#"# include_directories(../unrelated)
+target_include_directories(sample PRIVATE
+    "${PROJECT_SOURCE_DIR}/shared"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../unrelated")
+"#,
+    )?;
+    p.write(
+        "shared/scope.h",
+        "#define BEGIN_GROUP {\n#define END_GROUP }\n",
+    )?;
+    p.write(
+        "tests/sample.c",
+        "#include \"scope.h\"\nint work(void) {\nBEGIN_GROUP\nreturn 1;\nEND_GROUP\n}\n",
+    )?;
+    p.build(false)?;
+    let result = p.query(Query::Explain {
+        selector: selector("tests/sample.c", "work"),
+    })?;
+    assert!(
+        relationships(&result).iter().any(|r| r
+            .target
+            .as_ref()
+            .is_some_and(|t| t.file == "shared/scope.h")),
+        "{:?}",
+        result.rows
+    );
+    assert_eq!(p.build(false)?.coverage.fragment_files, 0);
+    p.write("unrelated/scope.h", "#define BEGIN_GROUP int shadow;\n")?;
+    assert!(p.build(false)?.coverage.fragment_files > 0);
+    Ok(())
+}
+
+#[test]
+fn numeric_guard_requires_a_live_definition_after_header_edits() -> TestResult {
+    let p = Project::new()?;
+    p.write("options.h", "#define WIDTH 3\n")?;
+    p.write("client.c","#include \"options.h\"\nint client(void){\n#if WIDTH != 3\ninvalid source in other configuration\n#endif\nreturn 0;\n}\n")?;
+    assert_eq!(p.build(false)?.coverage.partial_files, 0);
+    p.write("options.h", "#define WIDTH 4\n")?;
+    assert_eq!(p.build(false)?.coverage.partial_files, 1);
+    p.write("options.h", "#define WIDTH 3\n")?;
+    assert_eq!(p.build(false)?.coverage.partial_files, 0);
+    Ok(())
+}

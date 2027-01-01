@@ -1,6 +1,6 @@
 // Purpose: 설치 receipt 검증과 설치 흔적의 완전 제거.
 // Pattern: Use Case.
-// Usage: install.sh의 내부 설치 요청과 kodstar uninstall이 호출.
+// Usage: install.sh의 내부 설치 요청과 kodstar manage uninstall이 호출.
 // Related: install.sh, crates/kodstar-cli/src/installation/files.rs, crates/kodstar-cli/src/installation/shell.rs.
 
 mod files;
@@ -131,7 +131,7 @@ pub(crate) fn remove(yes: bool, cancel: &Cancellation) -> Result<()> {
     }
     crate::confirmation::ask(
         &format!(
-            "Remove KodStar, managed PATH entries, settings and analysis caches for {}? Project files will remain.",
+            "Remove KodStar, managed PATH entries and shared application data for {}? Project files will remain.",
             home.display()
         ),
         yes,

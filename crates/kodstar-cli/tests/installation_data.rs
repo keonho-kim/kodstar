@@ -17,14 +17,14 @@ fn uninstall_leaves_a_moved_project_untouched() -> TestResult {
     let output = project
         .command()
         .current_dir(&moved)
-        .args(["uninstall", "--yes"])
+        .args(["manage", "uninstall", "--yes"])
         .output()?;
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!moved.join(".kodstar").exists());
+    assert!(moved.join(".kodstar/index.sqlite").is_file());
     assert!(moved.join("main.rs").exists());
     assert!(!project.home.join(".kodstar").exists());
     Ok(())
@@ -48,17 +48,33 @@ fn separate_project_roots_have_independent_caches() -> TestResult {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let list = project.run(&["cache", "list", "--no-refresh", "--format", "json"])?;
+    let local = project.run(&["manage", "cache-list", "--no-refresh"])?;
+    let rows: serde_json::Value = serde_json::from_slice(&local.stdout)?;
+    assert_eq!(rows["results"].as_array().unwrap().len(), 1);
+    let list = project.run(&[
+        "manage",
+        "cache-list",
+        "--all",
+        "--no-refresh",
+        "--format",
+        "json",
+    ])?;
     let listed: serde_json::Value = serde_json::from_slice(&list.stdout)?;
     assert_eq!(listed["results"].as_array().unwrap().len(), 2);
-    let output = project.run(&["uninstall", "--yes"])?;
+    let output = project.run(&["manage", "uninstall", "--yes"])?;
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!project.root.join(".kodstar").exists());
-    assert!(!copy.join(".kodstar").exists());
+    assert!(project.root.join(".kodstar/index.sqlite").is_file());
+    assert!(copy.join(".kodstar/index.sqlite").is_file());
+    assert!(
+        project
+            .run(&["search", "inspect", "main.rs", "--no-refresh"])?
+            .status
+            .success()
+    );
     assert!(copy.join("main.rs").exists());
     Ok(())
 }
@@ -70,16 +86,26 @@ fn unknown_global_files_block_removal_before_cache_deletion() -> TestResult {
     assert!(project.run(&["init"])?.status.success());
     let note = project.home.join(".kodstar/user-note.txt");
     fs::write(&note, "keep me")?;
-    assert!(!project.run(&["uninstall", "--yes"])?.status.success());
+    assert!(
+        !project
+            .run(&["manage", "uninstall", "--yes"])?
+            .status
+            .success()
+    );
     assert!(
         project
-            .run(&["symbols", "main.rs", "--no-refresh"])?
+            .run(&["search", "inspect", "main.rs", "--no-refresh"])?
             .status
             .success()
     );
     assert_eq!(fs::read_to_string(&note)?, "keep me");
     fs::remove_file(note)?;
-    assert!(project.run(&["uninstall", "--yes"])?.status.success());
+    assert!(
+        project
+            .run(&["manage", "uninstall", "--yes"])?
+            .status
+            .success()
+    );
     Ok(())
 }
 
@@ -90,9 +116,15 @@ fn uninstall_leaves_project_symlinks_untouched() -> TestResult {
     project.write("fn preserved() {}")?;
     assert!(project.run(&["init"])?.status.success());
     let link = project.root.join(".kodstar");
+    fs::rename(&link, project.root.join("saved"))?;
     let target = project.home.join("absent");
     std::os::unix::fs::symlink(&target, &link)?;
-    assert!(project.run(&["uninstall", "--yes"])?.status.success());
+    assert!(
+        project
+            .run(&["manage", "uninstall", "--yes"])?
+            .status
+            .success()
+    );
     assert_eq!(fs::read_link(&link)?, target);
     Ok(())
 }

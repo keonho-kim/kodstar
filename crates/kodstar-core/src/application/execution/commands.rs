@@ -83,7 +83,7 @@ impl Engine {
             Command::Cache { request, refresh } => {
                 let scope = Request::start(self, project, cancel, "cache")?;
                 let plan = match request {
-                    CacheRequest::List => Plan::Optional(refresh),
+                    CacheRequest::List | CacheRequest::ListProject => Plan::Optional(refresh),
                     _ if refresh == Refresh::None => Plan::Detached,
                     _ => {
                         return Err(Error::argument(
@@ -93,7 +93,7 @@ impl Engine {
                 };
                 let context = scope.prepare(plan, &mut |event| sink.progress(event))?;
                 cache::run(
-                    &self.cache,
+                    self,
                     project,
                     request,
                     &scope.cancel,
@@ -137,7 +137,7 @@ impl Engine {
     ) -> Result<QuerySummary> {
         let request = Request::start(self, project, cancel, "query")?;
         options.validate(query)?;
-        let plan = Plan::Read(options.refresh, self, query);
+        let plan = Plan::Read(options.refresh, query);
         let mut context = request.prepare(plan, &mut |event| sink.progress(event))?;
         let summary = reads::query(context.required()?, query, options, &request.cancel, sink)?;
         if let Some(project) = context.project.take()

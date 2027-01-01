@@ -224,15 +224,31 @@ impl Extractor<'_> {
         node: Node<'_>,
         c: &Context,
     ) -> Result<bool> {
-        if self.language != Language::Kotlin || node.kind() != "property_declaration" {
-            return Ok(false);
-        }
-        let Some(declaration) = child_kind(node, &["variable_declaration"]) else {
-            return Ok(false);
+        let declaration = match node.kind() {
+            "property_declaration" => {
+                let Some(d) = child_kind(node, &["variable_declaration"]) else {
+                    return Ok(false);
+                };
+                d
+            }
+            "variable_declaration"
+                if node.parent().is_some_and(|n| {
+                    matches!(
+                        n.kind(),
+                        "multi_variable_declaration" | "destructuring_statement"
+                    )
+                }) =>
+            {
+                node
+            }
+            _ => return Ok(false),
         };
         let Some(name) = child_kind(declaration, &["identifier", "simple_identifier"]) else {
             return Ok(false);
         };
+        if text(name, self.source) == "_" {
+            return Ok(true);
+        }
         let ty = child_kind(
             declaration,
             &[

@@ -31,6 +31,7 @@ pub(in crate::infrastructure::index::relations) fn encode(
             Resolution::Candidate => 1,
             Resolution::Ambiguous => 2,
             Resolution::Unresolved => 3,
+            Resolution::Inferred => 4,
         };
         codec::integer(bytes, state * 2 + u64::from(row.external.is_some()));
         if let Some(text) = &row.external {
@@ -47,7 +48,7 @@ pub(in crate::infrastructure::index::relations) fn read<'a>(
     let rule = input.id()?;
     let reason = input.id()?;
     let flags = input.integer()?;
-    if rule == 0 || flags > 7 {
+    if rule == 0 || flags > 8 {
         return Err(codec::invalid());
     }
     let external = if flags & 1 == 1 {
@@ -59,9 +60,11 @@ pub(in crate::infrastructure::index::relations) fn read<'a>(
         0 => Resolution::Resolved,
         1 => Resolution::Candidate,
         2 => Resolution::Ambiguous,
-        _ => Resolution::Unresolved,
+        3 => Resolution::Unresolved,
+        _ => Resolution::Inferred,
     };
     if target > 0 && external.is_some()
+        || state == Resolution::Inferred && target == 0
         || state == Resolution::Resolved && target == 0 && external.is_none()
     {
         return Err(codec::invalid());

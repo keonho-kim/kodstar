@@ -79,10 +79,7 @@ impl Lookup<'_, '_> {
             return Ok(());
         }
         if let Some(result) = expression.strip_prefix("@result:") {
-            if let Some((producer, member)) = result.rsplit_once('#') {
-                self.call_result(context, scope, position, producer, depth + 1)?;
-                self.members(member)?;
-            }
+            self.continuations(context, scope, position, result, depth)?;
             return Ok(());
         }
         if let Some(member) = expression.strip_prefix("@super:") {
@@ -123,8 +120,17 @@ impl Lookup<'_, '_> {
         name: &str,
         depth: usize,
     ) -> Result<()> {
+        let Some(super::paths::BindingPath {
+            scope,
+            symbol,
+            binding,
+        }) = self.follow_name(context, scope, position, name)?
+        else {
+            return Ok(());
+        };
+        let name = symbol.as_ref();
         let key = context.language.lookup_key(name);
-        if let Some(binding) = self.binding_for_key(context, scope, position, name, &key)? {
+        if let Some(binding) = binding {
             if binding.kind == "import_type"
                 && matches!(self.relation, "calls" | "references" | "indirect_call")
                 && !self.receiver

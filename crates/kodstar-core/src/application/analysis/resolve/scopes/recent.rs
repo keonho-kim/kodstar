@@ -37,7 +37,8 @@ impl RecentFiles {
         limit: usize,
         atoms: Option<&Atoms>,
     ) -> Result<()> {
-        if !matches!(language, Language::C | Language::Cpp) {
+        let native = matches!(language, Language::C | Language::Cpp);
+        if !native && !matches!(language, Language::Python | Language::CSharp) {
             self.parked.clear();
             self.returning = false;
             return active.load(c, file, limit, atoms, false);
@@ -66,10 +67,10 @@ impl RecentFiles {
         // The active file and all parked allocations share the original
         // worker budget. Evict before retrying a large or sparse table.
         let used = self.parked.iter().map(Lexical::allocated).sum::<usize>();
-        active.load(c, file, limit.saturating_sub(used), atoms, true)?;
+        active.load(c, file, limit.saturating_sub(used), atoms, native)?;
         if !active.complete && used > 0 {
             self.parked.clear();
-            active.load(c, file, limit, atoms, true)?;
+            active.load(c, file, limit, atoms, native)?;
         }
         Ok(())
     }

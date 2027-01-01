@@ -6,9 +6,10 @@
 mod bundles;
 mod choices;
 mod coverage;
-mod directives;
+pub(super) mod directives;
 mod expressions;
 mod extraction;
+pub(super) mod guards;
 mod projection;
 pub(super) use extraction::Selection;
 pub(super) mod facts;
@@ -72,7 +73,19 @@ impl Plan {
         if memchr::memchr(b'#', source).is_none() {
             return Ok(None);
         }
-        let directives = directives::scan(source, budget, cancel)?;
+        let directives = match directives::scan(source, budget, cancel) {
+            Ok(directives) => directives,
+            // An oversized conditional plan must not discard the already
+            // parsed declarations of an amalgamation. The caller retains
+            // the original tree and marks recovery as partial.
+            Err(e)
+                if e.kind == ErrorKind::Limit
+                    && matches!(language, Language::C | Language::Cpp) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
         if directives.is_empty() {
             return Ok(None);
         }
@@ -309,4 +322,53 @@ fn limit(resource: &str) -> Error {
         ErrorKind::Limit,
         format!("conditional compilation plan exceeds its bounded workspace: {resource}"),
     )
+}
+
+// The native AST visits guards from the inside out. A projection builds the
+// same conjunction from the outside in. Normalize pure Boolean guards only:
+// arithmetic, macro calls and token comparisons must stay as spelled.
+pub(super) fn conjunction(raw: &str) -> Option<String> {
+    if raw.len() > 2048
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" \t()_!&|".contains(&b))
+    {
+        return None;
+    }
+    let tree = syntax::parse(raw, 0).ok()?;
+    let mut pending = vec![tree.as_ref()];
+    while let Some(node) = pending.pop() {
+        match node {
+            Expr::Atom(a) => {
+                let id = a
+                    .strip_prefix("defined(")
+                    .and_then(|n| n.strip_suffix(')'))
+                    .unwrap_or(a);
+                if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                    return None;
+                }
+            }
+            Expr::Or(a, b) | Expr::And(a, b) => pending.extend([a.as_ref(), b.as_ref()]),
+            Expr::Not(a) => pending.push(a),
+            Expr::Constant(_) => return None,
+        }
+    }
+    let mut stack = vec![tree.as_ref()];
+    let mut terms = Vec::new();
+    while let Some(node) = stack.pop() {
+        if let Expr::And(left, right) = node {
+            stack.extend([left.as_ref(), right.as_ref()]);
+            continue;
+        }
+        let mut text = String::new();
+        node.describe(&mut text, 2048).ok()?;
+        terms.push(text);
+    }
+    terms.sort_unstable();
+    terms.dedup();
+    Some(if terms.len() == 1 {
+        terms.pop()?
+    } else {
+        format!("({})", terms.join(") && ("))
+    })
 }

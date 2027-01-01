@@ -13,22 +13,33 @@ use rusqlite::{Connection, OptionalExtension, params};
 // Zero identifies an include in the name column and an undef in the
 // target column. All stored symbol, file and atom IDs are positive.
 pub(in crate::application::analysis::resolve) const VIEW: &str = r#"
+CREATE TEMP VIEW IF NOT EXISTS native_contexts AS
+ SELECT b.id,b.file_id,b.start_byte,b.end_byte,b.imported_name,b.type_name,
+    CASE WHEN m.value GLOB '@site:*' THEN b.type_name
+         ELSE coalesce(b.module_name,b.type_name) END AS spelling,
+    CASE WHEN m.value GLOB '@site:*' THEN b.start_byte+CAST(substr(m.value,7) AS INTEGER)
+         ELSE b.start_byte END AS site,
+    CASE WHEN m.value GLOB '@native-macro:*' THEN b.module_name END AS block_key
+ FROM bindings_rows b LEFT JOIN atoms m ON m.id=b.module_name
+ WHERE b.kind=(SELECT id FROM atoms WHERE value='native_macro_context');
 CREATE TEMP VIEW IF NOT EXISTS cxx_directives AS
  SELECT b.file_id file,b.start_byte site,b.name_key key,coalesce(s.id,0) target,
    b.type_name IS NOT NULL AND NOT EXISTS(
        SELECT 1 FROM cxx_guards g JOIN atoms a ON a.id=b.type_name
        WHERE g.file=b.file_id AND g.type_name=a.value) conditional,
    CASE WHEN s.id IS NULL THEN b.name_key IN (SELECT guard_key FROM cxx_guards WHERE guard_key>0)
-        ELSE (b.imported_name IS NOT NULL AND b.imported_name IS NOT
-          (SELECT id FROM atoms WHERE value='function-header') AND b.imported_name IS NOT
-          (SELECT id FROM atoms WHERE value='unnamed-constraint')) OR
+        ELSE (b.imported_name IS NOT NULL AND b.imported_name NOT IN
+          (SELECT id FROM atoms WHERE value IN ('function-header','unnamed-constraint',
+             'literal-type','member-specifier','linkage-specifier','format-attribute',
+             'scope-open','scope-close','block-control'))) OR
           (b.module_name IS NULL AND b.kind IS (SELECT id FROM atoms WHERE value='native_macro_object')) END flag,
-   b.kind IS (SELECT id FROM atoms WHERE value='native_macro_object') object_like
+   b.kind IS (SELECT id FROM atoms WHERE value='native_macro_object') object_like,
+   coalesce(b.imported_name=(SELECT id FROM atoms WHERE value='adjacent-redefinition'),0) paired
  FROM bindings_rows b LEFT JOIN symbols_rows s ON s.file_id=b.file_id AND s.local_id=b.target_local
  WHERE b.scope_id=0 AND b.kind IN (SELECT id FROM atoms WHERE value IN
         ('native_macro_definition','native_macro_object','native_macro_undef'))
  UNION ALL
- SELECT i.file,i.site,0,i.target,i.conditional OR i.inferred,coalesce(g.guard_key,0),0
+ SELECT i.file,i.site,0,i.target,i.conditional OR i.inferred,coalesce(g.guard_key,0),0,0
  FROM cxx_include_conditions i LEFT JOIN cxx_guards g ON g.file=i.target
  WHERE i.target IS NOT NULL;
  CREATE TEMP VIEW IF NOT EXISTS cxx_macro_keys AS
@@ -44,6 +55,7 @@ struct Directive {
     conditional: bool,
     flag: i64,
     object_like: bool,
+    paired: bool,
 }
 impl Directive {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -55,6 +67,7 @@ impl Directive {
             conditional: row.get(4)?,
             flag: row.get(5)?,
             object_like: row.get(6)?,
+            paired: row.get(7)?,
         })
     }
     fn event(&self, depth: u8, inherited: bool) -> Event {
@@ -69,6 +82,7 @@ impl Directive {
         } else if self.target == 0 {
             Event::Undef {
                 key: self.key,
+                paired: self.paired,
                 conditional,
             }
         } else {
@@ -77,7 +91,8 @@ impl Directive {
                     id: self.target,
                     object_like: self.object_like,
                 },
-                uncertain: conditional || self.flag != 0,
+                conditional,
+                opaque: self.flag != 0,
             }
         }
     }
@@ -139,11 +154,6 @@ impl Index {
             names.push(row.get(0)?, keys.len());
             keys.push(row.get(1)?);
         }
-        let Some(mut sorted) = budget.vector(keys.len()) else {
-            return Ok(None);
-        };
-        sorted.extend_from_slice(&keys);
-        sorted.sort_unstable();
         let Some(guards) = budget.read(
             c,
             "SELECT file,guard_key FROM cxx_guards WHERE guard_key IS NOT NULL ORDER BY file",
@@ -162,6 +172,15 @@ impl Index {
         else {
             return Ok(None);
         };
+        // An external header may be the only source of a spelling. Keep
+        // names that occur solely in an #undef so they still mask its contract.
+        let count = rows.iter().filter(|d| d.key != 0).count();
+        let Some(mut sorted) = budget.vector(count) else {
+            return Ok(None);
+        };
+        sorted.extend(rows.iter().filter_map(|d| (d.key != 0).then_some(d.key)));
+        sorted.sort_unstable();
+        sorted.dedup();
         let Some(external) = budget.read(
             c,
             "SELECT file,site FROM macro_sites WHERE external=1 ORDER BY file,site",
@@ -213,7 +232,7 @@ impl<'a, 'db> Stream<'a, 'db> {
             data.sorted.binary_search(&key).is_ok()
         } else {
             db.cached_row("SELECT EXISTS(SELECT 1 FROM bindings_rows WHERE name_key=?1
-             AND kind IN (SELECT id FROM atoms WHERE value IN ('native_macro_definition','native_macro_object')))",[key],|r|r.get(0))?
+             AND kind IN (SELECT id FROM atoms WHERE value IN ('native_macro_definition','native_macro_object','native_macro_undef')))",[key],|r|r.get(0))?
         };
         Ok(present.then_some(Self { index, db, key }))
     }

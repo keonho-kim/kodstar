@@ -121,8 +121,8 @@ pub(crate) fn run() -> Result<ExitCode> {
     let mut stdout = std::io::stdout().lock();
     writeln!(
         stdout,
-        "Installed kodstar {}\n  Executable: {}\n  Data home:  {}",
-        env!("CARGO_PKG_VERSION"),
+        "Installed kodstar {}\n  Executable: {}\n  Shared home: {}",
+        kodstar_core::VERSION,
         binary.display(),
         home.join(".kodstar").display()
     )

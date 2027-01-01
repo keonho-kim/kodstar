@@ -27,7 +27,7 @@ fn independent_imported_apps_do_not_share_module_candidates() -> TestResult {
             },
             &QueryOptions {
                 refresh: Refresh::None,
-                include_candidates: true,
+                evidence: kodstar_core::Evidence::All,
                 limit: Limit::Unlimited,
                 ..QueryOptions::default()
             },

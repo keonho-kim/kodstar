@@ -178,7 +178,7 @@ fn elixir_captures_keep_arity_and_do_not_become_zero_argument_calls() -> TestRes
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             ..QueryOptions::default()
         },
         &Cancellation::default(),

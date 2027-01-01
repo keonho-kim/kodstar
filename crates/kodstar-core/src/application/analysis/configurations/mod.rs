@@ -134,10 +134,6 @@ pub(super) fn run(
         })?;
         for link in links {
             let (kind, raw) = link?;
-            if raw.starts_with('@') {
-                external(connection, id)?;
-                continue;
-            }
             let target = indexed_paths::configuration_file(
                 connection,
                 path.parent().unwrap_or_else(|| Path::new("")),
@@ -165,7 +161,7 @@ pub(super) fn run(
                     Some(format!("unavailable configuration: {raw}")),
                 ))?;
             } else {
-                external(connection, id)?;
+                external(connection, id, &raw)?;
             }
         }
         let count: u64 =
@@ -203,7 +199,24 @@ pub(super) fn run(
     Ok((changed, parsed))
 }
 
-fn external(connection: &Connection, file: i64) -> Result<()> {
-    connection.execute("INSERT INTO diagnostics(file_id,code,message) SELECT ?1,'external_configuration','external configuration is not indexed; no package was downloaded' WHERE NOT EXISTS(SELECT 1 FROM diagnostics WHERE file_id=?1 AND code='external_configuration')",[file])?;
+fn external(connection: &Connection, file: i64, raw: &str) -> Result<()> {
+    // Only display package-like names. A URI may contain credentials.
+    let message = if raw.len() <= 192
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"@/._-".contains(&b))
+    {
+        format!(
+            "Missing indexed configuration package {raw}. Check the local dependency and its configuration entry."
+        )
+    } else {
+        "External configuration is outside the indexed inputs.".to_owned()
+    };
+    connection.execute(
+        "INSERT INTO diagnostics(file_id,code,message)
+         SELECT ?1,'external_configuration',?2 WHERE NOT EXISTS(
+           SELECT 1 FROM diagnostics WHERE file_id=?1 AND code='external_configuration' AND message=?2)",
+        params![file, message],
+    )?;
     Ok(())
 }

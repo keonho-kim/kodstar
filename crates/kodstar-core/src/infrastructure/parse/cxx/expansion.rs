@@ -131,7 +131,39 @@ pub(in crate::infrastructure::parse) fn prepare<'a>(
     }))
 }
 
-impl Expansion<'_> {
+impl<'a> Expansion<'a> {
+    pub(super) fn fragments(
+        source: &'a [u8],
+        pieces: &[(Range<usize>, smol_str::SmolStr)],
+        budget: usize,
+    ) -> Option<Self> {
+        if pieces.is_empty() {
+            return None;
+        }
+        let lines = Lines::new(source, budget / 4)?;
+        let mut sites = Vec::with_capacity(pieces.len());
+        let mut bytes = Vec::with_capacity(source.len());
+        let mut copied = 0;
+        for (original, text) in pieces {
+            bytes.extend_from_slice(&source[copied..original.start]);
+            let start = bytes.len();
+            bytes.extend_from_slice(text.as_bytes());
+            let name = std::str::from_utf8(&source[original.clone()]).ok()?;
+            sites.push(Site {
+                name,
+                original: original.clone(),
+                projected: start..bytes.len(),
+            });
+            copied = original.end;
+        }
+        bytes.extend_from_slice(&source[copied..]);
+        Some(Self {
+            bytes,
+            sites,
+            lines,
+        })
+    }
+
     fn site(&self, at: usize) -> Option<&Site<'_>> {
         let i = self.sites.partition_point(|s| s.projected.end <= at);
         self.sites.get(i).filter(|s| s.projected.contains(&at))
@@ -139,7 +171,7 @@ impl Expansion<'_> {
     pub(in crate::infrastructure::parse) fn contains(&self, at: usize) -> bool {
         self.site(at).is_some()
     }
-    fn offset(&self, at: usize, end: bool) -> usize {
+    pub(in crate::infrastructure::parse) fn offset(&self, at: usize, end: bool) -> usize {
         let index = self.sites.partition_point(|s| s.projected.end <= at);
         if let Some(site) = self.sites.get(index)
             && at >= site.projected.start
@@ -154,16 +186,6 @@ impl Expansion<'_> {
         }
         let last = &self.sites[index - 1];
         last.original.end + (at - last.projected.end)
-    }
-    pub(in crate::infrastructure::parse) fn restore(&self, fact: &mut Fact) {
-        let pos = match fact {
-            Fact::Definition(d) => &mut d.span,
-            Fact::Binding(b) => &mut b.span,
-            Fact::Use(u) => &mut u.span,
-            Fact::Scope(s) => &mut s.span,
-            Fact::Module { .. } => return,
-        };
-        *pos = self.original(*pos);
     }
     pub(in crate::infrastructure::parse) fn original(
         &self,

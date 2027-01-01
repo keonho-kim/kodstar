@@ -55,7 +55,7 @@ impl<'operation> Lookup<'_, 'operation> {
     pub(super) fn binding_for_key(
         &mut self,
         context: &FileContext,
-        mut scope: u32,
+        scope: u32,
         position: usize,
         name: &str,
         key: &str,
@@ -88,12 +88,16 @@ impl<'operation> Lookup<'_, 'operation> {
             None
         };
         let kind = smol_str::format_smolstr!("scope:{}", self.namespace.as_str());
-        for _ in 0..1025 {
+        let mut path = super::paths::SymbolPath::new(key, scope);
+        while let Some((mut scope, key)) = path.at() {
             if let Some(target) = self.python_scope(context, scope, key)? {
                 let Some(target) = target else {
                     return Ok(None);
                 };
-                scope = target;
+                if target != scope {
+                    path.jump(target)?;
+                    scope = target;
+                }
             }
             let request = super::reuse::Key {
                 scope,
@@ -138,6 +142,9 @@ impl<'operation> Lookup<'_, 'operation> {
                 binding.is_some(),
             )?;
             if let Some(binding) = binding {
+                if context.language == Language::Python && key == "getattr" {
+                    self.getattr_shadowed = true;
+                }
                 if context.language == Language::Elixir
                     && binding.kind == "function"
                     && module != Some(binding.scope)
@@ -211,7 +218,7 @@ impl<'operation> Lookup<'_, 'operation> {
                 )?
             };
             match parent {
-                Some(parent) => scope = parent,
+                Some(parent) => path.jump(parent)?,
                 None => break,
             }
         }

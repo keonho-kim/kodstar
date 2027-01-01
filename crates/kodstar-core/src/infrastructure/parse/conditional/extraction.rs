@@ -65,6 +65,7 @@ impl ParseSession {
                 syntax: input.syntax,
                 expansion: input.expansion,
                 path: input.path,
+                origin: input.origin,
                 source: projection.source,
                 projection: Some(&projection),
             }
@@ -94,6 +95,7 @@ impl ParseSession {
             return reducer.finish();
         }
         let mut coverage = plan.coverage(cancel)?;
+        let native = matches!(language, crate::Language::C | crate::Language::Cpp);
         let mut views = Vec::new();
         let mut failures = Vec::<Witness>::new();
         let mut repair_bytes = self.fact_limit / 4;
@@ -126,7 +128,7 @@ impl ParseSession {
             // A failed view normally has to wait for all clean alternatives.
             // If it is the last one and none before it can contribute, use
             // the tree still in hand. Never retain two projection trees.
-            if next.is_none() && !failures.iter().any(|f| coverage.needs(&f.active)) {
+            if !native && next.is_none() && !failures.iter().any(|f| coverage.needs(&f.active)) {
                 coverage.record(&witness.active);
                 views.push(witness);
                 extract(self, &buffer, tree)?;
@@ -135,14 +137,60 @@ impl ParseSession {
             }
         }
         drop(choices);
-        let clean = views.len();
+        let mut damaged = Vec::new();
         for failed in failures {
             if coverage.complete() {
                 break;
             }
             if coverage.needs(&failed.active) {
+                if native
+                    && let Some((directives, body)) =
+                        plan.isolate_definitions(input.source, &failed.active)
+                {
+                    // A definition inside an expression is valid preprocessing
+                    // input, not an operand. Both views must parse independently
+                    // before either can replace a damaged tree.
+                    buffer.select(&directives, cancel)?;
+                    let macros = parse(self, buffer.view().source)?;
+                    let root = macros.root_node();
+                    let clean = !root.has_error()
+                        && root.named_children(&mut root.walk()).all(|n| {
+                            matches!(n.kind(), "preproc_def" | "preproc_function_def" | "comment")
+                        });
+                    drop(macros);
+                    if clean {
+                        buffer.select(&body, cancel)?;
+                        let bytes = buffer.view().source;
+                        let raw = parse(self, bytes)?;
+                        let (tree, patched) =
+                            self.repair_tree(language, grammar, input.path, bytes, raw, cancel)?;
+                        if !tree.root_node().has_error() {
+                            views.push(Witness::capture(
+                                body,
+                                bytes,
+                                &patched,
+                                &mut repair_bytes,
+                                cancel,
+                            )?);
+                            extract(self, &buffer, tree)?;
+                            buffer.select(&directives, cancel)?;
+                            let raw = buffer.view().source;
+                            views.push(Witness::capture(
+                                directives,
+                                raw,
+                                raw,
+                                &mut repair_bytes,
+                                cancel,
+                            )?);
+                            let defs = parse(self, raw)?;
+                            extract(self, &buffer, defs)?;
+                            coverage.record(&failed.active);
+                            continue;
+                        }
+                    }
+                }
                 coverage.record(&failed.active);
-                views.push(failed);
+                damaged.push(failed);
             }
         }
         if let Some(range) = coverage.first_uncovered(plan) {
@@ -152,10 +200,11 @@ impl ParseSession {
                 range.end,
             ));
         }
-        for witness in &views[clean..] {
+        for witness in &damaged {
             let tree = replay(self, &mut buffer, witness)?;
             extract(self, &buffer, tree)?;
         }
+        views.extend(damaged);
         reducer.finish()?;
         self.selection = Some(Selection {
             digest,

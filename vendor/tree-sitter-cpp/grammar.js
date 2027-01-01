@@ -65,6 +65,7 @@ module.exports = grammar(C, {
   ],
 
   conflicts: $ => [
+    [$.parenthesized_type_declarator],
     [$._type_declarator, $.sized_type_specifier],
     [$._type_declarator, $.type_specifier],
     [$.parenthesized_type_declarator, $.type_specifier],
@@ -1498,6 +1499,7 @@ module.exports = grammar(C, {
       seq(
         field('type', choice(
           $._class_name,
+          $.decltype,
           $.primitive_type,
           $.sized_type_specifier,
           seq(optional('typename'), $.splice_type_specifier))),

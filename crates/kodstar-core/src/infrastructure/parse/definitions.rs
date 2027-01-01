@@ -46,6 +46,9 @@ impl Extractor<'_> {
                 .map(|name| self.bounded_text(text(name, self.source)))
                 .transpose()?;
         }
+        if is_arrow && name.is_none() && context.source == 0 {
+            name = self.framework.action_name(node, self.source);
+        }
         let class_expression = matches!(self.language, Language::JavaScript | Language::TypeScript)
             && node_kind == "class";
         if (is_arrow || class_expression) && name.is_none() {
@@ -59,7 +62,16 @@ impl Extractor<'_> {
                 .map(|name| self.bounded_text(text(name, self.source)))
                 .transpose()?;
         }
-        let name = name.unwrap_or_else(|| format!("<anonymous@{}>", node.start_byte()));
+        let name = name.unwrap_or_else(|| {
+            let mut at = node.start_byte();
+            for map in [self.expansion, self.origin.fragments]
+                .into_iter()
+                .flatten()
+            {
+                at = map.offset(at, false);
+            }
+            format!("<anonymous@{}>", self.origin.base + at)
+        });
         let placement = self.lisp_placement(node)?;
         let id = self.allocate()?;
         let parent_scope = placement.as_ref().map_or(context.scope, |p| p.scope);
@@ -115,6 +127,21 @@ impl Extractor<'_> {
             ));
         }
         let exported = self.definition_exported(node, &name);
+        if !exported
+            && (kind == SymbolKind::Function && parent_scope == 0
+                || matches!(kind, SymbolKind::Function | SymbolKind::Method)
+                    && matches!(
+                        self.language,
+                        Language::Java
+                            | Language::CSharp
+                            | Language::Kotlin
+                            | Language::Scala
+                            | Language::Php
+                    ))
+            && let Some(token) = name_node(node).filter(|n| text(*n, self.source) == name)
+        {
+            self.escapes.define(token, self.source);
+        }
         (self.emit)(Fact::Definition(Definition {
             local_id: id,
             owner: Some(placement.as_ref().map_or(context.owner, |p| p.owner)),
@@ -252,6 +279,12 @@ impl Extractor<'_> {
             context.member_outer = lexical_parent;
             context.type_name = Some(context.prefix.clone());
             context.type_owner = Some(id);
+            if matches!(
+                self.language,
+                Language::TypeScript | Language::Java | Language::CSharp
+            ) {
+                context.injections = self.injection_slots(node, &context)?.map(Arc::new);
+            }
         } else if function || is_arrow {
             if kind == SymbolKind::Function && !is_arrow {
                 context.type_name = None;
@@ -259,6 +292,9 @@ impl Extractor<'_> {
             }
             context.function_scope = id;
             self.parameters(node, &context)?;
+            context.reflects = self.language == Language::Python
+                && memchr::memmem::find(&self.source[node.byte_range()], b"getattr").is_some();
+            self.program(node, &mut context)?;
             self.go_signature(node, &context)?;
             self.python_callable(node, &context)?;
             self.php_callable(node, &context)?;
@@ -277,7 +313,24 @@ impl Extractor<'_> {
         self.kotlin_declaration_binding(node, &context, parent_scope, kind)?;
         self.swift_property(node, &context)?;
         self.scala_property(node, &context)?;
+        if self.language == Language::Java
+            && let Some(modifiers) = node.named_child(0).filter(|n| n.kind() == "modifiers")
+        {
+            self.java_provider_types(node, &context, modifiers)?;
+            for item in modifiers.named_children(&mut modifiers.walk()) {
+                if matches!(item.kind(), "annotation" | "marker_annotation") {
+                    self.annotation_contract(
+                        item,
+                        &context,
+                        name_node(node).map(|n| text(n, self.source)).unwrap_or(""),
+                    )?;
+                }
+            }
+        }
         self.decorators(node, &context)?;
+        if self.framework.enabled {
+            self.framework_declaration(node, &context, declaration_source, parent_scope)?;
+        }
 
         Ok(context)
     }

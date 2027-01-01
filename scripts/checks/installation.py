@@ -76,7 +76,7 @@ def execute(binary, mode):
                 assert (home / ".local/bin/kodstar").is_file()
                 assert sorted(path.name for path in (home / ".kodstar").iterdir()) == [
                     "install.json", "installation.lock"]
-                subprocess.run([str(home / ".local/bin/kodstar"), "uninstall", "--yes"],
+                subprocess.run([str(home / ".local/bin/kodstar"), "manage", "uninstall", "--yes"],
                                env=env, check=True, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, timeout=15)
                 assert not list(home.iterdir())

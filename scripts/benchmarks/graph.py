@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 import time
 
-from analysis import binary_digest, indexed_results
-from storage import measure_storage, source_results
+from analysis import binary_digest, indexed_results, read_export
+from storage import isolated_store, measure_storage, source_results
 
 
 def fixture(project, nodes, width):
@@ -57,9 +57,7 @@ def run(binary, project, home, arguments):
     seconds = time.perf_counter() - start
     if process.returncode not in (0, 3):
         raise RuntimeError(process.stderr.decode(errors="replace"))
-    result = json.loads(process.stdout)
-    if not any(key in result for key in ("rows", "results")):
-        raise RuntimeError("query did not return a recognized row envelope")
+    result = read_export(process.stdout)
     resident = re.search(rb"(\d+)\s+maximum resident set size", process.stderr)
     if resident is None:
         raise RuntimeError("macOS time did not report RSS")
@@ -77,31 +75,34 @@ def compare(arguments, directory, name, nodes, width, query):
     for home in set(homes.values()):
         home.mkdir(parents=True)
     edges = fixture(project, nodes, width)
-    common = ["--root", str(project), "--format", "json", "--all", "--no-refresh"]
+    common = ["--root", str(project), "--format", "jsonl", "--all", "--no-refresh"]
     for label in (labels if arguments.independent_indexes else ("baseline",)):
-        setup = subprocess.run([str(getattr(arguments,label)), "init", str(project), "--yes", "--jobs", "1", "--format", "json"],
-                               cwd=project, env=dict(os.environ, HOME=str(homes[label])),
-                               capture_output=True, timeout=180)
+        with isolated_store(project, homes[label]):
+            setup = subprocess.run(
+                [str(getattr(arguments, label)), "init", str(project), "--yes", "--jobs", "1", "--format", "json"],
+                cwd=project, env=dict(os.environ, HOME=str(homes[label])), capture_output=True, timeout=180)
         if setup.returncode:
             raise RuntimeError(setup.stderr.decode(errors="replace"))
-    before = {label: {**indexed_results(homes[label]), **source_results(project)} for label in labels}
+    before = {label: {**indexed_results(project, homes[label]), **source_results(project)} for label in labels}
     if before["baseline"] != before["candidate"]:
         raise RuntimeError(f"{name}: independently built graph inputs differ")
-    storage = {label: measure_storage(home) for label,home in homes.items()}
+    storage = {label: measure_storage(project, home) for label,home in homes.items()}
     rows, warm_storage = [], {}
     for label in labels:
-        run(getattr(arguments, label), project, homes[label], query + common)
-        warm_storage[label] = measure_storage(homes[label])
+        with isolated_store(project, homes[label]):
+            run(getattr(arguments, label), project, homes[label], query + common)
+        warm_storage[label] = measure_storage(project, homes[label])
     for repeat in range(arguments.repeats):
         ordered = labels if repeat % 2 == 0 else tuple(reversed(labels))
         for label in ordered:
-            row = run(getattr(arguments, label), project, homes[label], query + common)
+            with isolated_store(project, homes[label]):
+                row = run(getattr(arguments, label), project, homes[label], query + common)
             rows.append({"label": label, "repeat": repeat, **row})
     identical = len({row["output_sha256"] for row in rows}) == 1
-    if query[0] == "related" and "--max-nodes" not in query:
+    if query[1] == "inspect" and "--transitive" in query and "--max-nodes" not in query:
         if any(row["result_count"] != edges or row["visited_count"] != nodes for row in rows):
             raise RuntimeError(f"{name}: fixture traversal did not cover the complete graph")
-    after = {label: {**indexed_results(home), **source_results(project)} for label,home in homes.items()}
+    after = {label: {**indexed_results(project, home), **source_results(project)} for label,home in homes.items()}
     if not identical or before != after:
         raise RuntimeError(f"{name}: output/order/summary or stored input mismatch")
     if not arguments.independent_indexes and warm_storage["baseline"]["cache_bytes"] != warm_storage["candidate"]["cache_bytes"]:
@@ -111,7 +112,7 @@ def compare(arguments, directory, name, nodes, width, query):
     return {"nodes": nodes, "edges": edges, "rows": rows, "medians": medians,
             "identical_output": identical, "index_unchanged": True, "storage": storage,
             "independent_indexes": arguments.independent_indexes, "warmed_storage": warm_storage,
-            "storage_after": {label: measure_storage(home) for label,home in homes.items()},
+            "storage_after": {label: measure_storage(project, home) for label,home in homes.items()},
             "time_reduction_percent": 100 * (1 - medians["candidate"]["seconds"] / medians["baseline"]["seconds"])}
 
 
@@ -130,15 +131,15 @@ def main():
         label: {"sha256": binary_digest(getattr(args, label)), "bytes": getattr(args, label).stat().st_size}
         for label in ("baseline", "candidate")}, "cases": {}}
     cases = [
-        ("impact_symbol", 1500, 2, ["impact", "part014.go", "n1499", "--depth", "1", "--relation", "calls"]),
-        ("impact_file", 500, 2, ["impact", "part004.go", "--relation", "calls"]),
-        ("short_path", 1500, 2, ["path", "part000.go::n0000", "part000.go::n0004", "--direction", "out"]),
-        ("direct_fanout", 1600, 0, ["related", "part000.go", "n0000", "--direction", "out", "--depth", "1", "--sites"]),
-        ("related", 1500, 2, ["related", "part000.go", "n0000", "--direction", "out", "--transitive", "--sites"]),
-        ("shared_path", 500, 24, ["path", "part000.go::n0000", "part004.go::n0499", "--direction", "out"]),
-        ("bounded", 500, 24, ["related", "part000.go", "n0000", "--direction", "both", "--transitive", "--max-nodes", "83"]),
-        ("wide_out", 1600, 0, ["related", "part000.go", "n0000", "--direction", "out", "--transitive", "--sites"]),
-        ("wide_in", 1600, -1, ["related", "part000.go", "n0000", "--direction", "in", "--transitive", "--sites"]),
+        ("impact_symbol", 1500, 2, ["search", "impact", "part014.go", "n1499", "--depth", "1", "--relation", "calls"]),
+        ("impact_file", 500, 2, ["search", "impact", "part004.go", "--relation", "calls"]),
+        ("short_path", 1500, 2, ["search", "trace", "part000.go::n0000", "part000.go::n0004", "--direction", "out"]),
+        ("direct_fanout", 1600, 0, ["search", "inspect", "part000.go", "n0000", "--direction", "out", "--depth", "1", "--sites"]),
+        ("related", 1500, 2, ["search", "inspect", "part000.go", "n0000", "--direction", "out", "--transitive", "--sites"]),
+        ("shared_path", 500, 24, ["search", "trace", "part000.go::n0000", "part004.go::n0499", "--direction", "out"]),
+        ("bounded", 500, 24, ["search", "inspect", "part000.go", "n0000", "--direction", "both", "--transitive", "--max-nodes", "83"]),
+        ("wide_out", 1600, 0, ["search", "inspect", "part000.go", "n0000", "--direction", "out", "--transitive", "--sites"]),
+        ("wide_in", 1600, -1, ["search", "inspect", "part000.go", "n0000", "--direction", "in", "--transitive", "--sites"]),
     ]
     with tempfile.TemporaryDirectory(prefix="kodstar-graph-benchmark-") as temporary:
         for name, nodes, width, query in cases:

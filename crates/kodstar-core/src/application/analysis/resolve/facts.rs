@@ -11,6 +11,7 @@ use crate::domain::{
 };
 use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::Statement;
+mod local;
 mod ordering;
 mod parallel;
 mod scan;
@@ -32,7 +33,7 @@ struct Input {
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Bases,
-    IndependentBases,
+    StagedBases,
     Remaining,
 }
 
@@ -44,7 +45,7 @@ impl Phase {
             "AND f.id IN (SELECT id FROM affected_facts)"
         };
         let operator = match self {
-            Self::Bases | Self::IndependentBases => "IN",
+            Self::Bases | Self::StagedBases => "IN",
             Self::Remaining => "NOT IN",
         };
         let (source, filter) = if raw {
@@ -78,6 +79,7 @@ pub(super) fn run<'conn>(
 ) -> Result<()> {
     let _span = tracing::info_span!("resolve_facts").entered();
     super::namespaces::prepare_jvm(connection)?;
+    prepared.prepare_csharp(connection, cancel)?;
     prepared.reuse.get_mut().enable();
     let mut processed = 0u64;
     let mut memory = 0u64;
@@ -86,8 +88,20 @@ pub(super) fn run<'conn>(
         prepared.index = None;
         prepared.buffer = None;
     }
-    let bases = if full && prepared.index.is_none() && super::php::independent_bases(connection)? {
-        Phase::IndependentBases
+    let stage = full && prepared.index.is_none();
+    let csharp=stage && prepared.csharp.is_some() && connection.cached_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM relation_prior) AND NOT EXISTS(
+           SELECT 1 FROM facts_rows
+           WHERE relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements','mixes_in'))
+             AND language IS NOT (SELECT id FROM atoms WHERE value='csharp'))",
+        [],|row|row.get::<_,bool>(0))?;
+    let bases = if csharp {
+        // C# can refer to previously resolved bases. Mirror just the resolved
+        // edges in order, then publish all alternatives as a single batch.
+        prepared.member_bases = super::members::prepare(connection)?;
+        Phase::StagedBases
+    } else if stage && super::php::independent_bases(connection)? {
+        Phase::StagedBases
     } else {
         Phase::Bases
     };
@@ -161,7 +175,7 @@ pub(super) fn run<'conn>(
             Some(n) => n,
             None => scan.run(connection, prepared, cancel, processed, progress)?,
         };
-        if phase == Phase::IndependentBases {
+        if phase == Phase::StagedBases {
             super::publication::flush_relationships(connection, Some(cancel))?;
         }
     }
@@ -215,6 +229,11 @@ impl Input {
         merged: bool,
         in_memory: bool,
     ) -> Result<()> {
+        // Contract identities already have a dedicated index. A single
+        // protocol lookup must not evict the lexical graph for subsequent calls.
+        let in_memory = in_memory
+            && !(self.relation == RelationKind::DependsOn
+                && crate::domain::semantic::Key::split(&self.expression).is_some());
         if !in_memory {
             prepared.clear()?;
         }
@@ -235,6 +254,7 @@ impl Input {
             if (self.expression.starts_with('@')
                 && ![
                     "@module:",
+                    "@address:",
                     "@impl:",
                     "@local:",
                     "@constructor:",

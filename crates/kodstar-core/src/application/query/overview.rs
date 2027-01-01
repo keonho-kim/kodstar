@@ -43,16 +43,61 @@ pub(super) fn run(
                source_file INTEGER,target_file INTEGER,relation TEXT);",
     )?;
     let all_files = read_files(connection, files, cancel, summary)?;
-    let mut result = Output {
-        limit,
-        sink,
-        summary,
-    };
-    if modules(connection, cancel, &mut result)? {
-        read_edges(connection, all_files, edges, result.summary)?;
-        if dependencies(connection, cancel, &mut result)? && hubs(connection, cancel, &mut result)?
+    read_edges(connection, all_files, edges, summary)?;
+    let mut modules = connection.prepare(
+        "SELECT module,COUNT(*) FROM overview_files GROUP BY module ORDER BY COUNT(*) DESC,module",
+    )?;
+    let mut deps = connection.prepare(BOUNDARIES)?;
+    let mut hubs = connection.prepare(HUBS)?;
+    let mut modules = modules.query([])?;
+    let mut deps = deps.query([])?;
+    let mut hubs = hubs.query([])?;
+    let mut cycles = cycles::groups(connection, cancel)?;
+    let mut sites = super::relationships::rows::Reader::new(connection)?;
+    let mut symbols = index::reader::SymbolReader::new(connection)?;
+    // A long directory list must not push every dependency and cycle out
+    // of the first page. Each cursor contributes at most one row per round.
+    loop {
+        let first = summary.result_count;
+        let mut emit = |row| -> Result<bool> {
+            cancel.check()?;
+            if super::reached(limit, summary) {
+                return Ok(false);
+            }
+            sink.row(&QueryRow::Overview(Box::new(row)))?;
+            summary.result_count += 1;
+            Ok(true)
+        };
+        if let Some(row) = modules.next()? {
+            let path = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
+            if !emit(OverviewRow::Module {
+                path: path.to_string_lossy().into_owned(),
+                path_encoding: encoding(&path),
+                files: row.get(1)?,
+            })? {
+                break;
+            }
+        }
+        if let Some(row) = deps.next()?
+            && !emit(boundary(row, &mut sites)?)?
         {
-            cycles::emit(connection, cancel, &mut result)?;
+            break;
+        }
+        if let Some(row) = hubs.next()?
+            && !emit(OverviewRow::Hub {
+                symbol: Box::new(symbols.load(row.get(0)?)?),
+                incoming: row.get(1)?,
+            })?
+        {
+            break;
+        }
+        if let Some(group) = cycles.next()
+            && !emit(group?)?
+        {
+            break;
+        }
+        if summary.result_count == first {
+            break;
         }
     }
     Ok(())
@@ -65,7 +110,8 @@ fn read_files(
     summary: &mut QuerySummary,
 ) -> Result<bool> {
     let mut statement = connection.prepare(
-        "SELECT id,path,package_id FROM files WHERE status IN ('analyzed','auxiliary') ORDER BY path LIMIT ?1",
+        "SELECT id,path,package FROM files_rows WHERE status IN
+           (SELECT id FROM atoms WHERE value IN ('analyzed','auxiliary')) ORDER BY path LIMIT ?1",
     )?;
     let mut insert = connection.prepare("INSERT INTO overview_files VALUES(?1,?2,?3)")?;
     let mut rows = statement.query([super::sql_limit(Some(maximum))])?;
@@ -106,12 +152,13 @@ fn read_edges(
     let inserted = connection.execute(
         &format!(
             "INSERT INTO overview_edges
-             SELECT r.id,r.source_id,r.target_id,a.id,b.id,f.relation
-             FROM {sources} CROSS JOIN facts f ON f.id=r.fact_id
+             SELECT r.id,r.source_id,r.target_id,a.id,b.id,rel.value
+             FROM {sources} CROSS JOIN facts_rows f ON f.id=r.fact_id
+             CROSS JOIN atoms rel ON rel.id=f.relation
              CROSS JOIN overview_files a ON a.id=f.file_id
              CROSS JOIN symbols_rows t ON t.id=r.target_id
              CROSS JOIN overview_files b ON b.id=t.file_id
-             WHERE r.resolution='resolved' AND f.relation NOT IN ('defines','contains') LIMIT ?1"
+             WHERE r.resolution='resolved' AND rel.value NOT IN ('defines','contains') LIMIT ?1"
         ),
         [super::sql_limit(Some(maximum))],
     )?;
@@ -121,36 +168,7 @@ fn read_edges(
     Ok(())
 }
 
-fn modules(
-    connection: &Connection,
-    cancel: &Cancellation,
-    output: &mut Output<'_>,
-) -> Result<bool> {
-    let mut statement = connection
-        .prepare("SELECT module,COUNT(*) FROM overview_files GROUP BY module ORDER BY module")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        cancel.check()?;
-        if !output.ready() {
-            return Ok(false);
-        }
-        let path = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
-        output.emit(OverviewRow::Module {
-            path: path.to_string_lossy().into_owned(),
-            path_encoding: encoding(&path),
-            files: row.get(1)?,
-        })?;
-    }
-    Ok(true)
-}
-
-fn dependencies(
-    connection: &Connection,
-    cancel: &Cancellation,
-    output: &mut Output<'_>,
-) -> Result<bool> {
-    let mut statement = connection.prepare(
-        "WITH boundaries AS (
+const BOUNDARIES: &str = "WITH boundaries AS (
             SELECT 0 AS kind,NULL AS from_package,NULL AS to_package,e.relation,
                    COUNT(*) AS count,MIN(e.id) AS witness
             FROM overview_edges e JOIN overview_files a ON a.id=e.source_file
@@ -166,89 +184,50 @@ fn dependencies(
          FROM boundaries g JOIN overview_edges e ON e.id=g.witness
          JOIN overview_files a ON a.id=e.source_file JOIN overview_files b ON b.id=e.target_file
          LEFT JOIN atoms p ON p.id=g.from_package LEFT JOIN atoms t ON t.id=g.to_package
-         ORDER BY g.kind,g.count DESC,a.module,b.module,p.value,t.value,g.relation",
-    )?;
-    let mut rows = statement.query([])?;
-    let mut reader = super::relationships::rows::Reader::new(connection)?;
-    while let Some(row) = rows.next()? {
-        cancel.check()?;
-        if !output.ready() {
-            return Ok(false);
-        }
-        let from = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
-        let to = path_from_bytes(&row.get::<_, Vec<u8>>(1)?)?;
-        let site = reader.site(row.get(4)?)?;
-        let relation = row.get(2)?;
-        let count = row.get(3)?;
-        if let (Some(from_package), Some(to_package)) = (row.get(5)?, row.get(6)?) {
-            output.emit(OverviewRow::PackageDependency {
-                from_package,
-                to_package,
-                relation,
-                count,
-                site,
-                from: OverviewPath {
-                    path: from.to_string_lossy().into_owned(),
-                    path_encoding: encoding(&from),
-                },
-                to: OverviewPath {
-                    path: to.to_string_lossy().into_owned(),
-                    path_encoding: encoding(&to),
-                },
-            })?;
-        } else {
-            output.emit(OverviewRow::ModuleDependency {
-                from: from.to_string_lossy().into_owned(),
-                from_encoding: encoding(&from),
-                to: to.to_string_lossy().into_owned(),
-                to_encoding: encoding(&to),
-                relation,
-                count,
-                site,
-            })?;
-        }
-    }
-    Ok(true)
-}
+         ORDER BY g.count DESC,g.kind,a.module,b.module,p.value,t.value,g.relation";
 
-fn hubs(connection: &Connection, cancel: &Cancellation, output: &mut Output<'_>) -> Result<bool> {
-    let mut statement = connection.prepare(
-        "WITH totals AS (
+const HUBS: &str = "WITH totals AS (
            SELECT dst,COUNT(DISTINCT src) incoming FROM overview_edges WHERE src<>dst GROUP BY dst
          )
-         SELECT s.id,t.incoming FROM totals t JOIN symbols s ON s.id=t.dst
-         JOIN files f ON f.id=s.file_id WHERE s.kind<>'file'
-         ORDER BY t.incoming DESC,f.path,s.line,s.column_byte,s.qualified_name,s.key_blob",
-    )?;
-    let mut rows = statement.query([])?;
-    let mut reader = index::reader::SymbolReader::new(connection)?;
-    while let Some(row) = rows.next()? {
-        cancel.check()?;
-        if !output.ready() {
-            return Ok(false);
-        }
-        output.emit(OverviewRow::Hub {
-            symbol: Box::new(reader.load(row.get(0)?)?),
-            incoming: row.get(1)?,
-        })?;
-    }
-    Ok(true)
-}
+         SELECT s.id,t.incoming FROM totals t JOIN symbols_rows s ON s.id=t.dst
+         JOIN files_rows f ON f.id=s.file_id JOIN atoms q ON q.id=s.qualified_id
+         WHERE s.kind_value<>(SELECT id FROM atoms WHERE value='file')
+         ORDER BY t.incoming DESC,f.path,s.line,s.column_byte,q.value,s.identity";
 
-struct Output<'a> {
-    limit: Option<usize>,
-    sink: &'a mut dyn QuerySink,
-    summary: &'a mut QuerySummary,
-}
-
-impl Output<'_> {
-    fn ready(&mut self) -> bool {
-        !super::reached(self.limit, self.summary)
-    }
-
-    fn emit(&mut self, row: OverviewRow) -> Result<()> {
-        self.sink.row(&QueryRow::Overview(Box::new(row)))?;
-        self.summary.result_count += 1;
-        Ok(())
+fn boundary(
+    row: &rusqlite::Row<'_>,
+    reader: &mut super::relationships::rows::Reader<'_>,
+) -> Result<OverviewRow> {
+    let from = path_from_bytes(&row.get::<_, Vec<u8>>(0)?)?;
+    let to = path_from_bytes(&row.get::<_, Vec<u8>>(1)?)?;
+    let site = reader.site(row.get(4)?)?;
+    let relation = row.get(2)?;
+    let count = row.get(3)?;
+    if let (Some(from_package), Some(to_package)) = (row.get(5)?, row.get(6)?) {
+        Ok(OverviewRow::PackageDependency {
+            from_package,
+            to_package,
+            relation,
+            count,
+            site,
+            from: OverviewPath {
+                path: from.to_string_lossy().into_owned(),
+                path_encoding: encoding(&from),
+            },
+            to: OverviewPath {
+                path: to.to_string_lossy().into_owned(),
+                path_encoding: encoding(&to),
+            },
+        })
+    } else {
+        Ok(OverviewRow::ModuleDependency {
+            from: from.to_string_lossy().into_owned(),
+            from_encoding: encoding(&from),
+            to: to.to_string_lossy().into_owned(),
+            to_encoding: encoding(&to),
+            relation,
+            count,
+            site,
+        })
     }
 }

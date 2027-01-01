@@ -118,19 +118,9 @@ impl Extractor<'_> {
         else {
             return Ok(());
         };
-        let Some(name) =
-            crate::infrastructure::parse::python::literals::plain_string(attribute, self.source)
-        else {
+        let Some(expression) = self.attribute_target(receiver, attribute)? else {
             return Ok(());
         };
-        let mut expression = String::new();
-        if receiver.kind() == "call" {
-            let producer = self.call_text(receiver, self.callee(receiver).unwrap_or(receiver))?;
-            self.append_signature(&mut expression, &["@result:", &producer, "#", name])?;
-        } else {
-            let receiver = self.reference_text(receiver)?;
-            self.append_signature(&mut expression, &[&receiver, ".", name])?;
-        }
         self.named_callable_value(attribute, context, "getattr", expression)
     }
 

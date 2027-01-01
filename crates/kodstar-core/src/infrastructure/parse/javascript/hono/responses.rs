@@ -92,7 +92,7 @@ impl Extractor<'_> {
         let Some(argument) = arguments.named_child(0) else {
             return Ok(());
         };
-        if shape::literal(argument, self.source).is_none() {
+        if crate::infrastructure::parse::literals::string(argument, self.source).is_none() {
             return Ok(());
         }
         let range = argument.start_byte() + 1..argument.end_byte().saturating_sub(1);

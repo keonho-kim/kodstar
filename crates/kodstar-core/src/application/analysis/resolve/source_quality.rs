@@ -5,6 +5,7 @@
 
 use super::{FileContext, Lookup, budget::Budget, sets::Keys};
 use crate::{domain::diagnostics::Result, infrastructure::index::cached::Sql};
+use rusqlite::OptionalExtension;
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -51,8 +52,15 @@ pub(super) fn prepare(c: &Sql<'_>) -> Result<bool> {
         INSERT OR IGNORE INTO syntax_partial_files SELECT file_id FROM diagnostics WHERE code IN ('source_syntax_partial','source_macro_incomplete');
         CREATE TEMP TABLE IF NOT EXISTS syntax_partial_symbols(id INTEGER PRIMARY KEY);
         DELETE FROM syntax_partial_symbols;
-        WITH RECURSIVE tainted(id) AS (
+        WITH RECURSIVE damaged(file,first,last) AS MATERIALIZED (
+            SELECT b.file_id,b.start_byte,b.end_byte FROM syntax_partial_files f
+            CROSS JOIN bindings_rows b ON b.file_id=f.id
+            WHERE b.kind=(SELECT id FROM atoms WHERE value='damaged_body')
+            AND NOT EXISTS(SELECT 1 FROM diagnostics d WHERE d.file_id=f.id AND d.code='source_macro_incomplete')
+        ), tainted(id) AS (
             SELECT s.id FROM syntax_partial_files f CROSS JOIN symbols_rows s ON f.id=s.file_id
+            WHERE NOT EXISTS(SELECT 1 FROM damaged WHERE file=f.id)
+              OR EXISTS(SELECT 1 FROM damaged WHERE file=f.id AND first<=s.start_byte AND last>=s.end_byte)
             UNION SELECT a.canonical_id FROM symbol_aliases a JOIN tainted t ON t.id=a.symbol_id
             UNION SELECT a.symbol_id FROM symbol_aliases a JOIN tainted t ON t.id=a.canonical_id
             UNION SELECT s.id FROM symbols s JOIN tainted t ON t.id=s.owner_id)
@@ -68,12 +76,13 @@ impl Lookup<'_, '_> {
     pub(super) fn recovered_source_candidates(
         &mut self,
         context: &FileContext,
+        source: i64,
         count: i64,
         first: Option<i64>,
     ) -> Result<()> {
         let uncertain: bool = match &self.prepared.quality {
             Quality::Clean => return Ok(()),
-            Quality::Indexed(data) if data.files.contains(context.id) => true,
+            Quality::Indexed(data) if data.symbols.contains(source) => true,
             Quality::Indexed(data) if count <= 1 => {
                 first.is_some_and(|id| data.symbols.contains(id))
             }
@@ -92,13 +101,34 @@ impl Lookup<'_, '_> {
                 found
             }
             Quality::Sql => self.connection.cached_row(
-                "SELECT EXISTS(SELECT 1 FROM syntax_partial_files WHERE id=?1)
+                "SELECT EXISTS(SELECT 1 FROM syntax_partial_symbols WHERE id=?1)
                  OR EXISTS(SELECT 1 FROM resolution_candidates c
                     CROSS JOIN syntax_partial_symbols s ON s.id=c.id)",
-                [context.id],
+                [source],
                 |r| r.get(0),
             )?,
         };
+        if uncertain
+            && count == 1
+            && self.rule == "native_macro_definition"
+            && let Some(id) = first
+            && self.prepared.native_macros
+            && let Some(guarded) = self
+                .connection
+                .cached_row(
+                    "SELECT guarded FROM macro_aliases WHERE id=?1 AND file=?2 AND until_site IS NULL",
+                    rusqlite::params![id, context.id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()?
+        {
+            if guarded {
+                self.rule = "guarded_macro_alias";
+                self.reason = Some("unique local macro alias under a matching include guard");
+                self.candidate_only = false;
+            }
+            return Ok(());
+        }
         if uncertain {
             self.candidate_only = true;
             self.reason = Some("source syntax recovery leaves binding or provider scope uncertain");

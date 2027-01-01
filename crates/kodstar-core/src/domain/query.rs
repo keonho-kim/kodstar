@@ -82,6 +82,10 @@ pub enum Query {
     Refs {
         selector: Selector,
     },
+    /// Function return, store and branch dependencies.
+    Flow {
+        selector: Selector,
+    },
     Explain {
         selector: Selector,
     },
@@ -104,6 +108,8 @@ pub enum Query {
     },
     /// Summarize resolved internal relationships within the selected index.
     Overview,
+    /// Project-wide review of internal functions outside the live graph.
+    Unused,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,6 +138,32 @@ impl Limit {
     }
 }
 
+/// Which internal links may participate in traversal. External targets
+/// remain independently selectable. Explain always exposes raw evidence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evidence {
+    Strict,
+    #[default]
+    Standard,
+    All,
+}
+
+impl Evidence {
+    pub const VALUES: &'static [&'static str] = &["strict", "standard", "all"];
+}
+impl std::str::FromStr for Evidence {
+    type Err = Error;
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "strict" => Ok(Self::Strict),
+            "standard" => Ok(Self::Standard),
+            "all" => Ok(Self::All),
+            _ => Err(Error::argument("expected strict, standard or all")),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QueryOptions {
     pub refresh: Refresh,
@@ -140,7 +172,7 @@ pub struct QueryOptions {
     pub depth: Depth,
     pub members: bool,
     pub sites: bool,
-    pub include_candidates: bool,
+    pub evidence: Evidence,
     pub include_external: bool,
     pub limit: Limit,
     pub max_nodes: Limit,
@@ -155,7 +187,7 @@ impl Default for QueryOptions {
             depth: Depth::Default,
             members: false,
             sites: false,
-            include_candidates: false,
+            evidence: Evidence::default(),
             include_external: false,
             limit: Limit::Default,
             max_nodes: Limit::Default,

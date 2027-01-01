@@ -3,9 +3,9 @@
 // Usage: resolver publication이 같은 분석 transaction에서 호출.
 // Related: crates/kodstar-core/src/infrastructure/index/dependencies/pages/publication.rs, crates/kodstar-core/src/infrastructure/index/dependencies/writer.rs.
 
-use super::{codec, initial::Ordered, selection, writer::Writer};
+use super::{codec, initial::Ordered, selection};
 use crate::domain::diagnostics::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::Connection;
 
 pub(super) fn publish(c: &Connection, initial: Option<Ordered>) -> Result<()> {
     selection::initialize(c)?;
@@ -72,22 +72,7 @@ fn merge_staged(c: &Connection) -> Result<()> {
         )?;
     }
     c.execute_batch("INSERT OR IGNORE INTO dependency_groups SELECT DISTINCT key_id,file_id FROM dependency_rows;")?;
-    let mut writer = Writer::new(c, partial)?;
-    let mut groups = c.prepare(
-        "SELECT key_id,file_id FROM dependency_groups
-        WHERE (key_id,file_id)>(?1,?2) ORDER BY key_id,file_id LIMIT 1",
-    )?;
-    let mut after = (0i64, 0i64);
-    loop {
-        let next: Option<(i64, i64)> = groups
-            .query_row(params![after.0, after.1], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?;
-        let Some((key, file)) = next else { break };
-        writer.merge(key, file)?;
-        after = (key, file);
-    }
-    drop(groups);
-    drop(writer);
+    super::pages::reconcile::groups(c, partial)?;
     c.execute_batch("DROP TABLE dependency_rows;")?;
     Ok(())
 }

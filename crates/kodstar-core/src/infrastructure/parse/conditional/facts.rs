@@ -136,6 +136,7 @@ impl<'a> Merger<'a> {
                 binding.scope = self.id(binding.scope)?;
                 binding.target = binding.target.map(|id| self.id(id)).transpose()?;
             }
+            Fact::Program { ref mut owner, .. } => *owner = self.id(*owner)?,
             Fact::Module { .. } => {}
         }
         if self.registry.record(&fact, 0, self.cancel)?.is_none() {

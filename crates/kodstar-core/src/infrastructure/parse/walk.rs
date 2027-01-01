@@ -10,10 +10,18 @@ use crate::domain::facts::Fact;
 use crate::domain::languages::Language;
 use std::path::Path;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Origin<'a> {
+    pub base: usize,
+    pub prior_directives: bool,
+    pub fragments: Option<&'a super::cxx::expansion::Expansion<'a>>,
+}
+
 pub(super) struct Input<'a> {
     pub expansion: Option<&'a super::cxx::expansion::Expansion<'a>>,
     pub syntax: ParseSyntax<'a>,
     pub path: &'a Path,
+    pub origin: Origin<'a>,
     pub source: &'a [u8],
     pub projection: Option<&'a conditional::Projection<'a>>,
 }
@@ -29,9 +37,17 @@ impl Input<'_> {
         let language = self.syntax.language;
         let mut extractor = Extractor {
             language,
+            framework: super::framework::Profile::identify(
+                language,
+                tree.root_node(),
+                self.source,
+                self.path,
+                cancel,
+            )?,
             source: self.source,
             cancel,
             config: SyntaxConfig::for_language(language),
+            escapes: Default::default(),
             next: 0,
             file_namespace: None,
             lisp_package: None,
@@ -39,7 +55,8 @@ impl Input<'_> {
                 && self.path.file_name().is_some_and(|n| n == "Package.swift"),
             cxx_header: matches!(language, Language::C | Language::Cpp)
                 && crate::infrastructure::languages::is_header(self.path),
-            native_directives: false,
+            native_directives: self.origin.prior_directives,
+            origin: self.origin,
             enum_rules: Default::default(),
             expansion: self.expansion,
             ejs_server: self.syntax.ejs_server,
@@ -50,7 +67,8 @@ impl Input<'_> {
             fact_limit: limit,
             emit,
         };
-        extractor.walk(tree, cancel)
+        extractor.walk(tree, cancel)?;
+        extractor.escapes.finish(extractor.emit)
     }
 }
 
@@ -61,6 +79,23 @@ impl Extractor<'_> {
         let root = tree.root_node();
         let clean = !root.has_error();
         let plain_rust = clean && self.language == Language::Rust && self.projection.is_none();
+        let track_values = matches!(
+            self.language,
+            Language::Rust
+                | Language::C
+                | Language::Cpp
+                | Language::Go
+                | Language::Zig
+                | Language::Swift
+                | Language::Python
+                | Language::JavaScript
+                | Language::TypeScript
+                | Language::Java
+                | Language::CSharp
+                | Language::Kotlin
+                | Language::Scala
+                | Language::Php
+        );
         let mut cursor = root.walk();
         let mut kinds = super::syntax::Kinds::new();
         let mut steps = 0usize;
@@ -76,6 +111,16 @@ impl Extractor<'_> {
             }
             steps += 1;
             let node = cursor.node();
+            if track_values
+                && node.is_named()
+                && matches!(
+                    kinds.get(node),
+                    "identifier" | "name" | "shorthand_property_identifier" | "simple_identifier"
+                )
+                && let Some((Some(parent), _, _)) = contexts.last()
+            {
+                self.escapes.observe(node, *parent, self.source);
+            }
             // Unnamed leaves cannot add facts or pass context to a child.
             // Damaged trees still apply the recovery policy to every node.
             if plain_rust && node.is_named() && node.child_count() == 0 {
@@ -90,9 +135,26 @@ impl Extractor<'_> {
                     .last()
                     .ok_or_else(|| Error::operation("missing extraction context"))?
                     .clone();
+                // A damaged outer declaration can make the entire translation
+                // unit opaque. Intact directives are still file-scoped. Follow
+                // their branch conditions without trusting ordinary children.
+                let directive = opaque
+                    && matches!(self.language, Language::C | Language::Cpp)
+                    && !node.has_error()
+                    && matches!(
+                        node.kind(),
+                        "preproc_def"
+                            | "preproc_function_def"
+                            | "preproc_include"
+                            | "preproc_call"
+                            | "preproc_if"
+                            | "preproc_ifdef"
+                            | "preproc_elif"
+                            | "preproc_else"
+                    );
                 let action = if parent_node.is_some_and(|p| self.inactive_branch(p, node)) {
                     recovery::Action::Skip
-                } else if clean {
+                } else if clean || directive {
                     recovery::Action::Enter
                 } else {
                     let special =
@@ -109,7 +171,7 @@ impl Extractor<'_> {
                             contexts.len() == 2 || parent_node.is_none(),
                         )?,
                         Some(node),
-                        false,
+                        directive,
                     ),
                     recovery::Action::Transparent | recovery::Action::Skip => {
                         (parent, parent_node, true)

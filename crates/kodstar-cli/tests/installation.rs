@@ -109,17 +109,23 @@ fn installing_twice_updates_in_place_and_uninstall_removes_only_owned_traces() -
             .starts_with(&fs::canonicalize(&binary)?.display().to_string())
     );
     assert!(project.run(&["init"])?.status.success());
-    assert!(project.run(&["cache", "clean", "--all"])?.status.success());
-    assert!(!project.root.join(".kodstar").exists());
+    assert!(
+        project
+            .run(&["manage", "cache-clean", "--all"])?
+            .status
+            .success()
+    );
+    assert!(!project.root.join(".kodstar/index.sqlite").exists());
+    assert!(project.root.join(".kodstar/project.json").is_file());
     fs::write(
         project.home.join(".kodstar/config.toml"),
         "# global settings",
     )?;
-    let cancelled = project.run(&["uninstall"])?;
+    let cancelled = project.run(&["manage", "uninstall"])?;
     assert_eq!(cancelled.status.code(), Some(2));
     assert!(binary.exists());
     let output = Command::new(&binary)
-        .args(["uninstall", "--yes"])
+        .args(["manage", "uninstall", "--yes"])
         .env("HOME", &project.home)
         .env("ZDOTDIR", &project.home)
         .output()?;
@@ -131,7 +137,8 @@ fn installing_twice_updates_in_place_and_uninstall_removes_only_owned_traces() -
     assert!(!binary.exists());
     assert!(!project.home.join(".kodstar").exists());
     assert!(!project.home.join(".local").exists());
-    assert!(!project.root.join(".kodstar").exists());
+    assert!(!project.root.join(".kodstar/index.sqlite").exists());
+    assert!(project.root.join(".kodstar/project.json").is_file());
     assert_eq!(
         fs::read_to_string(project.root.join("main.rs"))?,
         "fn target() {}"
@@ -155,7 +162,6 @@ fn uninstall_preserves_project_data_and_rejects_edited_path_blocks() -> TestResu
     project.write("fn target() {}")?;
     install(&project)?;
     assert!(project.run(&["init"])?.status.success());
-    fs::create_dir(project.root.join(".kodstar"))?;
     let unknown = project.root.join(".kodstar/notes.txt");
     fs::write(&unknown, "user data")?;
     let shell = project.home.join(".zshrc");
@@ -164,11 +170,16 @@ fn uninstall_preserves_project_data_and_rejects_edited_path_blocks() -> TestResu
         &shell,
         text.replace("export PATH=", "export MODIFIED_PATH="),
     )?;
-    let output = project.run(&["uninstall", "--yes"])?;
+    let output = project.run(&["manage", "uninstall", "--yes"])?;
     assert!(!output.status.success());
     assert!(project.home.join(".local/bin/kodstar").is_file());
     fs::write(shell, text)?;
-    assert!(project.run(&["uninstall", "--yes"])?.status.success());
+    assert!(
+        project
+            .run(&["manage", "uninstall", "--yes"])?
+            .status
+            .success()
+    );
     assert_eq!(fs::read_to_string(unknown)?, "user data");
     Ok(())
 }
@@ -181,16 +192,22 @@ fn active_session_blocks_uninstall_and_user_shell_additions_survive() -> TestRes
     assert!(project.run(&["init"])?.status.success());
     let mut session = project
         .command()
-        .args(["serve", "--stdio"])
+        .args(["serve", "--root", "."])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut input = session.stdin.take().ok_or("session stdin")?;
-    input.write_all(b"{\"protocol_version\":2,\"id\":\"ping\",\"method\":\"ping\"}\n")?;
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+            "params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"test","version":"1"},"capabilities":{}}})
+    )?;
     let mut out = std::io::BufReader::new(session.stdout.take().ok_or("session stdout")?);
     let mut line = String::new();
     std::io::BufRead::read_line(&mut out, &mut line)?;
-    let output = project.run(&["uninstall", "--yes"])?;
+    assert!(serde_json::from_str::<serde_json::Value>(&line)?["result"].is_object());
+    let output = project.run(&["manage", "uninstall", "--yes"])?;
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("in use"));
     drop(input);
@@ -200,7 +217,12 @@ fn active_session_blocks_uninstall_and_user_shell_additions_survive() -> TestRes
         .append(true)
         .open(&shell)?
         .write_all(b"# later user edit\n")?;
-    assert!(project.run(&["uninstall", "--yes"])?.status.success());
+    assert!(
+        project
+            .run(&["manage", "uninstall", "--yes"])?
+            .status
+            .success()
+    );
     assert_eq!(fs::read_to_string(shell)?, "# later user edit\n");
     Ok(())
 }

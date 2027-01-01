@@ -81,7 +81,10 @@ fn literal_namespace_requires_a_visible_balanced_pair() -> TestResult {
             "}\n#define START namespace other {",
             false,
         ),
-        ("namespace de ## mo {", "}", false),
+        ("namespace de ## mo {", "}", true),
+        ("namespace de ## + {", "}", false),
+        ("namespace demo { inline namespace v2 {", "}}", true),
+        ("namespace demo { namespace v2 {", "}}", false),
         ("namespace demo { int extra;", "}", false),
         ("namespace other {", "}", false),
     ] {
@@ -94,5 +97,41 @@ fn literal_namespace_requires_a_visible_balanced_pair() -> TestResult {
         p.build(false)?;
         check(&p, "caller", visible.then_some("run"))?;
     }
+    Ok(())
+}
+
+#[test]
+fn pasted_namespace_boundaries_retain_the_nested_definition_reference() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "parts.hpp",
+        "#define JOIN(a,b) a ## b\n#define PUSH namespace JOIN(de,mo) {\n#define POP }\n",
+    )?;
+    p.write("api.hpp", "#include \"parts.hpp\"\nPUSH\nint run();\nPOP\n")?;
+    p.write(
+        "client.hpp",
+        "#include \"api.hpp\"\nint caller(){return demo::run();}\n",
+    )?;
+    p.build(false)?;
+    check(&p, "caller", Some("run"))?;
+    let result = p.run(Command::Query(Box::new(QueryRequest {
+        query: Query::Refs {
+            selector: selector("parts.hpp", "JOIN"),
+        },
+        options: QueryOptions {
+            evidence: kodstar_core::Evidence::All,
+            refresh: Refresh::None,
+            ..Default::default()
+        },
+    })))?;
+    assert!(
+        relationships(&result)
+            .iter()
+            .any(|e| e.rule == "native_macro_expansion"
+                && e.source.file == "api.hpp"
+                && e.resolution == "candidate"),
+        "{:?}",
+        result.rows
+    );
     Ok(())
 }

@@ -136,19 +136,24 @@ fn php_trait_rule_changes_reresolve_unchanged_callers_and_match_rebuilds() -> Te
 }
 
 #[test]
-fn php_deep_return_chains_publish_a_file_work_limit() -> TestResult {
+fn php_deep_return_chains_preserve_the_final_receiver() -> TestResult {
     let p = Project::new()?;
     p.write("main.php",r"<?php class Item { function copy(): self { return $this; } } function caller(Item $item) { $item->copy(); }")?;
     let initial = p.build(false)?;
     let chain = "$item".to_string() + &"->copy()".repeat(40);
     p.write(
         "main.php",
-        &format!("<?php function caller($item) {{ {chain}; }}"),
+        &format!("<?php class Item {{ function copy(): Item {{ return $this; }} function done() {{}} }} function caller(Item $item) {{ {chain}->done(); }}"),
     )?;
-    assert_eq!(p.build(false)?.coverage.failed_files, 1);
-    let rows = p.query(Query::Symbols {
-        file: "main.php".into(),
+    assert_eq!(p.build(false)?.coverage.failed_files, 0);
+    let rows = p.query(Query::Deps {
+        selector: selector("main.php", "caller"),
     })?;
+    assert!(relationships(&rows).iter().any(|e| {
+        e.target
+            .as_ref()
+            .is_some_and(|t| t.qualified_name == "Item::done")
+    }));
     assert_eq!(
         rows.metadata.ok_or("metadata")?.generation,
         Some(initial.generation + 1)

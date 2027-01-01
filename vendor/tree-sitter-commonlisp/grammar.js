@@ -129,6 +129,7 @@ module.exports = grammar(clojure, {
     extras: ($, original) => [...original, $.block_comment],
     conflicts: ($,
         original) => [...original,
+        [$._bare_list_lit, $.defun_header],
         [$.for_clause_word, $.package_lit],
         [$.with_clause, $.package_lit],
         [$.with_clause],
@@ -301,6 +302,10 @@ module.exports = grammar(clojure, {
 
         _bare_list_lit: $ =>
             choice(prec(PREC.SPECIAL, $.defun),
+                prec.dynamic(-1, seq(field('open', "("),
+                    field('value', alias($.defun_keyword, $.sym_lit)),
+                    repeat(choice(field('value', $._form), $._gap)),
+                    field('close', ")"))),
                 seq(field('open', "("),
                     repeat(choice(field('value', $._form), $._gap)),
                     field('close', ")"))),

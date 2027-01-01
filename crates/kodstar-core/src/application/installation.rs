@@ -12,13 +12,29 @@ use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
-use crate::infrastructure::{cache::locks::FileLock, installation};
+use crate::infrastructure::{filesystem::locks::FileLock, installation};
 use std::{fs, path::PathBuf};
 
 /// Canonical initialization target; inspecting it does not create application data.
 pub struct InitializationTarget {
     pub root: PathBuf,
     pub initialized: bool,
+    identity: String,
+}
+
+impl InitializationTarget {
+    /// Recheck the directory after interactive confirmation and before any writes.
+    pub fn confirmed_root(self) -> Result<PathBuf> {
+        use crate::infrastructure::{filesystem, project};
+        if filesystem::project_identity(&self.root)? != self.identity
+            || (self.initialized && !project::present(&self.root)?)
+        {
+            return Err(Error::operation(
+                "initialization target changed; confirm the directory again",
+            ));
+        }
+        Ok(self.root)
+    }
 }
 
 /// Exclusive removal ownership. Keep alive until installation files have been removed.
@@ -45,32 +61,27 @@ impl Engine {
         project: &ProjectOptions,
         options: &InitOptions,
     ) -> Result<InitializationTarget> {
-        let selected = workspace::select(
+        let selected = workspace::locate(
             &self.cache,
             project,
             Selection::Init(options.path.as_deref()),
             &Cancellation::default(),
         )?;
         Ok(InitializationTarget {
-            initialized: installation::registered(&self.cache, &selected.root, &selected.identity)?,
+            identity: selected.identity,
+            initialized: selected.initialized,
             root: selected.root,
         })
     }
 
     /// Validate the managed application home before removal. Never visit project files.
     pub fn remove_local_data(&self, cancel: &Cancellation) -> Result<LocalDataRemoval> {
-        if !self
-            .cache
-            .home
-            .try_exists()
-            .map_err(|e| Error::io("inspect application home", &self.cache.home, e))?
-        {
+        if !self.cache.open_home(false)? {
             return Ok(LocalDataRemoval {
                 home: self.cache.home.clone(),
                 _lease: None,
             });
         }
-        self.cache.ensure_home()?;
         let lease = FileLock::try_acquire(&self.cache.home.join("installation.lock"), false)?
             .ok_or_else(|| {
                 Error::operation(

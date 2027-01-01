@@ -160,6 +160,13 @@ impl Lookup<'_, '_> {
             }
         }
         hits.sort_unstable_by_key(|h| (h.0, h.1));
+        if let [(_, _, record)] = hits.as_slice()
+            && let Some(next) =
+                crate::application::analysis::resolve::paths::Jump::exported(record, head, tail)
+        {
+            self.jump = Some(next);
+            return Ok(());
+        }
         if let Some(&(star, _, _)) = hits.first() {
             for (_, _, record) in hits.iter().take_while(|h| h.0 == star) {
                 self.resolve_export(context, record, head, tail, depth)?;

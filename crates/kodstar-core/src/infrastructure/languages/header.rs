@@ -44,7 +44,26 @@ pub(super) fn detect(source: &[u8]) -> Option<Language> {
             let tail = source[at..].trim_ascii_start();
             cpp |= matches!(word, b"namespace" | b"class")
                 || word == b"template" && tail.starts_with(b"<")
-                || word == b"std" && tail.starts_with(b"::");
+                || tail.strip_prefix(b"::").is_some_and(|s| {
+                    s.trim_ascii_start()
+                        .first()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'~'))
+                })
+                || word == b"operator" && {
+                    // C macro parameters can be named operator, including a
+                    // stringified final argument such as #operator).
+                    let punctuation = tail
+                        .iter()
+                        .take(3)
+                        .take_while(|b| b"+-*/%=&|^~!<>".contains(b))
+                        .count();
+                    let width = if tail.starts_with(b"()") || tail.starts_with(b"[]") {
+                        2
+                    } else {
+                        punctuation
+                    };
+                    width != 0 && tail[width..].trim_ascii_start().starts_with(b"(")
+                };
             if matches!(word, b"R" | b"u8R" | b"uR" | b"UR" | b"LR")
                 && source.get(at) == Some(&b'"')
             {
@@ -92,5 +111,17 @@ mod tests {
             Some(Language::Cpp)
         );
         assert_eq!(detect(b"namespace real {}\n@interface Actual"), None);
+        assert_eq!(
+            detect(b"#define SHOW(operator) print(#operator)"),
+            Some(Language::C)
+        );
+        assert_eq!(
+            detect(b"inline Vec operator + (Vec a, Vec b);"),
+            Some(Language::Cpp)
+        );
+        assert_eq!(
+            detect(b"media::Frame& player::next();"),
+            Some(Language::Cpp)
+        );
     }
 }

@@ -24,7 +24,7 @@ impl ParseSession {
             let earlier = self.partial.take();
             let result =
                 self.extract_utf8(language, path, &decoded.bytes, cancel, &mut |mut fact| {
-                    decoded.restore(&mut fact);
+                    crate::domain::facts::rebase::restore(&mut fact, |s| decoded.restore_span(s))?;
                     emit(fact)
                 });
             self.remap_partial(earlier, |span| decoded.restore_span(span));
@@ -63,6 +63,30 @@ impl ParseSession {
         cancel: &Cancellation,
         emit: &mut dyn FnMut(Fact) -> Result<()>,
     ) -> Result<()> {
+        // A single syntax tree and its conditional plan can both overflow
+        // the recovery workspace on a generated translation unit.
+        if syntax.language == Language::C
+            && syntax.original_source.is_none()
+            && source.len() > self.fact_limit
+            && !crate::infrastructure::languages::is_header(path)
+            && memchr::memchr_iter(b'#', source)
+                .nth(self.fact_limit / 256)
+                .is_some()
+        {
+            return self.extract_windows(syntax, path, source, cancel, emit);
+        }
+        self.extract_unit(syntax, path, source, walk::Origin::default(), cancel, emit)
+    }
+
+    pub(super) fn extract_unit(
+        &mut self,
+        syntax: ParseSyntax<'_>,
+        path: &Path,
+        source: &[u8],
+        origin: walk::Origin<'_>,
+        cancel: &Cancellation,
+        emit: &mut dyn FnMut(Fact) -> Result<()>,
+    ) -> Result<()> {
         let grammar = if syntax.language == Language::TypeScript && syntax.jsx {
             tree_sitter_typescript::LANGUAGE_TSX.into()
         } else {
@@ -80,6 +104,7 @@ impl ParseSession {
                 conditional::Plan::new(syntax.language, source, self.fact_limit, cancel)?
         {
             let input = walk::Input {
+                origin,
                 syntax,
                 path,
                 source,
@@ -90,9 +115,36 @@ impl ParseSession {
         }
         let masked = match syntax.language {
             Language::Kotlin => input::kotlin::prepare(source, cancel)?,
+            Language::C | Language::Cpp
+                if memchr::memmem::find(source, b"if 0").is_some()
+                    || memchr::memmem::find(source, b"if\t0").is_some() =>
+            {
+                conditional::directives::inactive(source, cancel)?
+            }
             _ => std::borrow::Cow::Borrowed(source),
         };
         let tree = self.parse_candidate(&grammar, path, &masked, cancel)?;
+        if syntax.language == Language::Swift
+            && tree.root_node().has_error()
+            && syntax.original_source.is_none()
+            && input::swift::recover(
+                self,
+                walk::Input {
+                    syntax,
+                    source,
+                    path,
+                    origin,
+                    projection: None,
+                    expansion: None,
+                },
+                &tree,
+                &grammar,
+                cancel,
+                emit,
+            )?
+        {
+            return Ok(());
+        }
         let (tree, _) = self.repair_tree(syntax.language, &grammar, path, &masked, tree, cancel)?;
         drop(masked);
         if syntax.language == Language::TypeScript {
@@ -117,6 +169,7 @@ impl ParseSession {
             if !projected.root_node().has_error() || tree.root_node().has_error() {
                 drop(tree);
                 let input = walk::Input {
+                    origin,
                     syntax,
                     path,
                     source: bytes,
@@ -126,7 +179,9 @@ impl ParseSession {
                 let prior = self.partial.take();
                 let result =
                     self.extract_tree(input, &grammar, projected, cancel, &mut |mut fact| {
-                        expansion.restore(&mut fact);
+                        crate::domain::facts::rebase::restore(&mut fact, |s| {
+                            expansion.original(s)
+                        })?;
                         emit(fact)
                     });
                 self.remap_partial(prior, |span| expansion.original(span));
@@ -134,6 +189,7 @@ impl ParseSession {
             }
         }
         let input = walk::Input {
+            origin,
             expansion: None,
             syntax,
             path,
@@ -152,6 +208,20 @@ impl ParseSession {
         emit: &mut dyn FnMut(Fact) -> Result<()>,
     ) -> Result<()> {
         if tree.root_node().has_error() {
+            if matches!(input.syntax.language, Language::C | Language::Cpp)
+                && input.expansion.is_none()
+                && let Some((bytes, guards)) =
+                    conditional::guards::project(input.source, self.fact_limit, cancel)?
+            {
+                // The conditional planner may still need several independent
+                // witnesses after projecting a damaged guarded line.
+                drop(tree);
+                self.extract_unit(input.syntax, input.path, &bytes, input.origin, cancel, emit)?;
+                for guard in guards {
+                    emit(Fact::Binding(guard))?;
+                }
+                return Ok(());
+            }
             match conditional::Plan::new(
                 input.syntax.language,
                 input.source,
@@ -166,8 +236,18 @@ impl ParseSession {
                 _ => {}
             }
             self.record_partial(&tree);
+            if let Some(cause) = input::gap(input.syntax.language, input.source) {
+                self.notes
+                    .push(crate::domain::diagnostics::SourceNote::Incomplete(cause));
+            }
         }
         file_root(input.path, input.source, emit)?;
+        if tree.root_node().has_error()
+            && input.syntax.original_source.is_none()
+            && input.projection.is_none()
+        {
+            super::recovery::damage_scopes(&tree, input.syntax, input.source, cancel, emit)?;
+        }
         input.extract(&tree, self.fact_limit, cancel, emit)
     }
 }

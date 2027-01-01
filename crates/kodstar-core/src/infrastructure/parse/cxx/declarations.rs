@@ -21,8 +21,12 @@ impl Extractor<'_> {
         if node.has_error() {
             return Ok(());
         }
-        let Some(tag) = node
-            .child_by_field_name("type")
+        let Some(ty) = node.child_by_field_name("type") else {
+            return Ok(());
+        };
+        let tag = if ty.kind() == "type_identifier" {
+            ty
+        } else if let Some(tag) = Some(ty)
             .filter(|ty| {
                 matches!(
                     ty.kind(),
@@ -30,7 +34,9 @@ impl Extractor<'_> {
                 )
             })
             .and_then(|ty| ty.child_by_field_name("name"))
-        else {
+        {
+            tag
+        } else {
             return Ok(());
         };
         let mut cursor = node.walk();
@@ -86,19 +92,36 @@ impl Extractor<'_> {
                 .is_some_and(|p| matches!(p.kind(), "translation_unit" | "declaration_list"))
             && let Some(name) = node.child_by_field_name("function")
             && let label = text(name, self.source)
-            && matches!(
-                label,
-                "TEST_CASE" | "SCENARIO" | "DOCTEST_TEST_CASE" | "CATCH_TEST_CASE"
-            )
-            && let Some(arg) = node
-                .child_by_field_name("arguments")
-                .and_then(|args| args.named_child(0))
-            && !arg.has_error()
-            && let Some(title) = test_title(arg, self.source)
-            && (1..=512).contains(&title.len())
-            && !title.chars().any(char::is_control)
+            && let Some(args) = node.child_by_field_name("arguments")
+            && !args.has_error()
         {
-            return Ok(Some((format!("{label}: {title}"), SymbolKind::Function)));
+            use super::preprocessor::contracts;
+            let raw = text(args, self.source);
+            if contracts::google_test(label)
+                && raw.len() <= 512
+                && let Some((suite, case)) = raw
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(')'))
+                    .and_then(|s| s.split_once(','))
+                && super::macros::wrappers::identifier(suite.trim())
+                && super::macros::wrappers::identifier(case.trim())
+            {
+                return Ok(Some((
+                    format!("{label}: {}.{}", suite.trim(), case.trim()),
+                    SymbolKind::Function,
+                )));
+            }
+            let mut cursor = args.walk();
+            if (contracts::catch_test(label) || label == "DOCTEST_TEST_CASE")
+                && let Some(title) = args
+                    .named_children(&mut cursor)
+                    .take(2)
+                    .find_map(|arg| test_title(arg, self.source))
+                && (1..=512).contains(&title.len())
+                && !title.chars().any(char::is_control)
+            {
+                return Ok(Some((format!("{label}: {title}"), SymbolKind::Function)));
+            }
         }
         if node.kind() == "type_definition"
             && !node.has_error()

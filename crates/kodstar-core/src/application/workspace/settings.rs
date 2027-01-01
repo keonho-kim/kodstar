@@ -1,20 +1,15 @@
-// Purpose: 설정 병합·입력 파싱·자원 예산 검증.
+// Purpose: 분석 설정의 기본값·유효 범위·자원 예산 검증.
 // Pattern: Simple Module.
-// Usage: 프로젝트 선택 시 설정을 로드.
-// Related: crates/kodstar-core/src/application/workspace/mod.rs.
-
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
+// Usage: 프로젝트 설정 로더와 분석기가 적용할 예산과 분석 지문을 확인한다.
+// Related: crates/kodstar-core/src/application/workspace/config.rs, crates/kodstar-core/src/application/analysis/resources.rs.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
-use crate::domain::diagnostics::{Error, ErrorKind, Result};
+use crate::domain::diagnostics::{Error, Result};
 use crate::domain::languages::Language;
 
 const MIB: usize = 1024 * 1024;
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -43,7 +38,7 @@ impl Default for Settings {
             jobs: 2,
             lock_timeout_ms: 5000,
             memory_budget: 256 * MIB,
-            max_file_bytes: 2 * MIB,
+            max_file_bytes: 10 * MIB,
             fact_batch_bytes: MIB,
             queue_bytes: 8 * MIB,
             db_cache_bytes: 8 * MIB,
@@ -56,7 +51,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SettingsOverrides {
     pub jobs: Option<usize>,
     pub memory_budget: Option<usize>,
@@ -64,9 +59,19 @@ pub struct SettingsOverrides {
 }
 
 impl Settings {
-    pub(crate) fn input_per_worker(&self) -> Result<usize> {
-        self.max_file_bytes
-            .checked_mul(3)
+    // Keep the same parallel working set for ordinary files. Larger files
+    // acquire a proportionally larger share of the same input pool.
+    pub(crate) fn input_pool(&self) -> Result<usize> {
+        let largest = self.input_bytes(self.max_file_bytes)?;
+        let ordinary = self.input_bytes(self.max_file_bytes.min(2 * MIB))?;
+        ordinary
+            .checked_mul(self.jobs)
+            .map(|n| n.max(largest))
+            .ok_or_else(|| Error::argument("input budget overflow"))
+    }
+
+    pub(crate) fn input_bytes(&self, size: usize) -> Result<usize> {
+        size.checked_mul(3)
             .and_then(|bytes| {
                 self.fact_batch_bytes
                     .checked_mul(6)
@@ -75,55 +80,6 @@ impl Settings {
             .and_then(|bytes| bytes.checked_add(512 * 1024))
             .ok_or_else(|| Error::argument("input and fact staging budget overflow"))
     }
-    pub(crate) fn load(
-        home: &Path,
-        explicit: Option<&Path>,
-        overrides: &SettingsOverrides,
-    ) -> Result<(Self, bool)> {
-        let mut builder = config::Config::builder();
-        let global = home.join("config.toml");
-        for (path, required) in [(Some(global.as_path()), false), (explicit, true)] {
-            let Some(path) = path else { continue };
-            let file = match File::open(path) {
-                Ok(file) => file,
-                Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(Error::io("open configuration", path, error)),
-            };
-            let mut text = String::new();
-            file.take(MAX_CONFIG_BYTES + 1)
-                .read_to_string(&mut text)
-                .map_err(|error| Error::io("read configuration", path, error))?;
-            if text.len() as u64 > MAX_CONFIG_BYTES {
-                return Err(Error::argument(format!(
-                    "configuration exceeds {MAX_CONFIG_BYTES} bytes: {}",
-                    path.display()
-                )));
-            }
-            builder = builder.add_source(config::File::from_str(&text, config::FileFormat::Toml));
-        }
-        let config = builder.build().map_err(|error| {
-            Error::private_input(
-                ErrorKind::Argument,
-                "invalid TOML configuration; check syntax (input excerpt omitted)",
-                error,
-            )
-        })?;
-        let auto_jobs = overrides.jobs.is_none() && config.get::<usize>("jobs").is_err();
-        let mut settings: Self = config.try_deserialize()
-            .map_err(|error| Error::private_input(ErrorKind::Argument, "invalid configuration fields; check supported keys and value types (input excerpt omitted)", error))?;
-        if let Some(jobs) = overrides.jobs {
-            settings.jobs = jobs;
-        }
-        if let Some(bytes) = overrides.memory_budget {
-            settings.memory_budget = bytes;
-        }
-        if let Some(bytes) = overrides.max_file_bytes {
-            settings.max_file_bytes = bytes;
-        }
-        settings.validate()?;
-        Ok((settings, auto_jobs))
-    }
-
     pub(crate) fn validate(&self) -> Result<()> {
         if !(1..=3_600_000).contains(&self.lock_timeout_ms) {
             return Err(Error::argument("lock_timeout_ms must be 1..3600000"));
@@ -162,9 +118,8 @@ impl Settings {
     }
 
     fn controlled_bytes(&self) -> Result<usize> {
-        self.input_per_worker()?
-            .checked_mul(self.jobs)
-            .and_then(|bytes| bytes.checked_add(self.queue_bytes))
+        self.input_pool()?
+            .checked_add(self.queue_bytes)
             .and_then(|bytes| bytes.checked_add(self.fact_batch_bytes))
             .and_then(|bytes| {
                 self.db_cache_bytes

@@ -19,9 +19,15 @@ from urllib.parse import urlsplit
 
 VERSION = "2026-07-28"
 CLIENT = {"name": "kodstar-check", "version": "1"}
-INSPECT = {"name": "inspect", "arguments": {
-    "file": "main.rs", "kind": "symbols", "refresh": "none",
-}}
+ACTIONS = ["map", "find", "inspect", "impact", "trace", "unused", "status"]
+
+
+def tool(action, **params):
+    return {"name": "search" if action in ACTIONS else "manage",
+            "arguments": {"action": action, "params": params}}
+
+
+INSPECT = tool("inspect", file="main.rs", refresh="none")
 
 
 def request(method, params, number=1):
@@ -54,7 +60,7 @@ def line(stream):
     return data
 
 
-def stdio(child, root):
+def stdio(child, root, initialize_project, binary, env):
     def send(message):
         child.stdin.write(json.dumps(message).encode() + b"\n")
 
@@ -64,28 +70,83 @@ def stdio(child, root):
     assert initialized["protocolVersion"] == "2025-11-25"
     assert initialized["instructions"] and str(root) not in initialized["instructions"]
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    # A client can connect before the developer initializes the checkout.
+    send(request("tools/call", INSPECT, 20))
+    pending = json.loads(line(child.stdout))["result"]
+    assert pending["isError"] and pending["structuredContent"]["code"] == "not_initialized"
+    cli = subprocess.run(
+        [binary, "search", "inspect", "main.rs", "--no-refresh"], cwd=root, env=env,
+        capture_output=True, timeout=30,
+    )
+    assert cli.returncode == 4 and not cli.stdout
+    assert json.loads(cli.stderr) == pending["structuredContent"]
+    assert not (root / ".kodstar").exists()
+    initialize_project()
     send(request("tools/list", {}, 2))
     send(request("tools/call", INSPECT, 3))
     replies = [json.loads(line(child.stdout)) for _ in range(2)]
     results = {r["id"]: r["result"] for r in replies}
     schemas = {t["name"]: t["inputSchema"] for t in results[2]["tools"]}
-    assert set(schemas) == {"status", "overview", "search", "inspect", "impact", "trace"}
-    assert schemas["status"]["properties"]["refresh"]["default"] == "none"
-    inspect = schemas["inspect"]["properties"]
-    assert inspect["refresh"]["default"] == "metadata"
-    assert "calls" in inspect["relations"]["items"]["enum"]
-    assert "undirected" not in inspect["direction"]["enum"]
-    assert "file" in schemas["impact"]["required"]
-    assert results[3]["structuredContent"]["metadata"]["schema_version"] == 3
+    assert list(schemas) == ["search"]
+    assert schemas["search"]["required"] == ["action"]
+    group = schemas["search"]["properties"]
+    assert group["action"]["enum"] == ACTIONS
+    fields = group["params"]["properties"]
+    assert "calls" in fields["relations"]["items"]["enum"]
+    assert fields["limit"]["maximum"] == 200
+    assert results[3]["structuredContent"]["schema_version"] == 5
+    # Compare the entire agent payload, including limits, metadata and freshness.
+    cli = subprocess.run(
+        [binary, "search", "inspect", "main.rs", "--no-refresh"], cwd=root, env=env,
+        capture_output=True, timeout=30, check=True,
+    )
+    assert not cli.stderr and json.loads(cli.stdout) == results[3]["structuredContent"]
     rows = results[3]["structuredContent"]["results"]
     assert {row["name"] for row in rows} == {"one", "two"}
+    for number, action in enumerate(("map", "unused", "map", "unused"), 40):
+        send(request("tools/call", tool(action, refresh="none"), number))
+        payload = json.loads(line(child.stdout))["result"]["structuredContent"]
+        cli = subprocess.run([binary, "search", action, "--no-refresh"], cwd=root, env=env,
+                             capture_output=True, check=True, timeout=30)
+        assert payload == json.loads(cli.stdout)
+        if action == "map":
+            assert payload["coverage"]["analyzed_files"] == 1
+            assert {row["kind"] for row in payload["results"]} == {"module", "hub"}
+        else:
+            assert payload["visited_count"] == 0 and not payload["results"]
+    # Alternate queries on one generation to check the scope on a reused reader.
+    flow = tool("inspect", file="main.rs", name="two", view="flow", refresh="none")
+    send(request("tools/call", flow, 29))
+    early = json.loads(line(child.stdout))["result"]["structuredContent"]
+    cli = subprocess.run([binary, "search", "inspect", "main.rs", "two", "--view", "flow", "--no-refresh"],
+                         cwd=root, env=env, capture_output=True, check=True, timeout=30)
+    assert early == json.loads(cli.stdout)
+    assert early["results"][0]["kind"] == "return"
+    broken = root / "broken.php"
+    broken.write_text("<?php );")
+    status = subprocess.run([binary, "search", "status"], cwd=root, env=env, capture_output=True, timeout=30)
+    assert status.returncode == 3 and not json.loads(status.stdout)["complete"]
+    for number, name in enumerate(("main.rs", "broken.php", "main.rs"), 30):
+        cli = subprocess.run([binary, "search", "inspect", name, "--no-refresh"], cwd=root, env=env,
+                             capture_output=True, timeout=30)
+        params = tool("inspect", file=name, refresh="none")
+        send(request("tools/call", params, number))
+        payload = json.loads(line(child.stdout))["result"]["structuredContent"]
+        assert json.loads(cli.stdout) == payload
+        assert payload["coverage"]["partial_files"] == 1
+        assert payload["complete"] == (name == "main.rs")
+        assert payload["reasons"] == ([] if name == "main.rs" else ["source_syntax_partial"])
+        assert cli.returncode == (0 if name == "main.rs" else 3)
+    broken.unlink()
+    subprocess.run([binary, "search", "status"], cwd=root, env=env, check=True,
+                   capture_output=True, timeout=30)
     # Hold publication until we observe backpressure. A saved read still has spare workers.
-    [writer] = (root.parent / ".kodstar").glob("*/writer.lock")
+    writer = root / ".kodstar" / "writer.lock"
     with writer.open("rb") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         pending = set(range(10, 30))
         for number in pending:
-            send(request("tools/call", {"name": "overview", "arguments": {"refresh": "verify"}}, number))
+            send(request("tools/call", tool("map", refresh="verify"), number))
 
         def expect_busy(reply):
             pending.remove(reply["id"])
@@ -158,18 +219,21 @@ def http(child, root, reference, admin=False):
             conn.close()
 
     if admin:
-        assert "uninstall" not in {tool["name"] for tool in post("tools/list", {}, "write")["tools"]}
-        assert "uninstall" in {tool["name"] for tool in post("tools/list", {}, "admin")["tools"]}
-        cleanup = {"name": "cache", "arguments": {"action": "clean", "all": True, "confirm": True}}
-        uninstall = {"name": "uninstall", "arguments": {"confirm": "remove_kodstar"}}
+        for scope in ("write", "admin"):
+            catalog = {t["name"]: t["inputSchema"] for t in post("tools/list", {}, scope)["tools"]}
+            assert set(catalog) == {"search", "manage"}
+            actions = catalog["manage"]["properties"]["action"]["enum"]
+            assert ("uninstall" in actions) == (scope == "admin")
+        cleanup = tool("cache-clean", all=True, confirm=True)
+        uninstall = tool("uninstall", confirm="remove_kodstar")
         for scope in ("current", "write"):
             assert post("tools/call", cleanup, scope)["isError"]
             assert post("tools/call", uninstall, scope)["isError"]
-        assert post("tools/call", {"name": "uninstall"}, "admin")["isError"]
-        params = {"name": "init", "arguments": {"confirm": True}}
+        assert post("tools/call", tool("uninstall"), "admin")["isError"]
+        params = tool("init", confirm=True)
         assert post("tools/call", params, "current")["isError"]
-        assert post("tools/call", params, "write")["structuredContent"]["summary"]["complete"]
-        params = {"name": "cache", "arguments": {"action": "list", "all": True}}
+        assert post("tools/call", params, "write")["structuredContent"]["complete"]
+        params = tool("cache-list", all=True)
         assert post("tools/call", params, "admin")["structuredContent"]["results"]
         return file
 
@@ -179,63 +243,81 @@ def http(child, root, reference, admin=False):
     post("tools/list", {}, extra={"Host": "untrusted.invalid"}, status=403)
     post("tools/list", {}, verb="GET", status=405)
     post("tools/list", {}, verb="DELETE", status=405)
-    post("tools/call", {"name": "search", "arguments": {"name": "a"*65536}}, status=413)
+    post("tools/call", tool("find", name="a"*65536), status=413)
     assert post("server/discover", {})["instructions"]
     current = {t["name"]: t["inputSchema"] for t in post("tools/list", {})["tools"]}
-    assert len(current) == 6
-    assert "file" in current["impact"]["required"]
-    assert post("tools/call", {"name": "impact", "arguments": {}})["isError"]
-    impact = post("tools/call", {"name": "impact", "arguments": {"file": "main.rs", "name": "one"}})
-    assert impact["structuredContent"]["summary"]["complete"]
+    assert list(current) == ["search"]
+    for invalid in (tool("impact"), {"name": "search", "arguments": {"name": "one"}},
+                    {"name": "search", "arguments": {"action": "map", "params": None}},
+                    tool("status", name="one"), tool("unused", file="main.rs")):
+        assert post("tools/call", invalid)["isError"]
+    impact = post("tools/call", tool("impact", file="main.rs", name="one"))
+    assert impact["structuredContent"]["complete"]
     for args in [{"file": "../secret.rs"}, {"file": "outside.rs"}, {"root": ".."},
                  {"file": "/etc/passwd"}, {"file": ".kodstar/notes"},
+                 {"file": "nested/.kodstar/index.sqlite"},
                  {"limit": 0}, {"limit": 201}]:
-        params = {**INSPECT, "arguments": {**INSPECT["arguments"], **args}}
+        params = tool("inspect", **{"file": "main.rs", **args})
         assert post("tools/call", params)["isError"]
     # An agent can correct a rejected request without receiving raw input in the error.
     for arguments, field in [
-        ({"kind": "refs", "file": "main.rs"}, "name"),
-        ({"kind": "refs", "file": "main.rs", "name": "one", "at": [1, 0]}, "at"),
-        ({"kind": "refs", "file": "main.rs", "name": "one", "direction": "out"}, "direction"),
-        ({"kind": "refs", "file": "main.rs", "name": "one", "relations": ["private-value"]}, "relations"),
-        ({"kind": "symbols", "file": "../private-value"}, "file"),
-        ({"kind": "symbols", "file": "main.rs", "private-value": True}, "file"),
+        ({"view": "explain", "file": "main.rs"}, "name"),
+        ({"file": "main.rs", "name": "one", "at": [1, 0]}, "at"),
+        ({"file": "main.rs", "name": "one", "direction": "private-value"}, "direction"),
+        ({"file": "main.rs", "name": "one", "relations": ["private-value"]}, "relations"),
+        ({"file": "../private-value"}, "file"),
+        ({"file": "main.rs", "private-value": True}, "file"),
     ]:
-        reply = post("tools/call", {"name": "inspect", "arguments": arguments})
+        reply = post("tools/call", tool("inspect", **arguments))
         error = reply["structuredContent"]
         assert reply["isError"] and error["code"] == "invalid_arguments" and not error["retryable"]
         assert field in error["message"] and "private-value" not in json.dumps(reply)
-    corrected = {"name": "inspect", "arguments": {
-        "kind": "refs", "file": "main.rs", "name": "one", "relations": ["calls"], "sites": True}}
+    # Follow an agent's normal discovery flow using only returned selectors.
+    search = post("tools/call", tool("find", name="on", mode="prefix"))
+    hit = next(row for row in search["structuredContent"]["results"] if row["name"] == "one")
+    selector = {k: hit[k] for k in ("file", "name", "at")}
+    auto = post("tools/call", tool("inspect", file=hit["file"]))["structuredContent"]
+    assert any(row["name"] == "one" for row in auto["results"])
+    links = post("tools/call", tool("inspect", **selector))["structuredContent"]
+    assert any(row["source"]["name"] == "two" for row in links["results"])
+    corrected = tool("inspect", **selector, direction="in", relations=["calls"], sites=True)
     result = post("tools/call", corrected)["structuredContent"]
-    assert result["summary"]["complete"] and result["results"][0]["source"]["name"] == "two"
-    assert result["metadata"]["freshness"] == "metadata_checked"
+    assert result["complete"] and result["results"][0]["source"]["name"] == "two"
+    assert result["freshness"] == "metadata_checked"
+    caller = result["results"][0]["source"]
+    trace = {"from": f"{caller['file']}::{caller['name']}",
+             "to": f"{hit['file']}::{hit['name']}", "relations": ["calls"],
+             "direction": "out", "refresh": "none"}
+    for action, arguments in (("trace", trace), ("impact", {**selector, "depth": 1, "refresh": "none"})):
+        response = post("tools/call", tool(action, **arguments))["structuredContent"]
+        assert response["generation"] == result["generation"]
+        assert response["complete"] and response["results"]
     saved = post("tools/call", INSPECT)["structuredContent"]
-    assert saved["metadata"]["freshness"] == "not_checked" and saved["results"] == reference
-    status = post("tools/call", {"name": "status", "arguments": {}})["structuredContent"]
-    assert status["metadata"]["schema_version"] == 3
-    assert status["metadata"]["freshness"] == "not_checked"
-    params = {**INSPECT, "arguments": {**INSPECT["arguments"], "limit": 1}}
-    summary = post("tools/call", params)["structuredContent"]["summary"]
+    assert saved["freshness"] == "not_checked" and saved["results"] == reference
+    status = post("tools/call", tool("status"))["structuredContent"]
+    assert status["schema_version"] == 5
+    assert status["freshness"] == "metadata_checked"
+    params = tool("inspect", file="main.rs", limit=1)
+    summary = post("tools/call", params)["structuredContent"]
     assert summary["truncated"] and not summary["complete"] and summary["result_count"] == 1
     assert "result_limit" in summary["reasons"]
 
     # Concurrent clients reuse the same JSON-RPC ID with distinct tool parameters.
     def lookup(name):
-        params = {"name": "search", "arguments": {"name": name, "refresh": "none"}}
+        params = tool("find", name=name, refresh="none")
         result = post("tools/call", params)["structuredContent"]
         assert [row["name"] for row in result["results"]] == [name]
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         list(pool.map(lookup, ["one", "two"]*4))
-    params = {"name": "overview", "arguments": {"refresh": "verify"},
+    params = {**tool("map", refresh="verify"),
               "_meta": {"progressToken": 7}}
-    assert post("tools/call", params)["structuredContent"]["summary"]["complete"]
+    assert post("tools/call", params)["structuredContent"]["complete"]
     # A replacement directory at the original path is outside this server's binding.
     root.rename(root.parent / "original")
     root.mkdir()
     (root / "main.rs").write_text("fn private_replacement() {}")
-    for params in (INSPECT, {"name": "overview", "arguments": {}}):
+    for params in (INSPECT, tool("map")):
         result = post("tools/call", params)
         assert result["isError"] and "private_replacement" not in json.dumps(result)
     return file
@@ -249,11 +331,13 @@ def main(binary):
         (root / "main.rs").write_text("pub fn one() {}\npub fn two() { one(); }\n")
         (root.parent / "secret.rs").write_text("fn private() {}")
         (root / "outside.rs").symlink_to(root.parent / "secret.rs")
-        subprocess.run([binary, "init", "--yes", "--verbose", "false"], cwd=root, env=env,
-                       stdout=subprocess.DEVNULL, timeout=60, check=True)
-        args = [binary, "serve", "--protocol", "mcp", "--root", root, "--transport"]
-        with server([*args, "stdio"], root, env) as child:
-            reference = stdio(child, root)
+        def initialize_project():
+            subprocess.run([binary, "init", "--yes", "--verbose", "false"], cwd=root, env=env,
+                           stdout=subprocess.DEVNULL, timeout=60, check=True)
+
+        args = [binary, "serve", "--root", root, "--transport"]
+        with server([binary, "serve", "--root", root], root, env) as child:
+            reference = stdio(child, root, initialize_project, binary, env)
         with server([*args, "http", "--bind", "127.0.0.1:0", "--access", "admin"], root, env) as child:
             credentials = http(child, root, reference, admin=True)
         assert not credentials.exists()

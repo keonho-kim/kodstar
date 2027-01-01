@@ -17,6 +17,8 @@ mod cache;
 mod callable_values;
 #[path = "cases/component_links.rs"]
 mod component_links;
+#[path = "cases/component_semantics.rs"]
+mod component_semantics;
 #[path = "cases/components.rs"]
 mod components;
 #[path = "cases/configuration_failures.rs"]
@@ -51,6 +53,8 @@ mod cxx_inference;
 mod cxx_macros;
 #[path = "cases/cxx_namespace_macros.rs"]
 mod cxx_namespace_macros;
+#[path = "cases/cxx_preprocessor.rs"]
+mod cxx_preprocessor;
 #[path = "cases/cxx_syntax.rs"]
 mod cxx_syntax;
 #[path = "cases/cxx_visibility.rs"]
@@ -79,8 +83,16 @@ mod erlang_types;
 mod external_targets;
 #[path = "cases/fields.rs"]
 mod fields;
+#[path = "cases/flow_composition.rs"]
+mod flow_composition;
+#[path = "cases/flow_languages.rs"]
+mod flow_languages;
+#[path = "cases/flows.rs"]
+mod flows;
 #[path = "cases/formats.rs"]
 mod formats;
+#[path = "cases/frameworks.rs"]
+mod frameworks;
 #[path = "cases/getattr_values.rs"]
 mod getattr_values;
 #[path = "cases/go_incremental.rs"]
@@ -131,6 +143,8 @@ mod lisp;
 mod lisp_bindings;
 #[path = "cases/lisp_packages.rs"]
 mod lisp_packages;
+#[path = "cases/local_storage.rs"]
+mod local_storage;
 #[path = "cases/module_incremental.rs"]
 mod module_incremental;
 #[path = "cases/module_rules.rs"]
@@ -218,3 +232,6 @@ mod type_rules;
 mod watch;
 #[path = "cases/zig.rs"]
 mod zig;
+
+#[path = "cases/project_map.rs"]
+mod project_map;

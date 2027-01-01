@@ -51,7 +51,9 @@ fn cache_dry_run_and_cleanup_preserve_configuration_and_unknown_data() -> TestRe
     );
     fs::remove_file(cache.join("notes.txt"))?;
     project.cleanup(CacheRequest::Clean { all: false })?;
-    assert!(!cache.exists());
+    assert!(!cache.join("index.sqlite").exists());
+    assert!(!cache.join("inventory.sqlite").exists());
+    assert!(cache.join("project.json").exists());
     assert!(global.exists());
     assert!(project.root.join("main.rs").exists());
     Ok(())
@@ -122,9 +124,6 @@ fn capacity_gc_removes_the_oldest_unused_cache_first() -> TestResult {
     )?;
     for (cache, seconds) in [(&first.cache, 1), (&second.cache, 2)] {
         let path = std::path::Path::new(cache).join("project.json");
-        let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-        record["last_used"] = seconds.into();
-        fs::write(&path, serde_json::to_vec(&record)?)?;
         fs::OpenOptions::new()
             .write(true)
             .open(path)?
@@ -132,11 +131,8 @@ fn capacity_gc_removes_the_oldest_unused_cache_first() -> TestResult {
     }
     let mut total = 0;
     for cache in [&first.cache, &second.cache] {
-        for entry in fs::read_dir(cache)? {
-            let metadata = entry?.metadata()?;
-            if metadata.is_file() {
-                total += metadata.len();
-            }
+        for name in ["index.sqlite", "inventory.sqlite"] {
+            total += fs::metadata(std::path::Path::new(cache).join(name))?.len();
         }
     }
     fs::write(
@@ -147,8 +143,16 @@ fn capacity_gc_removes_the_oldest_unused_cache_first() -> TestResult {
         ),
     )?;
     project.cleanup(CacheRequest::Gc { dry_run: false })?;
-    assert!(!std::path::Path::new(&first.cache).exists());
-    assert!(std::path::Path::new(&second.cache).exists());
+    assert!(
+        !std::path::Path::new(&first.cache)
+            .join("index.sqlite")
+            .exists()
+    );
+    assert!(
+        std::path::Path::new(&second.cache)
+            .join("index.sqlite")
+            .exists()
+    );
     Ok(())
 }
 
@@ -202,9 +206,35 @@ fn automatic_gc_protects_the_current_project_and_respects_its_interval() -> Test
     let query = || Query::Symbols {
         file: "main.rs".into(),
     };
+    // A project-bound agent query cannot run global maintenance, even
+    // when the user's automatic cleanup policy has expired.
+    let mut bound = project.engine.clone();
+    assert!(bound.bind_project(&project.root)?);
+    let mut options = project.options();
+    options.root = Some(project.root.clone());
+    bound.query(
+        &options,
+        &query(),
+        &QueryOptions::default(),
+        &Cancellation::default(),
+        &mut Collected::default(),
+    )?;
+    assert!(
+        std::path::Path::new(&stale.cache)
+            .join("index.sqlite")
+            .is_file()
+    );
     let first = project.query(query())?;
-    assert!(std::path::Path::new(&current.cache).exists());
-    assert!(!std::path::Path::new(&stale.cache).exists());
+    assert!(
+        std::path::Path::new(&current.cache)
+            .join("index.sqlite")
+            .exists()
+    );
+    assert!(
+        !std::path::Path::new(&stale.cache)
+            .join("index.sqlite")
+            .exists()
+    );
     let first = serde_json::to_value(first.metadata.ok_or("missing metadata")?)?;
     assert_eq!(first["maintenance"]["removed"], 1);
     assert_eq!(first["maintenance"]["complete"], true);

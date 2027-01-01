@@ -59,8 +59,8 @@ pub(super) fn run(c: &Connection, cancel: &Cancellation, added: bool) -> Result<
             hash.update(part.as_bytes());
         }
         c.cached_execute(
-            "UPDATE symbols SET resolved_key=NULLIF(?1,syntax_key) WHERE id=?2",
-            params![hash.finalize().to_hex().to_string(), id],
+            "UPDATE symbols_rows SET resolved_key=NULLIF(?1,syntax_key) WHERE id=?2 AND resolved_key IS NOT NULLIF(?1,syntax_key)",
+            params![hash.finalize().as_bytes().as_slice(), id],
         )?;
     }
     Ok(())

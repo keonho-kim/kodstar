@@ -26,6 +26,10 @@ pub(crate) fn begin(tx: &Transaction<'_>, initial: bool) -> Result<()> {
             "unpublished index contains existing records",
         ));
     }
+    // Recount touches every live atom. Maintaining the zero-count partial
+    // index during that pass would insert and immediately erase every key.
+    // Both DDL statements belong to the writer transaction.
+    tx.execute_batch("DROP INDEX main.atoms_unused")?;
     if !initial {
         // The final pass writes only live counts. Leave unmatched atoms at
         // zero so collection can also reclaim names absent from this build.
@@ -59,6 +63,7 @@ pub(crate) fn finish(tx: &Transaction<'_>, cancel: &Cancellation) -> Result<()> 
         }
         tx.execute_batch("DROP TABLE temp.atom_expected")?;
     }
+    tx.execute_batch("CREATE INDEX atoms_unused ON atoms(id) WHERE refs=0")?;
     for layout in LAYOUTS {
         references::create(tx, layout)?;
     }

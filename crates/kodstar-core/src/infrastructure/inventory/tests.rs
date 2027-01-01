@@ -4,7 +4,7 @@
 // Related: crates/kodstar-core/src/infrastructure/inventory/mod.rs, crates/kodstar-core/src/infrastructure/inventory/source.rs.
 
 use super::*;
-use std::{os::unix::fs::symlink, rc::Rc};
+use std::{fs, os::unix::fs::symlink, rc::Rc};
 
 #[test]
 fn readers_reject_changed_sources_and_never_follow_replaced_parents()

@@ -10,6 +10,7 @@ use kodstar_core::*;
 fn failed_file_is_visible_while_valid_results_remain_usable() -> TestResult {
     let p = Project::new()?;
     p.write("valid.rs", "fn target() {} fn caller() { target(); }")?;
+    p.write("aaa.txt", "metadata")?;
     p.write("broken.php", "<?php ); // intentionally invalid fixture")?;
     let report = p.build(false)?;
     assert_eq!(report.coverage.partial_files, 1);
@@ -23,8 +24,13 @@ fn failed_file_is_visible_while_valid_results_remain_usable() -> TestResult {
             .any(|r| r.target.as_ref().is_some_and(|t| t.name == "target"))
     );
     let summary = rows.summary.ok_or("summary")?;
-    assert!(!summary.complete);
-    assert!(summary.reasons.contains(&"source_syntax_partial"));
+    assert!(summary.complete && summary.reasons.is_empty());
+    let broken = p.query(Query::Symbols {
+        file: "broken.php".into(),
+    })?;
+    let local = broken.summary.ok_or("missing partial summary")?;
+    assert!(!local.complete);
+    assert_eq!(local.reasons, ["source_syntax_partial"]);
     let mut diagnostics = Collected::default();
     p.engine.execute(
         &p.options(),
@@ -35,6 +41,9 @@ fn failed_file_is_visible_while_valid_results_remain_usable() -> TestResult {
         &Cancellation::default(),
         &mut diagnostics,
     )?;
+    assert!(
+        matches!(diagnostics.rows.get(1),Some(QueryRow::Diagnostic(d)) if d.code=="source_syntax_partial")
+    );
     assert!(diagnostics.rows.iter().any(|row| matches!(row, QueryRow::Diagnostic(d)
         if d.code == "source_syntax_partial" && d.file.as_deref() == Some("broken.php") && d.line.is_some())));
     p.write("broken.php", "<?php function recovered() {}")?;
@@ -186,5 +195,128 @@ fn doctor_lists_invalid_configuration_while_preserving_valid_source_results() ->
     );
     assert!(sink.rows.iter().any(|r| matches!(r, QueryRow::Diagnostic(d) if d.code == "configuration_invalid" && d.file.as_deref() == Some("tsconfig.json"))));
     assert!(!sink.summary.ok_or("summary")?.complete);
+    Ok(())
+}
+
+#[test]
+fn a_closed_damaged_body_does_not_taint_a_sibling() -> TestResult {
+    let p = Project::new()?;
+    p.write(
+        "unit.rs",
+        "fn target() {}\nfn damaged(){ target(); let value = ; }\nfn unaffected(){ target(); }\n",
+    )?;
+    let first = p.build(false)?;
+    assert_eq!(first.coverage.partial_files, 1);
+    for (name, state) in [("damaged", "candidate"), ("unaffected", "resolved")] {
+        let rows = p.query(Query::Explain {
+            selector: selector("unit.rs", name),
+        })?;
+        assert!(
+            relationships(&rows)
+                .iter()
+                .any(|r| r.expression == "target" && r.resolution == state),
+            "{:?}",
+            rows.rows
+        );
+    }
+    p.write(
+        "unit.rs",
+        "fn target() {}\nfn damaged(){ target(); let value = 1; }\nfn unaffected(){ target(); }\n",
+    )?;
+    let fixed = p.build(false)?;
+    assert_eq!(fixed.coverage.partial_files, 0);
+    assert_eq!(
+        snapshot::normalized_index(&fixed)?,
+        snapshot::normalized_index(&p.build(true)?)?
+    );
+    Ok(())
+}
+
+#[test]
+fn completeness_follows_the_chosen_route_and_depth_not_other_frontier_nodes() -> TestResult {
+    let p = Project::new()?;
+    p.write("base.ts", "export function leaf(){}")?;
+    p.write(
+        "middle.ts",
+        r#"import {leaf} from "./base"; export function middle(){leaf()}"#,
+    )?;
+    p.write(
+        "app.ts",
+        r#"import {middle} from "./middle"; export function app(){middle()}"#,
+    )?;
+    p.write(
+        "other/branch.ts",
+        r#"import {middle} from "../middle"; export function branch(){middle()}"#,
+    )?;
+    p.write("other/tsconfig.json", r#"{"extends":"@missing/base"}"#)?;
+    p.build(false)?;
+    let impact = Query::Impact {
+        file: "base.ts".into(),
+        name: Some("leaf".into()),
+        at: None,
+    };
+    let shallow = p.run(Command::Query(Box::new(QueryRequest {
+        query: impact.clone(),
+        options: QueryOptions {
+            depth: Depth::Bounded(1.try_into()?),
+            refresh: Refresh::None,
+            ..Default::default()
+        },
+    })))?;
+    assert!(
+        relationships(&shallow)
+            .iter()
+            .any(|r| r.source.name == "middle")
+    );
+    assert!(relationships(&shallow).iter().all(|r| r.depth == 1));
+    assert!(shallow.summary.unwrap().complete);
+    let full = p.query(impact)?;
+    assert!(
+        relationships(&full)
+            .iter()
+            .any(|r| r.source.name == "branch" && r.depth == 2)
+    );
+    assert_eq!(full.summary.unwrap().reasons, ["configuration_incomplete"]);
+    for (file, name, complete) in [
+        ("app.ts", "app", true),
+        ("other/branch.ts", "branch", false),
+    ] {
+        let path = p.query(Query::Path {
+            from: selector("base.ts", "leaf"),
+            to: selector(file, name),
+        })?;
+        assert_eq!(relationships(&path).len(), 2);
+        assert_eq!(path.summary.unwrap().complete, complete);
+    }
+    let via = p.query(Query::Files {
+        file: "middle.ts".into(),
+    })?;
+    assert_eq!(via.summary.unwrap().reasons, ["configuration_incomplete"]);
+    let clean = p.query(Query::Files {
+        file: "base.ts".into(),
+    })?;
+    assert!(clean.summary.unwrap().complete);
+    Ok(())
+}
+
+#[test]
+fn search_uses_matched_declarations_and_preserves_uncertainty_on_absence() -> TestResult {
+    let p = Project::new()?;
+    p.write("clean.rs", "fn unaffected(){}")?;
+    p.write("damaged.rs", "fn broken(){let x = ;}")?;
+    p.build(false)?;
+    for (name, complete) in [("unaffected", true), ("broken", false), ("absent", false)] {
+        let result = p.query(Query::Search {
+            name: name.into(),
+            prefix: false,
+        })?;
+        assert_eq!(result.summary.unwrap().complete, complete, "{name}");
+    }
+    let ranked = p.query(Query::RankedSearch {
+        text: "unaffected".into(),
+    })?;
+    assert!(ranked.summary.unwrap().complete);
+    let project = p.query(Query::Overview)?;
+    assert_eq!(project.summary.unwrap().reasons, ["source_syntax_partial"]);
     Ok(())
 }

@@ -6,12 +6,15 @@
 //! Concrete I/O and parser adapters. Analysis policy belongs to the inner layers.
 
 pub(crate) mod cache;
+pub(crate) mod filesystem;
 pub(crate) mod formats;
 pub(crate) mod index;
 pub(crate) mod installation;
 pub(crate) mod inventory;
 pub(crate) mod languages;
+pub(crate) mod memory;
 mod orm;
 pub(crate) mod parse;
+pub(crate) mod project;
 pub(crate) mod scan;
 pub(crate) mod watch;

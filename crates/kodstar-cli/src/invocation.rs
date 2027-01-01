@@ -4,29 +4,22 @@
 // Related: crates/kodstar-cli/src/args.rs, crates/kodstar-cli/src/run.rs.
 
 use clap::ArgMatches;
-use kodstar_core::{
-    CacheRequest, Command, Depth, Direction, Error, InitOptions, Limit, ProjectOptions, Query,
-    QueryOptions, QueryRequest, Refresh, RelationKind, Result, Selector, SettingsOverrides,
-};
+use kodstar_core::{Command, Error, ProjectOptions, Refresh, Result, SettingsOverrides};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Format {
     Text,
-    Json,
     Jsonl,
-    Tsv,
 }
 
 pub(crate) enum Invocation {
     Run {
         command: Command,
         project: ProjectOptions,
-        format: Format,
+        format: Option<Format>,
         yes: bool,
     },
-    Serve,
     Mcp(crate::mcp::Options),
     Install,
     Uninstall {
@@ -39,28 +32,32 @@ impl Invocation {
         let (name, outer) = matches
             .subcommand()
             .ok_or_else(|| Error::argument("a command is required"))?;
-        match name {
-            "serve" if flag(outer, "stdio") => return Ok(Self::Serve),
+        let group = name;
+        let (name, args) = match group {
             "serve" => return Ok(Self::Mcp(crate::mcp::Options::parse(outer)?)),
             "__install" => return Ok(Self::Install),
-            "uninstall" => {
-                return Ok(Self::Uninstall {
-                    yes: flag(outer, "yes"),
-                });
-            }
-            _ => {}
+            "search" | "manage" => outer
+                .subcommand()
+                .ok_or_else(|| Error::argument("missing action"))?,
+            _ => (name, outer),
+        };
+        if name == "uninstall" {
+            return Ok(Self::Uninstall {
+                yes: flag(args, "yes"),
+            });
         }
-        let args = if name == "cache" {
-            outer.subcommand().map(|(_, args)| args).unwrap_or(outer)
-        } else {
-            outer
-        };
         let format = match value::<String>(args, "format").as_deref() {
-            Some("json") => Format::Json,
-            Some("jsonl") => Format::Jsonl,
-            Some("tsv") => Format::Tsv,
-            _ => Format::Text,
+            Some("json") => None,
+            Some("jsonl") => Some(Format::Jsonl),
+            _ => Some(Format::Text),
         };
+        if format.is_none()
+            && value::<usize>(args, "limit").is_some_and(|n| n > crate::agent::MAX_ROWS)
+        {
+            return Err(Error::argument(
+                "JSON limit exceeds 200. Use --format jsonl --all for a complete export.",
+            ));
+        }
         let cwd = std::env::current_dir()
             .map_err(|error| Error::caused_by("read current directory", error))?;
         let project = ProjectOptions {
@@ -73,41 +70,44 @@ impl Invocation {
                 max_file_bytes: value(args, "max-file-bytes"),
             },
         };
-        let command = match name {
-            "init" => Command::Init(InitOptions {
+        let command = match group {
+            "init" | "manage" => crate::manage::Manage {
                 path: value(args, "path"),
                 full: flag(args, "full"),
                 verify: flag(args, "verify"),
-            }),
-            "status" | "doctor" => Command::Status {
-                doctor: name == "doctor",
                 refresh: refresh(args),
-            },
-            "languages" => Command::Languages {
+                all: flag(args, "all"),
+                dry_run: flag(args, "dry-run"),
+            }
+            .command(name)?,
+            "search" => crate::search::Search {
+                file: value(args, "file"),
+                name: value(args, "name"),
+                at: value(args, "at"),
+                from: value(args, "from"),
+                to: value(args, "to"),
+                mode: value(args, "mode"),
+                view: value(args, "view"),
+                direction: value(args, "direction"),
+                relations: args
+                    .try_get_many("relation")
+                    .ok()
+                    .flatten()
+                    .map(|v| v.copied().collect())
+                    .unwrap_or_default(),
+                limit: value::<usize>(args, "limit").and_then(NonZeroUsize::new),
+                all: flag(args, "all"),
+                max_nodes: value(args, "max-nodes"),
+                depth: value(args, "depth"),
+                transitive: flag(args, "transitive"),
                 refresh: refresh(args),
-            },
-            "watch" => Command::Watch,
-            "cache" => Command::Cache {
-                request: match outer.subcommand_name() {
-                    Some("list") => CacheRequest::List,
-                    Some("clean") => CacheRequest::Clean {
-                        all: flag(args, "all"),
-                    },
-                    Some("gc") => CacheRequest::Gc {
-                        dry_run: flag(args, "dry-run"),
-                    },
-                    _ => return Err(Error::argument("unknown cache command")),
-                },
-                refresh: if outer.subcommand_name() == Some("list") {
-                    refresh(args)
-                } else {
-                    Refresh::None
-                },
-            },
-            _ => Command::Query(Box::new(QueryRequest {
-                query: query(name, args)?,
-                options: query_options(args),
-            })),
+                members: flag(args, "members"),
+                sites: flag(args, "sites"),
+                include_external: flag(args, "include-external"),
+                evidence: value(args, "evidence").unwrap_or_default(),
+            }
+            .command(name)?,
+            _ => return Err(Error::argument("unknown command")),
         };
         Ok(Self::Run {
             yes: flag(args, "yes"),
@@ -118,102 +118,12 @@ impl Invocation {
     }
 }
 
-fn query(name: &str, args: &ArgMatches) -> Result<Query> {
-    if name == "path" {
-        return Ok(Query::Path {
-            from: Selector::parse(&required::<String>(args, "from")?)?,
-            to: Selector::parse(&required::<String>(args, "to")?)?,
-        });
-    }
-    if name == "search" {
-        if flag(args, "ranked") {
-            return Ok(Query::RankedSearch {
-                text: required(args, "name")?,
-            });
-        }
-        return Ok(Query::Search {
-            name: required(args, "name")?,
-            prefix: flag(args, "prefix"),
-        });
-    }
-    if name == "overview" {
-        return Ok(Query::Overview);
-    }
-    let file: PathBuf = required(args, "file")?;
-    match name {
-        "symbols" => return Ok(Query::Symbols { file }),
-        "list" => return Ok(Query::Files { file }),
-        "impact" => {
-            return Ok(Query::Impact {
-                file,
-                name: value(args, "name"),
-                at: value(args, "at"),
-            });
-        }
-        _ => {}
-    }
-    let selector = Selector {
-        file,
-        name: required(args, "name")?,
-        at: value(args, "at"),
-    };
-    match name {
-        "related" => Ok(Query::Related { selector }),
-        "deps" => Ok(Query::Deps { selector }),
-        "refs" => Ok(Query::Refs { selector }),
-        "explain" => Ok(Query::Explain { selector }),
-        _ => Err(Error::argument("unknown query command")),
-    }
-}
-
-fn query_options(args: &ArgMatches) -> QueryOptions {
-    QueryOptions {
-        refresh: refresh(args),
-        direction: if flag(args, "undirected") {
-            Some(Direction::Undirected)
-        } else {
-            value::<Direction>(args, "direction")
-        },
-        relations: args
-            .try_get_many::<RelationKind>("relation")
-            .ok()
-            .flatten()
-            .map(|items| items.copied().collect())
-            .unwrap_or_default(),
-        depth: if flag(args, "transitive") {
-            Depth::Transitive
-        } else {
-            value::<NonZeroUsize>(args, "depth").map_or(Depth::Default, Depth::Bounded)
-        },
-        members: flag(args, "members"),
-        sites: flag(args, "sites"),
-        include_candidates: flag(args, "include-candidates"),
-        include_external: flag(args, "include-external"),
-        limit: if flag(args, "all") {
-            Limit::Unlimited
-        } else {
-            value::<usize>(args, "limit")
-                .and_then(NonZeroUsize::new)
-                .map_or(Limit::Default, Limit::Count)
-        },
-        max_nodes: match value::<usize>(args, "max-nodes") {
-            Some(0) => Limit::Unlimited,
-            Some(value) => NonZeroUsize::new(value).map_or(Limit::Default, Limit::Count),
-            None => Limit::Default,
-        },
-    }
-}
-
 fn value<T: Clone + Send + Sync + 'static>(args: &ArgMatches, name: &str) -> Option<T> {
     args.try_get_one::<T>(name).ok().flatten().cloned()
 }
 
 fn flag(args: &ArgMatches, name: &str) -> bool {
     value(args, name).unwrap_or(false)
-}
-
-fn required<T: Clone + Send + Sync + 'static>(args: &ArgMatches, name: &str) -> Result<T> {
-    value(args, name).ok_or_else(|| Error::argument(format!("missing {name}")))
 }
 
 fn refresh(args: &ArgMatches) -> Refresh {

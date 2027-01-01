@@ -99,7 +99,6 @@ impl Lookup<'_, '_> {
             };
             if c.cached_execute(&METHODS, params![file.id, position, method])? > 0 {
                 self.rule = "cpp_visible_field_type";
-                self.candidate_only = true;
                 self.reason =
                     Some("field type inferred from a visible out-of-line class declaration");
                 return Ok(true);

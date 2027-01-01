@@ -112,3 +112,26 @@ fn python_shadowed_property_decorator_does_not_claim_builtin_getter_behavior() -
     );
     Ok(())
 }
+
+#[test]
+fn dotted_generic_base_is_one_inheritance_edge_and_not_a_self_cycle() -> TestResult {
+    let p = Project::new()?;
+    p.write("lib.py", "class Base: pass\n")?;
+    p.write("main.py","import lib\nclass Param: pass\nclass Meta(type): pass\nclass Base(lib.Base[Param], metaclass=Meta): pass\n")?;
+    p.build(false)?;
+    let rows = p.query(Query::Deps {
+        selector: selector("main.py", "Base"),
+    })?;
+    let edges = relationships(&rows);
+    let parents: Vec<_> = edges.iter().filter(|e| e.relation == "inherits").collect();
+    assert_eq!(parents.len(), 1, "{:?}", rows.rows);
+    assert!(
+        parents[0]
+            .target
+            .as_ref()
+            .is_some_and(|t| t.file == "lib.py" && t.name == "Base"),
+        "{:?}",
+        rows.rows
+    );
+    Ok(())
+}

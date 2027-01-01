@@ -1,6 +1,6 @@
 // Purpose: 빌린 XML 요소에서 정적 .NET SDK·Compile 항목과 불확실성 추출.
 // Pattern: Format Adapter.
-// Usage: XML adapter가 csproj element마다 호출.
+// Usage: XML adapter가 MSBuild element마다 호출.
 // Related: crates/kodstar-core/src/infrastructure/formats/xml.rs, crates/kodstar-core/src/application/analysis/configurations/dotnet/patterns.rs.
 
 use super::xml::{positions::Positions, tag_name, values};
@@ -30,7 +30,8 @@ pub(super) fn visit(
     let mut runtime = false;
     while let Some(parent) = ancestor {
         if parent.is_element() {
-            uncertain |= attribute(parent, "Condition", source).is_some();
+            uncertain |= attribute(parent, "Condition", source).is_some()
+                || matches!(tag_name(parent, source), "When" | "Otherwise");
             runtime |= tag_name(parent, source) == "Target";
         }
         ancestor = parent.parent();
@@ -54,13 +55,48 @@ pub(super) fn visit(
             }
         }
         "Sdk" => binding("dotnet_sdk", "@sdk".into(), attribute(node, "Name", source))?,
-        "Import" | "Choose" => binding("dotnet_dynamic", tag.into(), None)?,
+        "Import" => {
+            let path = attribute(node, "Project", source);
+            let optional = path.as_deref().is_some_and(|path| {
+                attribute(node, "Condition", source)
+                    .is_some_and(|condition| condition.trim() == format!("Exists('{path}')"))
+            });
+            binding(
+                "dotnet_import",
+                if optional { "exists" } else { "required" }.into(),
+                path,
+            )?;
+        }
+        "ProjectReference" if !uncertain && !runtime => {
+            // Aliased and build-order-only dependencies do not import a namespace.
+            if !node.children().any(|n| {
+                n.is_element()
+                    && matches!(tag_name(n, source), "Aliases" | "ReferenceOutputAssembly")
+            }) && attribute(node, "Aliases", source).is_none()
+                && attribute(node, "ReferenceOutputAssembly", source).is_none()
+            {
+                binding(
+                    "dotnet_reference",
+                    tag.into(),
+                    attribute(node, "Include", source),
+                )?;
+            }
+        }
         "EnableDefaultCompileItems" | "EnableDefaultItems" => {
             let value = values::content(node, source).map(|text| text.trim().to_owned());
             binding("dotnet_default", tag.into(), value)?;
         }
-        "DefaultItemExcludes"
-        | "DefaultExcludesInProjectFolder"
+        "DefaultItemExcludes" | "DefaultExcludesInProjectFolder" => {
+            binding(
+                "dotnet_excludes",
+                tag.into(),
+                values::content(node, source).map(|text| text.trim().to_owned()),
+            )?;
+        }
+        "ImportDirectoryBuildProps"
+        | "ImportDirectoryBuildTargets"
+        | "DirectoryBuildPropsPath"
+        | "DirectoryBuildTargetsPath"
         | "BaseOutputPath"
         | "BaseIntermediateOutputPath" => {
             binding("dotnet_dynamic", tag.into(), None)?;

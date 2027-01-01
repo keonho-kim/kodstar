@@ -196,6 +196,11 @@ impl Extractor<'_> {
             }))?;
             context.scope = id;
         }
+        // The block declaration owns its framework reference, just as
+        // it owns the calls in its body. A non-declaring block keeps its parent.
+        if node_kind == "macro_block" && matches!(self.language, Language::C | Language::Cpp) {
+            self.cxx_macro(node, &context)?;
+        }
         self.references(node, node_kind, &context, parent)?;
         Ok(context)
     }

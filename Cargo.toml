@@ -4,7 +4,7 @@ exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.0.0-a20270101"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -13,8 +13,12 @@ publish = false
 kodstar-core = { path = "crates/kodstar-core" }
 clap = { version = "4.6.7", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
-prost = { version = "=0.14.6", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.157", features = ["raw_value"] }
+prost = { version = "=0.14.6", default-features = false, features = ["std", "derive"] }
+serde_json = "1.0.157"
+sqlparser = { version = "=0.64.0", default-features = false, features = ["std", "visitor", "recursive-protection"] }
+yaml_serde = "=0.10.7"
+protox-parse = "=0.10.0"
+apollo-parser = "=0.8.6"
 # The SQLite bind-collector extension is version-specific.
 diesel = { version = "=2.4.1", default-features = false, features = ["sqlite", "i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 rusqlite = { version = "0.41", default-features = false, features = ["libsqlite3-sys", "bundled", "limits", "fallible_uint", "hooks", "functions", "vtab", "cache"] }
@@ -26,6 +30,9 @@ shlex = "=2.0.1"
 smallvec = { version = "=1.16.4", features = ["union"] }
 smol_str = "=0.3.7"
 roaring = "=0.12.0"
+salsa = { version = "=0.29.0", default-features = false, features = ["macros", "inventory"] }
+rayon = "=1.12.0"
+fixedbitset = "=0.5.9"
 petgraph = { version = "=0.8.3", default-features = false, features = ["std"] }
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "fmt", "registry"] }

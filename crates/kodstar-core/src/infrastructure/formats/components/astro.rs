@@ -1,15 +1,16 @@
 // Purpose: Astro 서버 frontmatter·template와 브라우저 script를 분리해 순차 추출.
 // Pattern: Format Adapter.
 // Usage: component adapter가 Astro 입력을 전달.
-// Related: crates/kodstar-core/src/infrastructure/formats/components/scripts.rs, crates/kodstar-core/src/infrastructure/formats/components/script_facts.rs.
+// Related: crates/kodstar-core/src/infrastructure/formats/components/scripts.rs, crates/kodstar-core/src/domain/facts/rebase.rs.
 
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
+use crate::domain::facts::rebase;
 use crate::domain::facts::{Fact, Scope};
 use crate::domain::languages::Language;
 use crate::domain::source::SourceSpan;
+use crate::infrastructure::formats::components::regions;
 use crate::infrastructure::formats::components::scripts::ScriptCursor;
-use crate::infrastructure::formats::components::{regions, script_facts};
 use crate::infrastructure::parse::{ParseSession, ParseSyntax};
 use std::path::Path;
 
@@ -62,7 +63,7 @@ pub(super) fn extract(
     if regions::find_ascii_case(source, 0, b"<script").is_none() {
         return Ok(());
     }
-    let classic = script_facts::add(maximum, 1)?;
+    let classic = rebase::add(maximum, 1)?;
     maximum = classic;
     emit(
         Language::JavaScript,
@@ -83,7 +84,7 @@ pub(super) fn extract(
         };
         let origin = positions.span(source, script.body.clone());
         let root = if processed || script.module {
-            maximum = script_facts::add(maximum, 1)?;
+            maximum = rebase::add(maximum, 1)?;
             emit(
                 language,
                 Fact::Scope(Scope {
@@ -104,7 +105,7 @@ pub(super) fn extract(
         let result = parser.extract_with_syntax(
             ParseSyntax { language, jsx: false, ejs_server: false, original_source: None },
             path, masked, cancel, &mut |mut fact| {
-                if script_facts::client_fact(&mut fact, offset, root, origin, &mut maximum)? {
+                if rebase::fact(&mut fact, offset, root, origin, &mut maximum)? {
                     emit(language, fact)?;
                 }
                 Ok(())
@@ -119,7 +120,7 @@ pub(super) fn extract(
             wrapped
         });
         parser.remap_partial(earlier, |mut span| {
-            script_facts::position(&mut span, origin);
+            rebase::position(&mut span, origin);
             span
         });
         result?;

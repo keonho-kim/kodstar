@@ -10,7 +10,6 @@ mod events;
 mod razor;
 pub(in crate::infrastructure::formats) mod references;
 pub(in crate::infrastructure::formats) mod regions;
-mod script_facts;
 mod scripts;
 
 use crate::domain::cancellation::Cancellation;

@@ -21,7 +21,10 @@ fn metadata_reuse_preserves_coverage_and_still_captures_source_changes() -> Test
     let p = Project::new()?;
     p.write("main.rs", "fn first() {} fn caller() { first(); }")?;
     p.write("asset.bin", "unsupported")?;
-    p.write("large.rs", &" ".repeat(2 * 1024 * 1024 + 1))?;
+    p.write(
+        "large.rs",
+        &" ".repeat(Settings::default().max_file_bytes + 1),
+    )?;
     let initial = p.build(false)?;
     let expected = normalized_index(&initial)?;
     let reused = refresh(&p, InitOptions::default())?;

@@ -177,6 +177,7 @@ mod tests {
             auto_jobs: false,
             snapshot: None,
             identity: "test".into(),
+            initialized: true,
         };
         // The default and an explicit two-worker cap have the same numeric
         // settings, but only the former may widen a large initial load.

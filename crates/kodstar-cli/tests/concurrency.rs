@@ -35,7 +35,12 @@ fn unavailable_worker_storage_preserves_the_complete_graph() -> TestResult {
     assert_eq!(actual["complete"], true);
     assert_eq!(actual["generation"], 2);
     assert_eq!(actual["coverage"], expected["coverage"]);
-    assert!(project.run(&["doctor", "--no-refresh"])?.status.success());
+    assert!(
+        project
+            .run(&["manage", "doctor", "--no-refresh"])?
+            .status
+            .success()
+    );
     Ok(())
 }
 
@@ -70,11 +75,18 @@ fn concurrent_initialization_publishes_one_generation() -> TestResult {
         publications += usize::from(result["results"][0]["changed"] == true);
     }
     assert_eq!(publications, 1);
-    let saved = project.run(&["search", "caller", "--no-refresh", "--format", "json"])?;
+    let saved = project.run(&[
+        "search",
+        "find",
+        "caller",
+        "--no-refresh",
+        "--format",
+        "json",
+    ])?;
     assert!(saved.status.success());
     let rows: Value = serde_json::from_slice(&saved.stdout)?;
     assert_eq!(rows["results"][0]["name"], "caller");
-    let list = project.run(&["cache", "list", "--no-refresh", "--format", "json"])?;
+    let list = project.run(&["manage", "cache-list", "--no-refresh", "--format", "json"])?;
     let listed: Value = serde_json::from_slice(&list.stdout)?;
     assert_eq!(listed["results"].as_array().unwrap().len(), 1);
     Ok(())
@@ -87,12 +99,7 @@ fn cached_queries_skip_the_writer_lock() -> TestResult {
     assert!(project.run(&["init"])?.status.success());
     project.write("pub fn changed() {}")?;
     assert!(project.run(&["init"])?.status.success());
-    let directory = std::fs::read_dir(project.home.join(".kodstar"))?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?
-        .into_iter()
-        .find(|path| path.join("index.sqlite").is_file())
-        .expect("project cache");
+    let directory = project.root.join(".kodstar");
     std::fs::write(
         project.home.join(".kodstar/config.toml"),
         "lock_timeout_ms = 100\n",
@@ -100,9 +107,9 @@ fn cached_queries_skip_the_writer_lock() -> TestResult {
     let writer = File::open(directory.join("writer.lock"))?;
     writer.lock()?;
     for args in [
-        &["symbols", "main.rs", "--no-refresh"][..],
-        &["status", "--no-refresh"],
-        &["impact", "main.rs", "--no-refresh"],
+        &["search", "inspect", "main.rs", "--no-refresh"][..],
+        &["search", "status", "--no-refresh"],
+        &["search", "impact", "main.rs", "--no-refresh"],
     ] {
         let mut command = project.command();
         let mut child = command
@@ -123,7 +130,7 @@ fn cached_queries_skip_the_writer_lock() -> TestResult {
             thread::park_timeout(std::time::Duration::from_millis(5));
         }
     }
-    let fresh = project.run(&["symbols", "main.rs"])?;
+    let fresh = project.run(&["search", "inspect", "main.rs"])?;
     assert_eq!(fresh.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&fresh.stderr);
     assert!(
@@ -131,6 +138,11 @@ fn cached_queries_skip_the_writer_lock() -> TestResult {
         "{stderr}"
     );
     drop(writer);
-    assert!(project.run(&["symbols", "main.rs"])?.status.success());
+    assert!(
+        project
+            .run(&["search", "inspect", "main.rs"])?
+            .status
+            .success()
+    );
     Ok(())
 }

@@ -17,18 +17,6 @@ pub(crate) struct Key {
     budget: usize,
 }
 
-impl Key {
-    fn read(path: &Path, budget: usize) -> Option<Self> {
-        let m = path.symlink_metadata().ok()?;
-        m.is_file().then(|| Self {
-            database: path.to_owned(),
-            device: m.dev(),
-            inode: m.ino(),
-            budget,
-        })
-    }
-}
-
 #[derive(Debug)]
 struct Idle {
     key: Key,
@@ -44,26 +32,36 @@ impl Readers {
         database: &Path,
         root: &Path,
         budget: usize,
+        metadata: &std::fs::Metadata,
     ) -> Result<(Connection, Option<Key>)> {
-        let key = Key::read(database, budget);
+        let key = Key {
+            database: database.to_owned(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            budget,
+        };
         let idle = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(reader) = idle
-            && Some(&reader.key) == key.as_ref()
+            && reader.key == key
         {
             let c = reader.connection;
             // A cache may have been rebuilt between leases. Revalidate the
             // schema and root even when the directory and file still match.
-            let version: u32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
-            let app: u32 = c.pragma_query_value(None, "application_id", |r| r.get(0))?;
+            let version: u32 = c
+                .prepare_cached("PRAGMA main.user_version")?
+                .query_row([], |r| r.get(0))?;
+            let app: u32 = c
+                .prepare_cached("PRAGMA main.application_id")?
+                .query_row([], |r| r.get(0))?;
             if version == super::STORAGE_VERSION
                 && app == super::APPLICATION_ID
-                && super::metadata::root(&c)? == super::path_bytes(root)
+                && super::metadata::root(&c)? == root.as_os_str().as_encoded_bytes()
             {
-                return Ok((c, key));
+                return Ok((c, Some(key)));
             }
         }
         let connection = super::open(database, root, false, budget)?;
-        Ok((connection, key))
+        Ok((connection, Some(key)))
     }
 
     // Never pool a transaction, result, or lease. A concurrent request can open

@@ -84,12 +84,12 @@ fn documented_examples_parse_without_executing_operations() {
 }
 
 #[rstest]
-#[case::default(&["kodstar", "languages"], true)]
-#[case::global_false(&["kodstar", "--verbose", "false", "languages"], false)]
-#[case::command_false(&["kodstar", "languages", "--verbose", "false"], false)]
-#[case::nested_false(&["kodstar", "cache", "list", "--verbose", "false"], false)]
-#[case::explicit_true(&["kodstar", "--verbose", "true", "cache", "gc", "--dry-run"], true)]
-fn verbosity_defaults_to_true_and_propagates_from_global_and_nested_positions(
+#[case::default(&["kodstar", "manage", "languages"], false)]
+#[case::global_false(&["kodstar", "--verbose", "false", "manage", "languages"], false)]
+#[case::command_false(&["kodstar", "manage", "languages", "--verbose", "false"], false)]
+#[case::nested_false(&["kodstar", "manage","cache-list", "--verbose", "false"], false)]
+#[case::explicit_true(&["kodstar", "--verbose", "true", "manage","cache-gc", "--dry-run"], true)]
+fn verbosity_defaults_to_false_and_propagates_from_global_and_nested_positions(
     #[case] arguments: &[&str],
     #[case] expected: bool,
 ) {

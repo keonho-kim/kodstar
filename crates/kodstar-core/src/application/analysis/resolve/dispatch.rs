@@ -44,7 +44,7 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
              AND r.resolution='resolved')"
         } else {
             "SELECT EXISTS(SELECT 1 FROM graph_edges e JOIN facts_rows f ON f.id=e.fact_id
-             WHERE f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements')))"
+             WHERE e.inferred=0 AND f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements')))"
         },
         [],
         |r| r.get(0),
@@ -101,7 +101,7 @@ pub(super) fn run(connection: &Connection, cancel: &Cancellation, selected: bool
 fn overrides(connection: &Connection, cancel: &Cancellation) -> Result<()> {
     let mut statement = connection.cached_prepare(
         "SELECT DISTINCT child.id,base.id FROM symbols_rows child
-         JOIN graph_edges inheritance ON inheritance.source_id=child.owner_id
+         JOIN graph_edges inheritance ON inheritance.source_id=child.owner_id AND inheritance.inferred=0
          JOIN facts_rows f ON f.id=inheritance.fact_id
          JOIN symbols_rows base ON base.owner_id=inheritance.target_id
          WHERE f.relation IN (SELECT id FROM atoms WHERE value IN ('inherits','implements'))

@@ -6,6 +6,7 @@
 pub(in crate::infrastructure::index) mod codec;
 mod mutation;
 pub(super) mod publication;
+pub(in crate::infrastructure::index::dependencies) mod reconcile;
 use crate::infrastructure::index::packed::{Filter, Rows, codec::invalid, statements};
 pub(in crate::infrastructure::index) use codec::Row;
 pub(in crate::infrastructure::index) use mutation::{insert, remove, update};

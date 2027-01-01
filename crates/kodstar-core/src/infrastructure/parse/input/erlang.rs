@@ -10,42 +10,6 @@ use crate::domain::{
 use std::ops::Range;
 use tree_sitter::Tree;
 
-pub(super) fn fragments(
-    tree: &Tree,
-    lines: &mut Vec<SourceNote>,
-    budget: usize,
-    cancel: &Cancellation,
-) -> Result<()> {
-    let mut cursor = tree.root_node().walk();
-    loop {
-        cancel.check()?;
-        let node = cursor.node();
-        if matches!(node.kind(), "macro_case_expr" | "macro_catch_clause") {
-            lines.push(SourceNote::MacroFragment(node.start_position().row + 1));
-            if lines.len() * 16 > budget {
-                return Err(Error::input(
-                    "source_analysis_limit",
-                    "Erlang fragment workspace exceeded",
-                    None,
-                ));
-            }
-        }
-        if cursor.goto_first_child() {
-            continue;
-        }
-        loop {
-            if cursor.goto_next_sibling() {
-                break;
-            }
-            if !cursor.goto_parent() {
-                lines.sort_unstable();
-                lines.dedup();
-                return Ok(());
-            }
-        }
-    }
-}
-
 pub(super) fn prepare(
     tree: &Tree,
     source: &[u8],

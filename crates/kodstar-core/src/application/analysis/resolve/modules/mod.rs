@@ -42,6 +42,13 @@ impl Lookup<'_, '_> {
         depth: usize,
         python_star: bool,
     ) -> Result<()> {
+        if context.language == Language::CSharp
+            && self.language == Language::CSharp
+            && !python_star
+            && self.csharp_import(context, module, imported, depth)?
+        {
+            return Ok(());
+        }
         let frame = self.external_scope()?;
         self.module_inner(context, scope, module, imported, depth, python_star)?;
         self.finish_external_scope(frame, true)
@@ -62,6 +69,45 @@ impl Lookup<'_, '_> {
         }
         let saved = self.save_candidates()?;
         self.module_targets(context, scope, module, imported, depth, python_star)?;
+        let first_rule = self.rule;
+        let mut chain = std::collections::HashSet::new();
+        let mut budget = 512 * 1024usize;
+        while let Some(next) = self.jump.take() {
+            if chain.contains(&next) {
+                self.reason = Some("cycle in forwarded module bindings");
+                break;
+            }
+            let Some(left) = budget.checked_sub(160 + next.module.len() + next.imported.len())
+            else {
+                self.reason = Some("module proof exceeds the analysis budget");
+                break;
+            };
+            budget = left;
+            let loaded;
+            let target = if let Some(work) = &self.ram {
+                work.catalog.context(next.file)?
+            } else {
+                let Some(value) =
+                    super::context(self.connection, next.file, Some(context.language))?
+                else {
+                    break;
+                };
+                loaded = value;
+                &loaded
+            };
+            self.module_targets(
+                target,
+                next.scope,
+                &next.module,
+                Some(&next.imported),
+                depth,
+                false,
+            )?;
+            chain.insert(next);
+        }
+        if !chain.is_empty() && self.rule != "language_builtin" {
+            self.rule = first_rule;
+        }
         self.restore_candidates(saved)?;
         Ok(())
     }

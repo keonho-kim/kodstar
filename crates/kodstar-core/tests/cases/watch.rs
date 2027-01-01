@@ -33,7 +33,16 @@ fn watching_publishes_saved_changes_and_finishes_on_cancellation() -> TestResult
                     self.project
                         .write("main.rs", "fn after() {}")
                         .map_err(|error| Error::caused_by("edit watched fixture", error))?;
+                } else if self.rows == 2 {
+                    self.project
+                        .write(".kodstar/config.toml", "exclude=['main.rs']\n")
+                        .map_err(|e| Error::caused_by("change watch settings", e))?;
+                } else if self.rows == 3 {
+                    assert_eq!(report.coverage.scanned_files, 0);
+                    std::fs::remove_file(self.project.root.join(".kodstar/config.toml"))
+                        .map_err(|e| Error::caused_by("remove watch settings", e))?;
                 } else {
+                    assert_eq!(report.coverage.scanned_files, 1);
                     self.cancel.cancel();
                 }
             }
@@ -69,10 +78,10 @@ fn watching_publishes_saved_changes_and_finishes_on_cancellation() -> TestResult
         );
     });
     assert_eq!(
-        sink.rows, 2,
+        sink.rows, 4,
         "native watcher did not observe the edit before the deadline"
     );
-    assert_eq!(sink.last, first.generation + 1);
+    assert_eq!(sink.last, first.generation + 3);
     assert!(!sink.summary.ok_or("missing watch completion")?.complete);
     let cleaned = project.cleanup(CacheRequest::Clean { all: true })?;
     assert!(

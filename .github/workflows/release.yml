@@ -44,11 +44,11 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           version="$(gh api "$repo/contents/Cargo.toml?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' |
             python3 -c 'import sys, tomllib; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])')"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Expected a numeric major.minor.patch workspace version.' >&2
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-a[0-9]{8}$ ]]; then
+            echo 'Expected an alpha workspace version in X.Y.Z-aYYYYMMDD format.' >&2
             exit 1
           fi
-          tag="v$version"
+          tag="v${version/-a/a}"
           refs="$(gh api "$repo/git/matching-refs/tags/$tag" --paginate --jq '.[].ref')"
           if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
             echo "Tag $tag already exists." >&2
@@ -137,8 +137,10 @@ jobs:
         run: |
           archives=(kodstar-aarch64-apple-darwin.tar.gz kodstar-x86_64-unknown-linux-gnu.tar.gz)
           sha256sum "${archives[@]}" > SHA256SUMS
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/contents/.github/release.md?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > notes.md
+          grep -Fq "$TAG" notes.md
           # Create only. A tag created during the builds must never be reused or moved.
-          gh api --silent --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
-          gh release create "$TAG" "${archives[@]}" SHA256SUMS --verify-tag \
-            --repo "$GITHUB_REPOSITORY" --title "KodStar $TAG" --generate-notes \
-            --notes 'Choose the archive for macOS Apple Silicon or Linux x86-64. Verify it against SHA256SUMS, extract it, and run `./install.sh --binary ./kodstar` from the extracted directory.'
+          gh api --silent --method POST "$repo/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" "${archives[@]}" SHA256SUMS --verify-tag --prerelease \
+            --repo "$GITHUB_REPOSITORY" --title "KodStar $TAG (Alpha)" --notes-file notes.md

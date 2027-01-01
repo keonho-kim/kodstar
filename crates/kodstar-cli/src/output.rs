@@ -1,14 +1,13 @@
 // Purpose: 출력 sink의 수명·형식 선택과 프로세스 오류 표시.
 // Pattern: Output Adapter.
 // Usage: CLI 실행 경계가 엔진의 결과와 진행을 전달.
-// Related: crates/kodstar-cli/src/run.rs, crates/kodstar-cli/src/output/json.rs, crates/kodstar-cli/src/output/text.rs, crates/kodstar-cli/src/output/tsv.rs.
+// Related: crates/kodstar-cli/src/run.rs, crates/kodstar-cli/src/output/json.rs, crates/kodstar-cli/src/output/text.rs.
 
 mod json;
 pub(crate) mod licenses;
 mod overview;
 pub(crate) mod progress;
 mod text;
-mod tsv;
 use crate::invocation::Format;
 use kodstar_core::{Error, Progress, QueryMetadata, QueryRow, QuerySink, QuerySummary, Result};
 use progress::ProgressPrinter;
@@ -21,7 +20,6 @@ pub(crate) struct Renderer<W> {
     format: Format,
     begun: bool,
     finished: bool,
-    first: bool,
     progress: ProgressPrinter,
 }
 
@@ -32,7 +30,6 @@ impl<W: Write> Renderer<W> {
             format,
             begun: false,
             finished: false,
-            first: true,
             progress: ProgressPrinter::new(verbose),
         }
     }
@@ -48,12 +45,7 @@ impl<W: Write> QuerySink for Renderer<W> {
         }
         match self.format {
             Format::Text => text::begin(&mut self.writer, metadata),
-            Format::Tsv => tsv::begin(&mut self.writer, metadata),
-            Format::Json | Format::Jsonl => json::begin(
-                &mut self.writer,
-                metadata,
-                matches!(self.format, Format::Jsonl),
-            ),
+            Format::Jsonl => json::event(&mut self.writer, "metadata", metadata),
         }
         .map_err(write_error)?;
         self.begun = true;
@@ -69,16 +61,9 @@ impl<W: Write> QuerySink for Renderer<W> {
         }
         match self.format {
             Format::Text => text::row(&mut self.writer, row),
-            Format::Tsv => tsv::row(&mut self.writer, row),
-            Format::Json | Format::Jsonl => json::row(
-                &mut self.writer,
-                row,
-                matches!(self.format, Format::Jsonl),
-                self.first,
-            ),
+            Format::Jsonl => json::event(&mut self.writer, "result", row),
         }
         .map_err(write_error)?;
-        self.first = false;
         if matches!(self.format, Format::Jsonl) {
             self.writer.flush().map_err(write_error)?;
         }
@@ -94,12 +79,7 @@ impl<W: Write> QuerySink for Renderer<W> {
         }
         match self.format {
             Format::Text => text::finish(&mut self.writer, summary),
-            Format::Tsv => tsv::finish(&mut self.writer, summary),
-            Format::Json | Format::Jsonl => json::finish(
-                &mut self.writer,
-                summary,
-                matches!(self.format, Format::Jsonl),
-            ),
+            Format::Jsonl => json::event(&mut self.writer, "summary", summary),
         }
         .map_err(write_error)?;
         self.writer.flush().map_err(write_error)?;
@@ -114,21 +94,6 @@ impl<W: Write> QuerySink for Renderer<W> {
 
 fn write_error(error: io::Error) -> Error {
     Error::caused_by("write output", error)
-}
-
-fn row_kind(row: &QueryRow) -> &'static str {
-    match row {
-        QueryRow::Init(_) => "init",
-        QueryRow::Symbol(_) => "symbol",
-        QueryRow::Relationship(_) => "relationship",
-        QueryRow::File(_) => "file",
-        QueryRow::Documentation(_) => "documentation_reference",
-        QueryRow::Overview(_) => "overview",
-        QueryRow::Language(_) => "language",
-        QueryRow::Status(_) => "status",
-        QueryRow::Cache(_) => "cache",
-        QueryRow::Diagnostic(_) => "diagnostic",
-    }
 }
 
 pub(crate) fn render_argument_result(error: clap::Error) -> ExitCode {

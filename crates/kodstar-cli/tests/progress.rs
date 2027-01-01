@@ -1,4 +1,4 @@
-// Purpose: 기본 진행·상세 출력 비활성 시의 소스 분석과 JSON stdout 분리 검증.
+// Purpose: 상세 출력 활성·비활성 시의 소스 분석과 JSON stdout 분리 검증.
 // Pattern: Integration Test.
 // Usage: cargo test -p kodstar-cli --test progress.
 // Related: crates/kodstar-cli/src/output/progress.rs, crates/kodstar-cli/src/run.rs.
@@ -17,6 +17,8 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_kodstar"))
         .args([
+            "--verbose",
+            "true",
             "init",
             project.to_str().ok_or("path")?,
             "--yes",
@@ -56,7 +58,8 @@ fn redirected_progress_is_visible_and_json_stdout_remains_parseable() -> TestRes
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_kodstar"))
         .args([
-            "symbols",
+            "search",
+            "inspect",
             "--verbose",
             "false",
             project.join("main.cpp").to_str().ok_or("path")?,

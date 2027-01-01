@@ -61,6 +61,7 @@ impl Relation {
             || self.target.is_some_and(|n| n <= 0)
             || self.reason.is_some_and(|n| n <= 0)
             || self.target.is_some() && self.external.is_some()
+            || self.state == Resolution::Inferred && self.target.is_none()
             || self.state == Resolution::Resolved
                 && self.target.is_none()
                 && self.external.is_none()
@@ -73,6 +74,7 @@ impl Relation {
     pub fn state(value: &str) -> Result<Resolution> {
         match value {
             "resolved" => Ok(Resolution::Resolved),
+            "inferred" => Ok(Resolution::Inferred),
             "candidate" => Ok(Resolution::Candidate),
             "ambiguous" => Ok(Resolution::Ambiguous),
             "unresolved" => Ok(Resolution::Unresolved),

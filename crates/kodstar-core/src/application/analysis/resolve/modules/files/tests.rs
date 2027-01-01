@@ -13,7 +13,7 @@ fn exact_module_lookup_does_not_scan_unrelated_files()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let mut c = index::open(
-        &temporary.path().join("index.sqlite"),
+        &temporary.path().canonicalize()?.join("index.sqlite"),
         temporary.path(),
         true,
         1024 * 1024,

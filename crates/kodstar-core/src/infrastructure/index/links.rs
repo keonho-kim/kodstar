@@ -20,14 +20,23 @@ pub(crate) struct Counts {
 pub(super) const SCHEMA: &str = "
 CREATE TABLE graph_edges(
     id INTEGER PRIMARY KEY, fact_id INTEGER NOT NULL,
-    source_id INTEGER NOT NULL, target_id INTEGER NOT NULL, rule_id INTEGER NOT NULL
+    source_id INTEGER NOT NULL, target_id INTEGER NOT NULL, rule_id INTEGER NOT NULL,
+    inferred INTEGER NOT NULL DEFAULT 0 CHECK(inferred IN (0,1))
 );
 CREATE INDEX graph_out ON graph_edges(source_id);
 CREATE INDEX graph_in ON graph_edges(target_id);
+";
+
+pub(super) const VIEWS: &str = "
+CREATE VIEW graph_links AS
+    SELECT id,fact_id,source_id,target_id,NULL AS external_key,
+           CASE inferred WHEN 1 THEN 'inferred' ELSE 'resolved' END AS resolution,
+           (SELECT value FROM relation_texts WHERE id=rule_id) AS rule
+    FROM graph_edges;
 CREATE VIEW resolved_links AS
     SELECT id,fact_id,source_id,target_id,NULL AS external_key,'resolved' AS resolution,
            (SELECT value FROM relation_texts WHERE id=rule_id) AS rule
-    FROM graph_edges;";
+    FROM graph_edges WHERE inferred=0;";
 
 pub(crate) fn begin(c: &Connection) -> Result<()> {
     // A cascade may remove the last block for a source. Capture OLD as well
@@ -55,11 +64,12 @@ pub(crate) fn begin(c: &Connection) -> Result<()> {
 pub(crate) fn publish(c: &Connection, full: bool, cancel: &Cancellation) -> Result<Option<Counts>> {
     cancel.check()?;
     if !full {
+        super::routes::capture(c)?;
         c.execute_batch(
             "DELETE FROM graph_edges WHERE source_id IN dirty_sources;
-            INSERT INTO graph_edges SELECT r.id,r.fact_id,r.source_id,r.target_id,r.rule_id
+            INSERT INTO graph_edges SELECT r.id,r.fact_id,r.source_id,r.target_id,r.rule_id,r.resolution='inferred'
             FROM dirty_sources d CROSS JOIN relationship_rows r ON r.source_id=d.id
-            WHERE r.resolution='resolved' AND r.target_id IS NOT NULL;",
+            WHERE r.resolution IN ('resolved','inferred') AND r.target_id IS NOT NULL;",
         )?;
         return Ok(None);
     }
@@ -69,8 +79,8 @@ pub(crate) fn publish(c: &Connection, full: bool, cancel: &Cancellation) -> Resu
         return Ok(Some(totals));
     }
     c.execute_batch(
-        "INSERT INTO graph_edges SELECT id,fact_id,source_id,target_id,rule_id
-        FROM relationship_rows WHERE resolution='resolved' AND target_id IS NOT NULL;",
+        "INSERT INTO graph_edges SELECT id,fact_id,source_id,target_id,rule_id,resolution='inferred'
+        FROM relationship_rows WHERE resolution IN ('resolved','inferred') AND target_id IS NOT NULL;",
     )?;
     Ok(None)
 }
@@ -96,9 +106,9 @@ fn fact_bitmap(c: &Connection) -> Result<Option<Vec<u64>>> {
 
 fn project(c: &Connection, missing: &mut [u64], cancel: &Cancellation) -> Result<Counts> {
     const BATCH: usize = 32;
-    let values = ["(?,?,?,?,?)"; BATCH].join(",");
+    let values = ["(?,?,?,?,?,?)"; BATCH].join(",");
     let mut insert = c.prepare(&format!("INSERT INTO graph_edges VALUES {values}"))?;
-    let mut edges = [[0i64; 5]; BATCH];
+    let mut edges = [[0i64; 6]; BATCH];
     let mut pending = 0;
     let mut totals = Counts {
         resolved: 0,
@@ -114,10 +124,17 @@ fn project(c: &Connection, missing: &mut [u64], cancel: &Cancellation) -> Result
             // coverage, but only internal edges belong in the graph.
             let edge = item.into_owned(0);
             match edge.state {
-                Resolution::Resolved => {
-                    totals.resolved += 1;
+                Resolution::Resolved | Resolution::Inferred => {
+                    totals.resolved += i64::from(edge.state == Resolution::Resolved);
                     if let Some(target) = edge.target {
-                        edges[pending] = [edge.id, edge.fact, edge.source, target, edge.rule];
+                        edges[pending] = [
+                            edge.id,
+                            edge.fact,
+                            edge.source,
+                            target,
+                            edge.rule,
+                            i64::from(edge.state == Resolution::Inferred),
+                        ];
                         pending += 1;
                         if pending == BATCH {
                             if insert.execute(rusqlite::params_from_iter(edges.iter().flatten()))?
@@ -146,7 +163,7 @@ fn project(c: &Connection, missing: &mut [u64], cancel: &Cancellation) -> Result
     }
     cancel.check()?;
     if pending != 0 {
-        let mut tail = c.prepare("INSERT INTO graph_edges VALUES (?,?,?,?,?)")?;
+        let mut tail = c.prepare("INSERT INTO graph_edges VALUES (?,?,?,?,?,?)")?;
         for edge in &edges[..pending] {
             if tail.execute(*edge)? != 1 {
                 return Err(invalid().into());
@@ -159,8 +176,8 @@ fn project(c: &Connection, missing: &mut [u64], cancel: &Cancellation) -> Result
 pub(crate) fn verify(c: &Connection) -> Result<()> {
     let mismatch: bool = c.query_row(
         "WITH expected AS MATERIALIZED (
-            SELECT id,fact_id,source_id,target_id,rule_id FROM relationship_rows
-            WHERE resolution='resolved' AND target_id IS NOT NULL)
+            SELECT id,fact_id,source_id,target_id,rule_id,resolution='inferred' FROM relationship_rows
+            WHERE resolution IN ('resolved','inferred') AND target_id IS NOT NULL)
          SELECT EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM graph_edges)
              OR EXISTS(SELECT * FROM graph_edges EXCEPT SELECT * FROM expected)",
         [],

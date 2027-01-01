@@ -12,8 +12,10 @@ pub(super) mod enumerators;
 pub(super) mod expansion;
 pub(super) mod imports;
 mod macros;
+pub(crate) mod preprocessor;
 mod repair;
 pub(super) mod tokens;
+pub(super) mod windows;
 
 use crate::domain::diagnostics::Result;
 use crate::domain::facts::{Binding, Fact, Scope};

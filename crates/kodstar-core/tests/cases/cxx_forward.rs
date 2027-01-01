@@ -21,6 +21,28 @@ fn included_forwarders_keep_macro_evidence_and_only_suggest_the_callee() -> Test
          int aliased(void) { return ALIAS(4); }\n",
     )?;
     p.build(false)?;
+    for (evidence, expected) in [
+        (Evidence::Strict, 0),
+        (Evidence::Standard, 2),
+        (Evidence::All, 2),
+    ] {
+        let result = p.run(Command::Query(Box::new(QueryRequest {
+            query: Query::Refs {
+                selector: selector("client.h", "sink"),
+            },
+            options: QueryOptions {
+                evidence,
+                ..Default::default()
+            },
+        })))?;
+        let edges = relationships(&result);
+        assert_eq!(edges.len(), expected, "{edges:?}");
+        assert!(
+            edges
+                .iter()
+                .all(|e| e.resolution == "inferred" && e.reason.is_some())
+        );
+    }
     for (caller, directive) in [("wrapped", "FORWARD"), ("aliased", "ALIAS")] {
         let rows = p.query(Query::Explain {
             selector: selector("client.h", caller),
@@ -37,7 +59,7 @@ fn included_forwarders_keep_macro_evidence_and_only_suggest_the_callee() -> Test
         assert!(
             edges.iter().any(|e| {
                 e.rule == "native_macro_forward"
-                    && e.resolution == "candidate"
+                    && e.resolution == "inferred"
                     && e.target
                         .as_ref()
                         .is_some_and(|t| t.kind == "function" && t.name == "sink")
@@ -68,7 +90,7 @@ fn cpp_forwarders_distinguish_empty_and_multiple_parameter_lists() -> TestResult
         assert!(
             edges.iter().any(|e| {
                 e.rule == "native_macro_forward"
-                    && e.resolution == "candidate"
+                    && e.resolution == "inferred"
                     && e.target.as_ref().is_some_and(|t| t.name == name)
             }),
             "{edges:?}"
@@ -140,5 +162,55 @@ fn changing_only_the_replacement_retargets_the_forwarded_candidate() -> TestResu
             snapshot::normalized_index(&p.build(true)?)?
         );
     }
+    Ok(())
+}
+
+#[test]
+fn impact_uses_the_strongest_shortest_route_without_upgrading_an_indirect_edge() -> TestResult {
+    let p = Project::new()?;
+    p.write("alias.h", "#define SEND(x) sink((x))\n")?;
+    p.write(
+        "unit.c",
+        r#"#include "alias.h"
+int sink(int x){return x;}
+int weak(void){return SEND(2);}
+int direct(void){return sink(1);}
+int indirect(void){return weak();}
+int join(void){return weak()+direct();}
+int route(void){return join();}
+"#,
+    )?;
+    p.build(false)?;
+    let query = Query::Impact {
+        file: "unit.c".into(),
+        name: Some("sink".into()),
+        at: None,
+    };
+    let rows = p.query(query.clone())?;
+    let edges = relationships(&rows);
+    for (source, link, path) in [
+        ("weak", "inferred", "inferred"),
+        ("indirect", "resolved", "inferred"),
+        ("route", "resolved", "resolved"),
+    ] {
+        assert!(
+            edges.iter().any(|e| e.source.name == source
+                && e.resolution == link
+                && e.path_evidence == Some(path)),
+            "{source}: {edges:?}"
+        );
+    }
+    let strict = p.run(Command::Query(Box::new(QueryRequest {
+        query,
+        options: QueryOptions {
+            evidence: Evidence::Strict,
+            ..Default::default()
+        },
+    })))?;
+    assert!(
+        !relationships(&strict)
+            .iter()
+            .any(|e| e.source.name == "weak" || e.source.name == "indirect")
+    );
     Ok(())
 }

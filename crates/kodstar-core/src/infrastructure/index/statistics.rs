@@ -131,16 +131,66 @@ pub(crate) fn read(connection: &Connection) -> Result<Coverage> {
     // The common clean snapshot needs no DISTINCT sets. A file can belong to
     // multiple categories, but multiple diagnoses within one category count once.
     if totals.diagnostics {
-        (coverage.failed_files, coverage.partial_files, coverage.fragment_files,
-         coverage.configuration_incomplete_files) = connection.query_row(
-            "SELECT COUNT(DISTINCT file_id) FILTER (WHERE code IN
+        diagnostics_for(
+            connection,
+            &mut coverage,
+            "diagnostics WHERE code<>'unsupported_input'",
+        )?;
+    }
+    Ok(coverage)
+}
+
+fn diagnostics_for(c: &Connection, coverage: &mut Coverage, source: &str) -> Result<u64> {
+    let sql = format!("SELECT COUNT(DISTINCT file_id) FILTER (WHERE code IN
                 ('source_syntax_error','source_encoding_error','source_analysis_limit',
                  'unsupported_source_construct','configuration_invalid')),
              COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_syntax_partial','source_macro_incomplete')),
-             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_fragment_context','unexpanded_native_macros','source_external_macro')),
-             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('configuration_incomplete','external_configuration'))
-             FROM diagnostics",
-            [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    }
-    Ok(coverage)
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('source_fragment_context','erlang_open_clause','unexpanded_native_macros','source_external_macro')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code IN ('configuration_incomplete','external_configuration')),
+             COUNT(DISTINCT file_id) FILTER (WHERE code='native_macro_model'),
+             COUNT(DISTINCT file_id) FILTER (WHERE code='file_size_limit')
+             FROM {source}");
+    let limited: u64;
+    (
+        coverage.failed_files,
+        coverage.partial_files,
+        coverage.fragment_files,
+        coverage.configuration_incomplete_files,
+        coverage.modeled_macro_files,
+        limited,
+    ) = c.query_row(&sql, [], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    })?;
+    Ok(limited)
+}
+
+// Only narrow a syntax diagnostic when extraction proved the affected
+// bodies. A missing file or uncertain enclosing scope remains file-wide.
+pub(crate) fn scoped(c: &Connection) -> Result<Coverage> {
+    let mut out = Coverage::default();
+    let limited = diagnostics_for(c, &mut out, "(SELECT d.file_id,d.code FROM diagnostics d
+        CROSS JOIN q_scope_files q ON q.id=d.file_id
+        WHERE d.code<>'unsupported_input' AND (
+          q.whole OR d.code NOT IN ('source_syntax_partial','source_fragment_context','erlang_open_clause','source_external_macro')
+          OR (d.code='source_syntax_partial' AND (
+            NOT EXISTS(SELECT 1 FROM bindings_rows b WHERE b.file_id=d.file_id
+                  AND b.kind=(SELECT id FROM atoms WHERE value='damaged_body'))
+            OR EXISTS(SELECT 1 FROM bindings_rows b
+                 JOIN symbols_rows s ON s.file_id=b.file_id
+                 JOIN q_scope_ids x ON x.id=s.id
+                 WHERE b.file_id=d.file_id AND b.kind=(SELECT id FROM atoms WHERE value='damaged_body')
+                 AND b.start_byte<s.end_byte AND b.end_byte>s.start_byte)))
+          OR (d.code IN ('source_fragment_context','erlang_open_clause','source_external_macro') AND
+            (d.line IS NULL OR EXISTS(SELECT 1 FROM symbols_rows s
+                JOIN q_scope_ids x ON x.id=s.id WHERE s.file_id=d.file_id AND d.line BETWEEN s.line AND s.end_line)))
+        ))")?;
+    out.skipped_files = out.failed_files + limited;
+    Ok(out)
 }

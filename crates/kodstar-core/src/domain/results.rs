@@ -5,13 +5,15 @@
 
 //! Streaming engine results. Presentation and transport framing belong to the caller.
 
+mod native;
 use super::diagnostics::{Coverage, Diagnostic, Result};
 use super::source::{PathEncoding, SourceSpan};
 use super::symbols::Symbol;
+pub use native::MacroEffect;
 use std::sync::Arc;
 
 /// Structured analysis output, independent of the request transport.
-pub(crate) const RESULT_SCHEMA_VERSION: u32 = 3;
+pub(crate) const RESULT_SCHEMA_VERSION: u32 = 5;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -62,26 +64,29 @@ impl QuerySummary {
 
     /// Input omissions make graph answers partial, independently of query row limits.
     pub(crate) fn include_coverage(&mut self, coverage: &Coverage) {
-        for (omitted, reason) in [
-            (coverage.partial_files > 0, "source_syntax_partial"),
-            (coverage.fragment_files > 0, "source_fragment_context"),
-            (
-                coverage.configuration_incomplete_files > 0,
-                "configuration_incomplete",
-            ),
-            (coverage.failed_files > 0, "source_analysis_failed"),
-            (
-                coverage.skipped_files > coverage.failed_files,
-                "source_input_limit",
-            ),
-        ] {
-            if omitted {
-                self.complete = false;
-                if !self.reasons.contains(&reason) {
-                    self.reasons.push(reason);
-                }
+        for reason in coverage.limitations() {
+            self.complete = false;
+            if !self.reasons.contains(&reason) {
+                self.reasons.push(reason);
             }
         }
+    }
+}
+
+impl Coverage {
+    pub(crate) fn limitations(&self) -> impl Iterator<Item = &'static str> {
+        [
+            (self.partial_files > 0, "source_syntax_partial"),
+            (self.fragment_files > 0, "source_fragment_context"),
+            (
+                self.configuration_incomplete_files > 0,
+                "configuration_incomplete",
+            ),
+            (self.failed_files > 0, "source_analysis_failed"),
+            (self.skipped_files > self.failed_files, "source_input_limit"),
+        ]
+        .into_iter()
+        .filter_map(|(active, reason)| active.then_some(reason))
     }
 }
 
@@ -105,6 +110,9 @@ pub struct DocumentationReference {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct Relationship {
+    /// Guarded static effect of this macro site, independent of target resolution.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macro_effect: Option<Box<MacroEffect>>,
     pub source: Arc<Symbol>,
     pub target: Option<Arc<Symbol>>,
     pub external: Option<String>,
@@ -112,6 +120,9 @@ pub struct Relationship {
     pub expression: String,
     pub direction: &'static str,
     pub resolution: String,
+    /// Strongest evidence among shortest impact routes using this link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_evidence: Option<&'static str>,
     pub rule: String,
     pub reason: Option<String>,
     pub site: UseSite,
@@ -168,6 +179,11 @@ pub enum OverviewRow {
         symbol: Box<Symbol>,
         incoming: u64,
     },
+    UnusedCandidate {
+        symbol: Box<Symbol>,
+        /// Distinct sources inside the unrooted set, including recursion.
+        incoming: u64,
+    },
     ImportCycle {
         files: usize,
         sample: Vec<OverviewPath>,
@@ -221,6 +237,13 @@ pub struct CacheEntry {
 pub enum QueryRow {
     Init(InitReport),
     Symbol(Symbol),
+    Flow {
+        kind: &'static str,
+        line: u32,
+        target: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        inputs: Vec<String>,
+    },
     Relationship(Box<Relationship>),
     File(FileConnection),
     Documentation(Box<DocumentationReference>),

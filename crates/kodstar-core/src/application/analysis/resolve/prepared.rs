@@ -41,6 +41,7 @@ impl<'conn> Publications<'conn> {
 }
 
 pub(super) struct Prepared<'conn> {
+    pub(super) csharp: Option<std::sync::Arc<super::namespaces::csharp::Index>>,
     pub(super) catalog: Option<std::sync::Arc<super::catalog::Catalog>>,
     pub(super) index: Option<super::rust::index::Index>,
     pub(super) buffer: Option<RefCell<Buffer>>,
@@ -53,6 +54,7 @@ pub(super) struct Prepared<'conn> {
     pub(super) quality: super::source_quality::Quality,
     pub(super) member_bases: bool,
     pub(super) module_exports: bool,
+    pub(super) script_modules: RefCell<super::javascript::exports::Index>,
     pub(super) ruby_barriers: Cell<Option<super::ruby::barriers::Barriers>>,
     pub(super) lexical: RefCell<super::scopes::Lexical>,
     pub(super) lexical_limit: usize,
@@ -102,16 +104,17 @@ impl<'conn> Prepared<'conn> {
         budget.reserve(reuse_limit)?;
         let journal = Journal::new(c, budget.limit);
         budget.reserve(journal.limit)?;
-        // Large amalgamated C++ headers can contain tens of thousands of
-        // bindings. The active snapshot and any interleaved native files
+        // Large Python modules and amalgamated C++ headers can contain tens of thousands of
+        // bindings. The active snapshot and any interleaved files
         // share one reservation for the lifetime of a single scan.
-        let (cpp, native): (bool, bool) = c.query_row(
+        let (cpp, native, python): (bool, bool, bool) = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='cpp')),
-                    EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='c'))",
+                    EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='c')),
+                    EXISTS(SELECT 1 FROM files_rows WHERE language=(SELECT id FROM atoms WHERE value='python'))",
             [],
-            |r| Ok((r.get(0)?,r.get(1)?)),
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         )?;
-        let lexical_limit = if cpp {
+        let lexical_limit = if cpp || native || python {
             (budget.limit / 12).min(3 << 20)
         } else {
             (budget.limit / 64).min(512 << 10)
@@ -121,7 +124,14 @@ impl<'conn> Prepared<'conn> {
         if cpp || native {
             budget.reserve(super::cxx::macros::memo::Memo::BYTES)?;
         }
+        let mut script_modules = super::javascript::exports::Index::default();
+        if c.query_row("SELECT EXISTS(SELECT 1 FROM bindings_rows b WHERE b.kind IN (SELECT id FROM atoms WHERE value IN ('export','export_type')) AND b.module_name IS NOT NULL)",[],|r|r.get::<_,bool>(0))?{
+            script_modules.remaining=(budget.remaining()/8).min(1<<20);
+            budget.reserve(script_modules.remaining)?;
+        }
         Ok(Self {
+            script_modules: RefCell::new(script_modules),
+            csharp: None,
             catalog: None,
             directives: None,
             macro_memo: RefCell::default(),
@@ -188,14 +198,15 @@ impl<'conn> Prepared<'conn> {
         c: &Connection,
         cancel: &crate::domain::cancellation::Cancellation,
     ) -> Result<()> {
-        self.journal
-            .get_mut()
-            .buffer_initial(&self.budget, cancel)?;
-        if self.budget.remaining() < 2 * super::rust::work::SCRATCH {
-            return Ok(());
-        }
-        let limit = (self.budget.remaining() / 2).min(32 << 20);
-        if let Some(index) = super::rust::index::Index::load(c, cancel, limit)? {
+        // Journal and relationship buffers can spill. The lookup snapshot
+        // is all-or-nothing, so size it before reserving spillable buffers.
+        // Leave at least half of the available bytes for publication.
+        let snapshot_budget = (self.budget.remaining() / 2)
+            .saturating_sub(super::rust::work::SCRATCH)
+            .min(32 << 20);
+        if snapshot_budget > 0
+            && let Some(index) = super::rust::index::Index::load(c, cancel, snapshot_budget)?
+        {
             tracing::info!(
                 candidate_bytes = index.bytes,
                 atom_bytes = index.atoms.as_ref().map_or(0, |table| table.bytes()),
@@ -203,8 +214,13 @@ impl<'conn> Prepared<'conn> {
             );
             self.budget.reserve(index.bytes)?;
             self.budget.reserve(super::rust::work::SCRATCH)?;
-            self.buffer_results(cancel, 16 << 20)?;
             self.index = Some(index);
+        }
+        self.journal
+            .get_mut()
+            .buffer_initial(&self.budget, cancel)?;
+        if self.index.is_some() {
+            self.buffer_results(cancel, 16 << 20)?;
         }
         Ok(())
     }

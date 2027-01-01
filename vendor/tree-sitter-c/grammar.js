@@ -40,10 +40,11 @@ module.exports = grammar({
     $._macro_attribute, $._macro_field_type, $._macro_block_name,
     $._macro_signature, $._macro_proto, $._macro_string_head,
     $._macro_init_attr, $._macro_array_value, $._macro_control, $._macro_line_call,
-    $._macro_begin, $._macro_recovery,
+    $._macro_begin, $._macro_literal_type, $._macro_recovery,
   ],
 
   conflicts: $ => [
+    [$.parenthesized_type_declarator],
     [$.macro_group, $.macro_begin_statement],
     [$._declarator, $._declaration_declarator],
     [$.parenthesized_declarator, $.type_specifier],
@@ -491,7 +492,11 @@ module.exports = grammar({
     )),
     parenthesized_type_declarator: $ => prec.dynamic(PREC.PAREN_DECLARATOR, seq(
       '(',
-      choice(seq(repeat1(alias($.identifier, $.type_qualifier)), alias($.pointer_type_declarator, $.pointer_declarator)), seq(optional($.ms_call_modifier), $._type_declarator)),
+      choice(
+        seq(repeat1(alias($.identifier, $.type_qualifier)), alias($.pointer_type_declarator, $.pointer_declarator)),
+        seq(alias($.identifier, $.type_qualifier), $._type_identifier),
+        seq(optional($.ms_call_modifier), $._type_declarator),
+      ),
       ')',
     )),
     abstract_parenthesized_declarator: $ => prec(1, seq(
@@ -911,7 +916,10 @@ module.exports = grammar({
       optional(field('alternative', $.else_clause)),
     )),
 
+    ms_asm_statement: $ => seq(choice('_asm', '__asm'), $.macro_braces),
+
     _non_case_statement: $ => choice(
+      $.ms_asm_statement,
       $.macro_control,
       alias($.macro_line_call, $.call_expression),
       $.macro_block,
@@ -1394,9 +1402,10 @@ module.exports = grammar({
     ),
 
     compound_literal_expression: $ => seq(
-      '(',
-      field('type', $.type_descriptor),
-      ')',
+      choice(
+        seq('(', field('type', $.type_descriptor), ')'),
+        field('type', $.macro_literal_type),
+      ),
       field('value', $.initializer_list),
     ),
 
@@ -1557,6 +1566,11 @@ module.exports = grammar({
     _empty_declaration: $ => seq(
       $.type_specifier,
       ';',
+    ),
+
+    macro_literal_type: $ => seq(
+      field('name', alias($._macro_literal_type, $.identifier)),
+      '(', field('type', $.type_descriptor), ')',
     ),
 
     macro_type_specifier: $ => prec.dynamic(-1, seq(

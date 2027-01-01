@@ -122,7 +122,7 @@ fn every_selected_language_extracts_real_definitions_and_calls() -> TestResult {
         cases.len(),
         Language::ALL
             .iter()
-            .filter(|language| !language.is_component())
+            .filter(|language| !language.is_component() && !language.is_contract())
             .count()
     );
     for (file, source, target, caller) in cases {

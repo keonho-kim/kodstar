@@ -20,6 +20,8 @@ pub(super) struct Plan {
     defaults: bool,
     operations: Vec<Operation>,
     pub uncertain: bool,
+    pub traversal: bool,
+    excluded: Option<GlobSet>,
 }
 
 impl Plan {
@@ -33,6 +35,8 @@ impl Plan {
             defaults: false,
             operations: Vec::new(),
             uncertain: false,
+            traversal: false,
+            excluded: None,
         };
         let mut items = true;
         let mut compile = true;
@@ -47,9 +51,16 @@ impl Plan {
             let conditional: Option<String> = row.get(3)?;
             let position: i64 = row.get(4)?;
             let value = value.as_deref().unwrap_or("");
+            if kind == "dotnet_import" {
+                continue;
+            }
             plan.uncertain |= conditional.is_some();
             match kind.as_str() {
                 "dotnet_sdk" => {
+                    if value.split('/').next() == Some("Microsoft.Build.Traversal") {
+                        plan.traversal = true;
+                        continue;
+                    }
                     let known = value.split(';').all(|s| {
                         matches!(
                             s.trim(),
@@ -80,6 +91,14 @@ impl Plan {
                     }
                 }
                 "dotnet_dynamic" => plan.uncertain = true,
+                "dotnet_excludes" => {
+                    let patterns = value.strip_prefix(&format!("$({name});")).unwrap_or(value);
+                    if plan.excluded.is_some() {
+                        plan.uncertain = true;
+                    }
+                    plan.excluded = budget.compile(directory, patterns);
+                    plan.uncertain |= plan.excluded.is_none();
+                }
                 "dotnet_compile_include" | "dotnet_compile_remove" => {
                     if value.trim().is_empty() {
                         continue;
@@ -111,11 +130,16 @@ impl Plan {
             }
         }
         plan.defaults &= items && compile;
+        plan.traversal &= !plan.defaults && plan.operations.is_empty() && !plan.uncertain;
         Ok(plan)
     }
 
     pub fn contains(&self, directory: &Path, path: &Path) -> bool {
         let mut included = self.defaults
+            && !self
+                .excluded
+                .as_ref()
+                .is_some_and(|patterns| patterns.is_match(path))
             && path.strip_prefix(directory).is_ok_and(|relative| {
                 relative.extension().is_some_and(|s| s == "cs")
                     && !relative.components().any(|part| {

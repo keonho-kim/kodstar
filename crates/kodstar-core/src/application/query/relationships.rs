@@ -3,6 +3,7 @@
 // Usage: 조회 조정자가 선택한 결과 집합을 전달.
 // Related: crates/kodstar-core/src/application/query/mod.rs, crates/kodstar-core/src/application/query/selection.rs.
 
+mod evidence;
 pub(super) mod rows;
 use rusqlite::{Connection, params};
 
@@ -21,6 +22,7 @@ const POINT_LOOKUP_LIMIT: usize = 128;
 pub(super) fn stream_relationships(
     connection: &Connection,
     sites: bool,
+    impact: bool,
     limit: Option<usize>,
     cancel: &Cancellation,
     sink: &mut dyn QuerySink,
@@ -74,6 +76,7 @@ pub(super) fn stream_relationships(
                   COALESCE(t.qualified_name,s.qualified_name),q.direction,{last} LIMIT ?1"
     ))?;
     let mut reader = rows::Reader::new(connection)?;
+    let mut paths = impact.then(|| evidence::Paths::new(connection));
     let mut rows = statement.query([super::sql_limit(limit)])?;
     let mut batch = Vec::with_capacity(32);
     loop {
@@ -109,7 +112,10 @@ pub(super) fn stream_relationships(
         }
         for &(id, direction, depth, count) in &batch {
             cancel.check()?;
-            let relationship = reader.read(id, direction, depth, count)?;
+            let mut relationship = reader.read(id, direction, depth, count)?;
+            if let Some(paths) = &mut paths {
+                paths.annotate(&mut relationship)?
+            }
             sink.row(&QueryRow::Relationship(Box::new(relationship)))?;
             summary.result_count += 1;
         }
@@ -123,7 +129,7 @@ pub(super) fn files(
     options: &QueryOptions,
     limit: Option<usize>,
     cancel: &Cancellation,
-    sink: &mut dyn QuerySink,
+    sink: &mut super::scope::Output<'_>,
     summary: &mut QuerySummary,
 ) -> Result<()> {
     setup(connection, options, false)?;
@@ -133,14 +139,14 @@ pub(super) fn files(
         Direction::Both | Direction::Undirected => "both",
     };
     let mut statement = connection.prepare(
-        "SELECT other.display_path,other.path,f.relation,'out' AS direction,COUNT(DISTINCT r.id)
+        "SELECT other.display_path,other.path,f.relation,'out' AS direction,COUNT(DISTINCT r.id),other.id
          FROM q_allowed r
          JOIN facts f ON f.id=r.fact_id JOIN symbol_identities g ON g.canonical_id=r.target_id JOIN symbols t ON t.id=g.symbol_id
          JOIN files other ON other.id=t.file_id
          WHERE f.file_id=?1 AND t.file_id<>?1 AND ?2 IN ('out','both')
          GROUP BY other.id,f.relation
          UNION ALL
-         SELECT other.display_path,other.path,f.relation,'in' AS direction,COUNT(DISTINCT r.id)
+         SELECT other.display_path,other.path,f.relation,'in' AS direction,COUNT(DISTINCT r.id),other.id
          FROM q_allowed r
          JOIN facts f ON f.id=r.fact_id JOIN symbol_identities g ON g.canonical_id=r.target_id JOIN symbols t ON t.id=g.symbol_id
          JOIN files other ON other.id=f.file_id
@@ -154,6 +160,7 @@ pub(super) fn files(
         if reached(limit, summary) {
             break;
         }
+        sink.file(connection, row.get(5)?)?;
         let raw: Vec<u8> = row.get(1)?;
         let direction: String = row.get(3)?;
         sink.row(&QueryRow::File(FileConnection {

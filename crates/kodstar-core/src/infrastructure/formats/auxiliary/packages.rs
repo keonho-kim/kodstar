@@ -66,7 +66,16 @@ pub(super) fn extract(
                     continue;
                 }
                 let version = json_string(value, source)?;
-                if let Some(path) = version
+                if version.starts_with("workspace:") {
+                    binding(
+                        "package_workspace",
+                        &json_string(key, source)?,
+                        None,
+                        None,
+                        value,
+                        emit,
+                    )?;
+                } else if let Some(path) = version
                     .strip_prefix("file:")
                     .or_else(|| version.strip_prefix("link:"))
                 {
@@ -82,7 +91,7 @@ pub(super) fn extract(
             }
         }
     }
-    for name in ["source", "module", "main", "types", "typings"] {
+    for name in ["source", "module", "main", "types", "typings", "tsconfig"] {
         if let Some(value) = property(root, name, source)?.filter(|n| n.kind() == "string") {
             binding(
                 "package_entry",

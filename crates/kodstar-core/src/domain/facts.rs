@@ -7,6 +7,7 @@
 
 pub(crate) mod append;
 mod fingerprint;
+pub(crate) mod rebase;
 pub(crate) use fingerprint::{Fingerprinter, Fingerprints};
 
 pub(crate) const CONDITIONAL_EXPORT: &str = "<conditional-export>";
@@ -70,20 +71,20 @@ pub(crate) struct SyntaxUse {
 }
 
 impl SyntaxUse {
-    // Enum containment stores the target in the expression. Resolve it in
+    // A file-local relation stores the target in the expression. Resolve it in
     // the same ID space as the source before hashing or merging the use.
     pub(crate) fn remap_local_target(
         &mut self,
         map: impl FnOnce(u32) -> Result<u32>,
     ) -> Result<()> {
-        if self.relation != RelationKind::Contains {
+        if self.relation != RelationKind::Contains && !self.expression.starts_with("@local:") {
             return Ok(());
         }
         let local = self
             .expression
             .strip_prefix("@local:")
             .and_then(|raw| raw.parse::<u32>().ok())
-            .ok_or_else(|| Error::operation("invalid local containment target"))?;
+            .ok_or_else(|| Error::operation("invalid file-local target"))?;
         let target = map(local)?;
         if target != local {
             self.expression = format!("@local:{target}");
@@ -94,6 +95,11 @@ impl SyntaxUse {
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(crate) enum Fact {
+    Program {
+        owner: u32,
+        span: SourceSpan,
+        body: Vec<u8>,
+    },
     Definition(Definition),
     Scope(Scope),
     Binding(Binding),
@@ -107,6 +113,7 @@ pub(crate) enum Fact {
 impl Fact {
     pub(crate) fn owned_bytes(&self) -> usize {
         let extra = match self {
+            Self::Program { body, .. } => body.capacity(),
             Self::Definition(value) => value.payload_bytes(),
             Self::Scope(_) => 0,
             Self::Binding(value) => {
@@ -123,4 +130,10 @@ impl Fact {
         };
         std::mem::size_of::<Self>() + extra
     }
+}
+
+/// Only these frontends have positional argument rows that can be replayed
+/// independently of declaration and import identities.
+pub(crate) fn movable_arguments(language: &str) -> bool {
+    matches!(language, "rust" | "python" | "javascript" | "typescript")
 }

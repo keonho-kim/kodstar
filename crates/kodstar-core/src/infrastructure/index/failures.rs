@@ -93,10 +93,17 @@ pub(crate) fn partial(
     connection: &Connection,
     file: i64,
     span: Option<crate::domain::source::SourceSpan>,
+    notes: &[SourceNote],
 ) -> Result<()> {
     let code = "source_syntax_partial";
     clear(connection, file, &[code])?;
     if let Some(span) = span {
+        if let Some(hint) = notes.iter().find_map(|note| match note {
+            SourceNote::Incomplete(c) => Some(c.guidance()),
+            _ => None,
+        }) {
+            return report(connection, file, code, hint, Some(span.line));
+        }
         report(
             connection,
             file,
@@ -119,6 +126,7 @@ pub(crate) fn notes(connection: &Connection, file: i64, notes: &[SourceNote]) ->
     )?;
     for note in notes {
         let (code, message, line) = match *note {
+            SourceNote::Incomplete(_) => continue,
             SourceNote::MacroFragment(line) => (
                 "source_fragment_context",
                 "Macro-provided syntax is a token fragment; complete expression semantics are unavailable",

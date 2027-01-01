@@ -60,6 +60,13 @@ impl Scan {
                     )?;
                 }
                 if let Some(file) = &current {
+                    if self.phase == Phase::Remaining
+                        && !self.merged
+                        && !prepared.quality.partial()
+                        && item.local(c, prepared, file)?
+                    {
+                        continue;
+                    }
                     item.resolve(c, prepared, file, self.phase, self.merged, false)?;
                 }
             }

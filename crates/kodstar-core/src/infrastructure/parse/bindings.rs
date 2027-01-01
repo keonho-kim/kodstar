@@ -46,6 +46,13 @@ impl Extractor<'_> {
             .or_else(|| node.child_by_field_name("pattern"))
             .or_else(|| node.child_by_field_name("left"));
         let Some(name) = name else { return Ok(()) };
+        if self.framework.enabled
+            && self
+                .framework
+                .has_signal(text(name, self.source), name.end_byte())
+        {
+            return Ok(());
+        }
         if !matches!(
             name.kind(),
             "identifier" | "variable_name" | "simple_identifier"
@@ -78,11 +85,18 @@ impl Extractor<'_> {
             .child_by_field_name("type")
             .map(|node| self.type_text(node))
             .transpose()?;
-        let call_result = if self.language == Language::Python {
+        let call_result = if self.language == Language::Python
+            || (matches!(self.language, Language::JavaScript | Language::TypeScript)
+                && annotation.is_none()
+                && node
+                    .parent()
+                    .and_then(|p| p.child(0))
+                    .is_some_and(|v| v.kind() == "const"))
+        {
             value
-                .filter(|n| n.kind() == "call")
-                .and_then(|n| n.child_by_field_name("function"))
-                .map(|n| self.reference_text(n))
+                .filter(|n| matches!(n.kind(), "call" | "call_expression" | "new_expression"))
+                .and_then(|n| self.callee(n).map(|callee| (n, callee)))
+                .map(|(n, callee)| self.call_text(n, callee))
                 .transpose()?
         } else {
             None

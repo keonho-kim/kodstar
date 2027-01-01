@@ -63,7 +63,6 @@ module.exports = function defineGrammar(dialect) {
       [$.decorator_call_expression, $.decorator],
       [$.literal_type, $.pattern],
       [$.predefined_type, $.pattern],
-      [$.call_expression, $._type_query_call_expression],
       [$.call_expression, $._type_query_call_expression_in_type_annotation],
       [$.new_expression, $.primary_expression],
       [$.meta_property, $.primary_expression],
@@ -71,6 +70,7 @@ module.exports = function defineGrammar(dialect) {
     ]),
 
     conflicts: ($, previous) => previous.concat([
+      [$.call_expression, $._type_query_call_expression],
       [$.primary_expression, $.type_parameter],
       [$.jsx_attribute, $.constraint],
       [$.type_annotation, $._closed_signature_return],
@@ -413,15 +413,7 @@ module.exports = function defineGrammar(dialect) {
         field('arguments', $.arguments),
       )),
 
-      decorator_parenthesized_expression: $ => seq(
-        '(',
-        choice(
-          $.identifier,
-          alias($.decorator_member_expression, $.member_expression),
-          alias($.decorator_call_expression, $.call_expression),
-        ),
-        ')',
-      ),
+      decorator_parenthesized_expression: $ => seq('(', $.expression, ')'),
 
       class_body: $ => seq(
         '{',

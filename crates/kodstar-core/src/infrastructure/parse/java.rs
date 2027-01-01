@@ -49,20 +49,18 @@ impl Extractor<'_> {
         }))
     }
 
-    pub(super) fn java_call(&self, node: Node<'_>, spelling: String) -> Result<String> {
+    pub(super) fn java_arguments(&self, node: Node<'_>, spelling: &mut String) -> Result<()> {
         let Some(arguments) = node
             .child_by_field_name("arguments")
             .filter(|args| !args.has_error())
         else {
-            return Ok(spelling);
+            return Ok(());
         };
         let mut cursor = arguments.walk();
         let count = arguments
             .named_children(&mut cursor)
             .filter(|child| !child.is_extra())
             .count();
-        let mut expression = String::new();
-        self.append_signature(&mut expression, &[CALL, &count.to_string(), "#", &spelling])?;
-        Ok(expression)
+        self.append_signature(spelling, &[CALL, &count.to_string(), "#"])
     }
 }

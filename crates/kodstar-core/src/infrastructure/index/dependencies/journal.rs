@@ -33,6 +33,7 @@ struct Row {
 pub(crate) struct Journal<'conn> {
     connection: &'conn Connection,
     initial: Option<Initial>,
+    can_stream: bool,
     runs: Option<Runs>,
     pending: Vec<Row>,
     bytes: usize,
@@ -47,6 +48,7 @@ impl<'conn> Journal<'conn> {
         Self {
             connection,
             initial: None,
+            can_stream: false,
             runs: None,
             pending: Vec::new(),
             bytes: 0,
@@ -62,9 +64,21 @@ impl<'conn> Journal<'conn> {
         budget: &Budget<'_>,
         cancel: &Cancellation,
     ) -> Result<()> {
-        let limit = (budget.remaining() * 2 / 3).min(16 << 20);
-        if let Some(initial) = Initial::new(self.connection, limit, cancel)? {
-            budget.reserve(limit)?;
+        let available = budget.remaining();
+        let ceiling = (available * 2 / 3).min(16 << 20);
+        let can_stream = budget.limit >= Runs::MIN_LIMIT && ceiling >= Runs::BUDGET;
+        // A streamable journal needs one run and its writer. Let it roll
+        // over early instead of filling the space needed for live edges.
+        // Without temporary runs, retain extra headroom before SQL replay.
+        let reserved = if can_stream {
+            (available / 3).clamp(Runs::BUDGET, ceiling)
+        } else {
+            ceiling
+        };
+        let overhead = if can_stream { Runs::OVERHEAD } else { 0 };
+        if let Some(initial) = Initial::new(self.connection, reserved - overhead, cancel)? {
+            budget.reserve(reserved)?;
+            self.can_stream = can_stream;
             self.initial = Some(initial);
         } else if budget.remaining() >= Runs::BUDGET && Runs::eligible(self.connection)? {
             self.start_runs(budget, cancel)?;
@@ -83,6 +97,9 @@ impl<'conn> Journal<'conn> {
     }
 
     pub(crate) fn split(&mut self) -> Result<bool> {
+        if self.can_stream && self.initial.is_some() {
+            self.runs = Runs::adopt(&mut self.initial);
+        }
         if self.runs.is_some() {
             return Ok(true);
         }
@@ -121,17 +138,22 @@ impl<'conn> Journal<'conn> {
         key: &str,
         found: bool,
     ) -> Result<()> {
-        if let Some(runs) = &mut self.runs {
-            if runs.push(file, fact, kind, key, found)? {
-                return Ok(());
-            }
-            self.spill()?;
-        }
         if let Some(batch) = &mut self.initial {
             if batch.push(file, fact, kind, key, found) {
                 return Ok(());
             }
-            // Replay before the triggering row so replacements preserve their order.
+            if self.can_stream {
+                self.runs = Runs::adopt(&mut self.initial);
+            }
+        }
+        if let Some(runs) = &mut self.runs
+            && runs.push(file, fact, kind, key, found)?
+        {
+            return Ok(());
+        }
+        // Any unsupported observation must follow all previously recorded
+        // rows, including the last replacement for the same fact/key.
+        if self.initial.is_some() || self.runs.is_some() {
             self.spill()?;
         }
         self.write(fact, kind, key, found)
@@ -181,7 +203,7 @@ impl<'conn> Journal<'conn> {
         Ok(())
     }
 
-    // SQL readers such as Python getattr must observe this lookup's pending rows.
+    // SQL readers must observe this lookup's pending rows.
     pub(crate) fn prepare_read(&mut self) -> Result<()> {
         self.spill()?;
         self.flush()

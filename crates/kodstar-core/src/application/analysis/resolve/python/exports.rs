@@ -78,7 +78,7 @@ impl Lookup<'_, '_> {
         )?;
         if count == 1 {
             if let Some(file) = file {
-                self.python_file_name(file, name, depth)?;
+                self.python_file_name(file, name, depth, true)?;
             }
         } else if count > 1 {
             let snapshot = self.snapshot_modules(depth)?;
@@ -91,7 +91,7 @@ impl Lookup<'_, '_> {
                 let file: i64 = row.get(0)?;
                 self.connection
                     .cached_execute("DELETE FROM resolution_candidates", [])?;
-                self.python_file_name(file, name, depth)?;
+                self.python_file_name(file, name, depth, false)?;
                 self.connection.cached_execute("INSERT OR IGNORE INTO resolution_python_values SELECT ?1,id FROM resolution_candidates",[snapshot])?;
             }
             drop(rows);
@@ -111,7 +111,7 @@ impl Lookup<'_, '_> {
         Ok(())
     }
 
-    fn python_file_name(&mut self, file: i64, name: &str, depth: usize) -> Result<()> {
+    fn python_file_name(&mut self, file: i64, name: &str, depth: usize, sole: bool) -> Result<()> {
         let Some(target) = crate::application::analysis::resolve::context(
             self.connection,
             file,
@@ -126,7 +126,22 @@ impl Lookup<'_, '_> {
             return Ok(());
         };
         let frame = self.external_scope()?;
-        if self.binding(&target, 0, position, head)?.is_some() {
+        if let Some(binding) = self.binding(&target, 0, position, head)? {
+            if sole
+                && name == head
+                && binding.kind == "import"
+                && let (Some(module), Some(imported)) = (binding.module, binding.imported)
+                && imported != "*"
+                && !imported.is_empty()
+            {
+                self.jump = Some(super::super::paths::Jump {
+                    file,
+                    scope: binding.scope,
+                    module,
+                    imported,
+                });
+                return self.finish_external_scope(frame, true);
+            }
             self.expression(&target, 0, position, name, depth + 1)?;
         } else {
             self.scope_imports(&target, 0, head, depth + 1)?;

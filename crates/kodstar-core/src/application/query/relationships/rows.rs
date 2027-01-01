@@ -9,7 +9,7 @@ use crate::domain::source::SourceSpan;
 use crate::infrastructure::cache::paths::{encoding, path_from_bytes};
 use crate::infrastructure::index::reader::SymbolReader;
 use crate::infrastructure::index::relations::Relation;
-use rusqlite::{Connection, Statement};
+use rusqlite::{Connection, OptionalExtension, Statement};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -70,30 +70,87 @@ impl<'conn> Reader<'conn> {
             self.relations.read(id)?
         };
         let stored = self.fact(relation.fact)?;
-        let expression = if let Some(raw) = stored
-            .expression
-            .strip_prefix("@lisp-symbol:")
-            .or_else(|| stored.expression.strip_prefix("@php-new:"))
-            .or_else(|| stored.expression.strip_prefix("@constructor:"))
-            .or_else(|| stored.expression.strip_prefix("@php-import-type:"))
-            .or_else(|| stored.expression.strip_prefix("@php-import-function:"))
-            .or_else(|| stored.expression.strip_prefix("@php-import-value:"))
-        {
-            raw.to_owned()
+        let expression =
+            if let Some((_, key)) = crate::domain::semantic::Key::split(&stored.expression) {
+                key.to_owned()
+            } else if let Some(raw) = stored
+                .expression
+                .strip_prefix("@lisp-symbol:")
+                .or_else(|| {
+                    stored
+                        .expression
+                        .strip_prefix("@callback:")
+                        .and_then(|s| s.split('#').nth(1))
+                })
+                .or_else(|| stored.expression.strip_prefix("@signal:"))
+                .or_else(|| stored.expression.strip_prefix("@validator:"))
+                .or_else(|| stored.expression.strip_prefix("@island:"))
+                .or_else(|| stored.expression.strip_prefix("@action:"))
+                .or_else(|| stored.expression.strip_prefix("@computed:"))
+                .or_else(|| stored.expression.strip_prefix("@reflect:"))
+                .or_else(|| stored.expression.strip_prefix("@address:"))
+                .or_else(|| {
+                    stored
+                        .expression
+                        .strip_prefix("@getattr:")
+                        .and_then(|s| s.split_once(':'))
+                        .map(|p| p.1)
+                })
+                .or_else(|| stored.expression.strip_prefix("@php-new:"))
+                .or_else(|| stored.expression.strip_prefix("@constructor:"))
+                .or_else(|| stored.expression.strip_prefix("@php-import-type:"))
+                .or_else(|| stored.expression.strip_prefix("@php-import-function:"))
+                .or_else(|| stored.expression.strip_prefix("@php-import-value:"))
+            {
+                raw.to_owned()
+            } else if let Some(raw) = stored
+                .expression
+                .strip_prefix("@injected:")
+                .or_else(|| stored.expression.strip_prefix("@implicit:"))
+                && let Some((field, rest)) = raw.split_once('#')
+                && let Some((method, _)) = rest.split_once('#')
+            {
+                format!("{field}.{method}")
+            } else {
+                crate::domain::resolve::java::display(&stored.expression).into_owned()
+            };
+        // The sparse side table has no cost for ordinary (non-macro) edges.
+        let macro_effect = if expression.starts_with("@native-macro:") {
+            self.connection
+                .prepare_cached("SELECT payload FROM macro_effects WHERE fact=?1")?
+                .query_row([relation.fact], |r| r.get::<_, String>(0))
+                .optional()?
+                .map(|text| {
+                    serde_json::from_str(&text)
+                        .map_err(|e| crate::Error::caused_by("read native macro effect", e))
+                })
+                .transpose()?
         } else {
-            crate::domain::resolve::java::display(&stored.expression).into_owned()
+            None
+        };
+        let source = self.symbols.read(relation.source)?;
+        let target = relation
+            .target
+            .map(|id| self.symbols.read(id))
+            .transpose()?;
+        let expression = if expression.starts_with("@local:")
+            && stored.relation != "contains"
+            && let Some(symbol) = &target
+        {
+            symbol.name.clone()
+        } else {
+            expression
         };
         Ok(Relationship {
-            source: self.symbols.read(relation.source)?,
-            target: relation
-                .target
-                .map(|target| self.symbols.read(target))
-                .transpose()?,
+            macro_effect,
+            source,
+            target,
             external: relation.external,
             relation: stored.relation.clone(),
             expression,
             direction,
             resolution: relation.state.as_str().to_owned(),
+            path_evidence: None,
             rule: self.relations.text(relation.rule)?,
             reason: relation
                 .reason

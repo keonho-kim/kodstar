@@ -27,6 +27,29 @@ impl Extractor<'_> {
         {
             return self.field_definition(name, ty, context.owner, context);
         }
+        // Keep the lexical alias for local calls. At the module boundary
+        // an exported member value also has a navigable declaration of its own.
+        if matches!(
+            self.language,
+            crate::Language::JavaScript | crate::Language::TypeScript
+        ) && context.owner == 0
+            && context.scope == 0
+            && node.kind() == "variable_declarator"
+            && !node.has_error()
+            && node
+                .child_by_field_name("value")
+                .is_some_and(|n| n.kind() == "member_expression")
+            && let Some(decl) = node.parent()
+            && decl.kind() == "lexical_declaration"
+            && super::javascript::imports::keyword(decl, "const")
+            && super::javascript::imports::exported(decl)
+            && let Some(name) = node
+                .child_by_field_name("name")
+                .filter(|n| n.kind() == "identifier")
+        {
+            self.field_symbol(name, 0, context)?;
+            return Ok(());
+        }
         let Some(owner) = context.type_owner else {
             return Ok(());
         };
@@ -121,6 +144,25 @@ impl Extractor<'_> {
         owner: u32,
         context: &Context,
     ) -> Result<()> {
+        let (local_id, spelling) = self.field_symbol(name, owner, context)?;
+        let type_name = Some(self.type_text(ty)?);
+        (self.emit)(Fact::Binding(Binding {
+            scope: owner,
+            name: spelling,
+            target: Some(local_id),
+            module: None,
+            imported_name: None,
+            type_name,
+            kind: "field",
+            span: span(name),
+        }))
+    }
+    fn field_symbol(
+        &mut self,
+        name: Node<'_>,
+        owner: u32,
+        context: &Context,
+    ) -> Result<(u32, String)> {
         let local_id = self.allocate()?;
         let spelling = self.bounded_text(text(name, self.source).trim_start_matches('$'))?;
         let qualified_name = context
@@ -149,17 +191,7 @@ impl Extractor<'_> {
             ));
         }
         (self.emit)(fact)?;
-        let type_name = Some(self.type_text(ty)?);
-        (self.emit)(Fact::Binding(Binding {
-            scope: owner,
-            name: spelling,
-            target: Some(local_id),
-            module: None,
-            imported_name: None,
-            type_name,
-            kind: "field",
-            span: span(name),
-        }))
+        Ok((local_id, spelling))
     }
 }
 

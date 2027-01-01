@@ -10,11 +10,13 @@ use crate::infrastructure::index::cached::Sql as Connection;
 use rusqlite::params;
 
 pub(in crate::application::analysis::resolve) mod directives;
+mod expansion;
 mod forward;
 mod headers;
 mod lookup;
 mod members;
 pub(in crate::application::analysis::resolve) mod memo;
+mod proofs;
 mod requirements;
 pub(super) mod sites;
 mod visibility;
@@ -48,20 +50,40 @@ pub(in crate::application::analysis::resolve) fn diagnostics(
     connection: &Connection,
     present: bool,
     index: Option<&directives::Index>,
+    selected: &crate::application::workspace::SelectedProject,
     cancel: &crate::Cancellation,
 ) -> Result<()> {
     connection.cached_execute(
-        "DELETE FROM diagnostics WHERE code='unexpanded_native_macros'",
+        "DELETE FROM diagnostics WHERE code IN ('unexpanded_native_macros','native_macro_model')",
         [],
     )?;
+    connection.cached_execute("DELETE FROM macro_effects", [])?;
     if present {
+        lookup::prepare_aliases(connection)?;
         headers::verify(connection, index, cancel)?;
-        connection.cached_execute("INSERT INTO diagnostics(file_id,code,message)
-            SELECT DISTINCT file_id,'unexpanded_native_macros','Unexpanded macro bodies may change binding and ownership'
-            FROM bindings_rows b WHERE kind=(SELECT id FROM atoms WHERE value='native_macro_context')
-             AND b.id NOT IN (SELECT binding FROM macro_headers)", [])?;
+        expansion::resolve(connection, index, selected, cancel)?;
+        proofs::intervals(connection, cancel)?;
+        connection.cached_execute(
+            "INSERT INTO diagnostics(file_id,code,message,line)
+             SELECT f.file_id,'native_macro_model',
+                printf('%d macro site(s) with a static effect derived from visible headers or definitions. Check macro_effect for the operands and resolution for target certainty.',count(*)),min(f.line)
+             FROM macro_effects m CROSS JOIN facts_rows f ON f.id=m.fact GROUP BY f.file_id",[])?;
+        connection.cached_execute(
+            "WITH pending AS (
+                SELECT b.file_id,b.spelling,b.site, count(*) OVER(PARTITION BY b.file_id) AS sites,
+                  row_number() OVER(PARTITION BY b.file_id ORDER BY b.site,b.id) AS ordinal
+                FROM native_contexts b WHERE b.id NOT IN (SELECT binding FROM macro_headers))
+             INSERT INTO diagnostics(file_id,code,message,line)
+             SELECT p.file_id,'unexpanded_native_macros',
+               printf('%d unexpanded macro site(s) may change binding or ownership. First macro %s',
+                    p.sites,substr(a.value,15,128)),
+               (SELECT min(f.line) FROM facts_rows f WHERE f.file_id=p.file_id
+                    AND f.expression=p.spelling AND f.start_byte=p.site)
+             FROM pending p LEFT JOIN atoms a ON a.id=p.spelling WHERE p.ordinal=1",
+            [],
+        )?;
     }
-    requirements::validate(connection, index, cancel)
+    requirements::validate(connection, index, selected, cancel)
 }
 
 impl Lookup<'_, '_> {
@@ -95,7 +117,7 @@ impl Lookup<'_, '_> {
         &mut self,
         context: &FileContext,
     ) -> Result<()> {
-        if matches!(self.rule, "native_macro_definition")
+        if matches!(self.rule, "native_macro_definition" | "guarded_macro_alias")
             || self.candidate_only
             || !matches!(context.language, Language::C | Language::Cpp)
         {
@@ -129,16 +151,12 @@ impl Lookup<'_, '_> {
     }
 }
 
+// Intervals are disjoint half-open ranges. Only the immediately preceding
+// start can contain the point, even in a file with thousands of macros.
 const AFFECTED: &str = r#"SELECT EXISTS(
-    SELECT 1 FROM facts_rows u CROSS JOIN bindings_rows b ON b.file_id=?2 AND b.scope_id=0
-    WHERE u.id=?1 AND b.name_key=(SELECT id FROM atoms WHERE value='<native-macro-context>')
-      AND b.kind=(SELECT id FROM atoms WHERE value='native_macro_context')
-      AND u.start_byte>=b.start_byte AND u.start_byte<b.end_byte
-      AND b.id NOT IN (SELECT binding FROM macro_headers))
+    SELECT 1 FROM facts_rows u WHERE u.id=?1 AND u.start_byte<(
+        SELECT last FROM macro_intervals WHERE file=?2 AND first<=u.start_byte ORDER BY first DESC LIMIT 1))
  OR EXISTS(
     SELECT 1 FROM resolution_candidates c CROSS JOIN symbols_rows t ON t.id=c.id
-    CROSS JOIN bindings_rows b ON b.file_id=t.file_id AND b.scope_id=0
-    WHERE b.name_key=(SELECT id FROM atoms WHERE value='<native-macro-context>')
-      AND b.kind=(SELECT id FROM atoms WHERE value='native_macro_context')
-      AND t.start_byte>=b.start_byte AND t.start_byte<b.end_byte
-      AND b.id NOT IN (SELECT binding FROM macro_headers))"#;
+    WHERE t.start_byte<(
+        SELECT last FROM macro_intervals WHERE file=t.file_id AND first<=t.start_byte ORDER BY first DESC LIMIT 1))"#;

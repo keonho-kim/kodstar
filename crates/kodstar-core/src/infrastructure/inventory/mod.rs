@@ -6,6 +6,7 @@
 pub(crate) mod inputs;
 mod listing;
 pub(crate) mod paths;
+pub(crate) mod probe;
 mod refresh;
 mod source;
 #[cfg(test)]
@@ -16,10 +17,10 @@ use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
 };
-use crate::infrastructure::index;
+use crate::infrastructure::{cache::inspection, index};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{
-    fs::{self, File},
+    fs::File,
     ops::Deref,
     path::{Path, PathBuf},
 };
@@ -31,6 +32,7 @@ const VERSION: u32 = 1;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Snapshot {
+    pub(crate) subset: Option<std::collections::BTreeSet<PathBuf>>,
     database: PathBuf,
     root: PathBuf,
     token: String,
@@ -79,6 +81,14 @@ impl Snapshot {
                 "source inventory changed; refresh the project",
             ));
         }
+        if let Some(paths) = &self.subset {
+            connection.execute_batch("CREATE TEMP TABLE wanted(path BLOB PRIMARY KEY) WITHOUT ROWID;
+               CREATE TEMP VIEW snapshot_files AS SELECT f.* FROM wanted w CROSS JOIN main.snapshot_files f ON f.path=w.path;")?;
+            let mut add = connection.prepare("INSERT INTO wanted VALUES(?1)")?;
+            for path in paths {
+                add.execute([crate::infrastructure::cache::paths::path_bytes(path)])?;
+            }
+        }
         Ok(View { connection, root })
     }
 }
@@ -93,7 +103,9 @@ pub(crate) fn refresh(
 ) -> Result<Snapshot> {
     cancel.check()?;
     let (directory, identity) = source::root(root)?;
-    let mut connection = connect(&cache_dir.join("inventory.sqlite"), true)?;
+    inspection::verify_files(cache_dir, inspection::INVENTORY_FILES)?;
+    let database = cache_dir.join("inventory.sqlite");
+    let mut connection = connect(&database, true)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // Optional listing hints are independent of the v1 file inventory. Bind
     // them to its token so older writers cannot leave a usable stale hint.
@@ -133,7 +145,8 @@ pub(crate) fn refresh(
     cancel.check()?;
     tx.commit()?;
     Ok(Snapshot {
-        database: cache_dir.join("inventory.sqlite"),
+        subset: None,
+        database,
         root: root.to_owned(),
         token,
     })
@@ -149,7 +162,7 @@ impl Documents {
         let meta = directory
             .metadata()
             .map_err(|e| Error::io("inspect project", path, e))?;
-        if crate::infrastructure::installation::directory_identity(&meta)? != identity {
+        if crate::infrastructure::filesystem::directory_identity(&meta)? != identity {
             return Err(Error::operation(
                 "project directory changed while resolving documentation",
             ));
@@ -173,39 +186,15 @@ impl Documents {
 }
 
 fn connect(path: &Path, write: bool) -> Result<Connection> {
-    for name in [
-        "inventory.sqlite",
-        "inventory.sqlite-wal",
-        "inventory.sqlite-shm",
-        "inventory.sqlite-journal",
-    ] {
-        let file = path.with_file_name(name);
-        match fs::symlink_metadata(&file) {
-            Ok(m) if !m.is_file() => {
-                return Err(Error::operation("inventory storage must be a regular file"));
-            }
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Error::io("inspect inventory", &file, e));
-            }
-            _ => {}
-        }
-    }
     let flags = if write {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    // System temp roots can be aliases (e.g. /var on macOS). The cache lease
-    // has already checked its directory; SQLite must still reject file symlinks.
-    let directory = path
-        .parent()
-        .ok_or_else(|| Error::operation("missing inventory directory"))?;
-    let database = directory
-        .canonicalize()
-        .map_err(|e| Error::io("resolve inventory directory", directory, e))?
-        .join("inventory.sqlite");
+    // The writer validates the database family once per snapshot. Workers
+    // open the same canonical database without following symlinks.
     let mut connection =
-        Connection::open_with_flags(database, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
     index::runtime::bind_wait(&mut connection)?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA temp_store=FILE;")?;
     let kib = if write {
@@ -237,7 +226,7 @@ fn connect(path: &Path, write: bool) -> Result<Connection> {
         tx.commit()?;
     } else if (version, app) != (VERSION, APPLICATION) {
         return Err(Error::operation(
-            "incompatible source inventory; run kodstar cache clean",
+            "incompatible source inventory; run kodstar manage cache-clean",
         ));
     }
     Ok(connection)

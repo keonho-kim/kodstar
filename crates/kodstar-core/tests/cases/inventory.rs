@@ -8,13 +8,13 @@ use kodstar_core::*;
 use std::fs;
 
 #[test]
-fn indexing_keeps_the_project_tree_clean_and_ignores_git_control_files() -> TestResult {
+fn indexing_excludes_its_own_storage_and_git_control_files() -> TestResult {
     let p = Project::new()?;
     p.write("main.rs", "fn local() {}")?;
     p.write(".git", "gitdir: ../missing-git-metadata\n")?;
     let report = p.build(false)?;
     assert_eq!(report.coverage.scanned_files, 1);
-    assert!(!p.root.join(".kodstar").exists());
+    assert!(p.root.join(".kodstar/index.sqlite").is_file());
     assert_eq!(fs::read_to_string(p.root.join("main.rs"))?, "fn local() {}");
     Ok(())
 }
@@ -97,11 +97,23 @@ fn cache_cleanup_preserves_project_data_and_refresh_recreates_analysis() -> Test
     project.write(".kodstar/user.rs", "fn private() {}")?;
     let report = project.build(false)?;
     assert_eq!(report.coverage.scanned_files, 1);
-    project.cleanup(CacheRequest::Clean { all: false })?;
-    assert!(!std::path::Path::new(&report.cache).exists());
+    let guarded = project.cleanup(CacheRequest::Clean { all: false })?;
+    assert!(
+        guarded
+            .rows
+            .iter()
+            .any(|r| matches!(r,QueryRow::Cache(e) if e.reason==Some("unknown_data")))
+    );
     assert_eq!(
         fs::read_to_string(project.root.join(".kodstar/user.rs"))?,
         "fn private() {}"
+    );
+    fs::remove_file(project.root.join(".kodstar/user.rs"))?;
+    project.cleanup(CacheRequest::Clean { all: false })?;
+    assert!(
+        !std::path::Path::new(&report.cache)
+            .join("index.sqlite")
+            .exists()
     );
     let mut sink = Collected::default();
     project.engine.query(
@@ -237,7 +249,7 @@ fn saved_graph_queries_isolate_filters_candidates_and_traversal_state() -> TestR
         query: Query::Deps { selector: caller() },
         options: QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             include_external: true,
             relations: vec![RelationKind::Imports],
             ..QueryOptions::default()

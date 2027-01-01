@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import time
 
-from storage import measure_storage, source_results
+from storage import index_path, measure_storage, source_results
 from postings import LOOKUPS, register
 
 
@@ -38,17 +38,15 @@ def binary_digest(path):
     return result.hexdigest()
 
 
-def indexed_results(home):
-    indexes = list((home / ".kodstar").glob("*/index.sqlite"))
-    if len(indexes) != 1:
-        raise RuntimeError("expected exactly one isolated benchmark index")
+def indexed_results(project, home):
+    database_path = index_path(project, home)
     # The owned child has exited and joined all work. No other actor uses this temporary cache.
     # Immutable avoids creating WAL sidecars for this quiescent snapshot only.
     # Never ignore pending WAL pages or use this path against a live application cache.
-    wal = indexes[0].with_name(indexes[0].name + "-wal")
+    wal = database_path.with_name(database_path.name + "-wal")
     if wal.exists() and wal.stat().st_size:
         raise RuntimeError("isolated index has pending WAL pages; snapshot comparison refused")
-    with closing(sqlite3.connect(indexes[0].as_uri() + "?mode=ro&immutable=1", uri=True)) as database:
+    with closing(sqlite3.connect(database_path.as_uri() + "?mode=ro&immutable=1", uri=True)) as database:
         database.execute("PRAGMA cache_size=-1024")
         database.execute("PRAGMA temp_store=FILE")
         register(database)
@@ -87,10 +85,36 @@ def indexed_results(home):
             JOIN symbols s ON s.id=i.symbol_id JOIN symbols c ON c.id=i.canonical_id
             ORDER BY 1,2
         """)
-        return {"inputs_sha256": inputs, "symbols_sha256": symbols,
+        effects = digest(database, """
+            SELECT hex(f.path),s.logical_key,u.start_byte,u.end_byte,u.expression,u.condition,m.payload
+            FROM macro_effects m JOIN facts u ON u.id=m.fact JOIN symbols s ON s.id=u.source_id
+            JOIN files f ON f.id=u.file_id ORDER BY 1,2,3,4,5,6,7
+        """) if database.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='macro_effects'"
+        ).fetchone() else hashlib.sha256().hexdigest()
+        return {"inputs_sha256": inputs, "symbols_sha256": symbols, "macro_effects_sha256": effects,
                 "relationships_sha256": relations, "scopes_sha256": scopes,
                 "bindings_sha256": bindings, "identities_sha256": identities,
                 "lookups_sha256": digest(database, LOOKUPS)}
+
+
+def read_export(output):
+    """Read a complete stream so the agent reply limit never truncates a benchmark."""
+    events = (json.loads(line) for line in output.splitlines())
+    metadata = next(events, {})
+    if metadata.pop("type", None) != "metadata":
+        raise ValueError("missing export metadata")
+    rows = []
+    for event in events:
+        kind = event.pop("type", None)
+        if kind == "summary":
+            if next(events, None) is not None or len(rows) != event["result_count"]:
+                raise ValueError("inconsistent export summary")
+            return {**metadata, "results": rows, **event}
+        if kind != "result":
+            raise ValueError("unknown export event")
+        rows.append(event)
+    raise ValueError("missing export summary")
 
 
 def measure(binary, project, home, arguments):
@@ -103,14 +127,14 @@ def measure(binary, project, home, arguments):
     elapsed = time.perf_counter() - start
     if result.returncode:
         raise RuntimeError(result.stderr.decode("utf-8", errors="replace"))
-    output = json.loads(result.stdout)
+    output = read_export(result.stdout)
     if not output["complete"] or output["truncated"]:
         raise RuntimeError("benchmark result was incomplete")
     resident = re.search(rb"(\d+)\s+maximum resident set size", result.stderr)
     if resident is None:
         raise RuntimeError("macOS time did not report maximum RSS")
     return {"seconds": elapsed, "rss_bytes": int(resident[1]), "coverage": output["coverage"],
-            **measure_storage(home)}
+            **measure_storage(project, home)}
 
 
 def prepare_mutations(project):
@@ -138,8 +162,8 @@ def mutation_runs(binary, project, home, common, fixture):
             (directory / "added.go").write_text("package kodstar_benchmark\nfunc KodstarBenchAdded() {}\n")
         else:
             (directory / "added.go").unlink()
-        result = measure(binary, project, home, ["symbols", str(directory / "benchmark.go"), *common])
-        result["indexed_results"] = indexed_results(home)
+        result = measure(binary, project, home, ["search", "inspect", str(directory / "benchmark.go"), *common])
+        result["indexed_results"] = indexed_results(project, home)
         result["source_results"] = source_results(project)
         yield name, result
 
@@ -166,10 +190,10 @@ def edit_run(binary, project, home, common, filename, suffix=b"\n", replacement=
         with source.open("ab") as stream:
             stream.write(suffix)
     results = {}
-    for mode, arguments in [("incremental", ["symbols", filename, "--all", *common]),
+    for mode, arguments in [("incremental", ["search", "inspect", filename, "--all", *common]),
                             ("full", ["init", "--yes", "--full", *common])]:
         result = measure(binary, project, home, arguments)
-        result["indexed_results"] = indexed_results(home)
+        result["indexed_results"] = indexed_results(project, home)
         result["source_results"] = source_results(project)
         results[mode] = result
     if semantic_result(results["incremental"]) != semantic_result(results["full"]):
@@ -244,13 +268,13 @@ def main():
                     shutil.copytree(project, working, symlinks=True,
                                     ignore=shutil.ignore_patterns(".kodstar"))
                     fixture = prepare_mutations(working) if args.mutations else None
-                    common = ["--root", str(working), "--jobs", str(args.jobs), "--memory-budget", "128MiB", "--format", "json"]
+                    common = ["--root", str(working), "--jobs", str(args.jobs), "--memory-budget", "128MiB", "--format", "jsonl"]
                     run = {"label": label, "repeat": repeat}
                     run["init"] = measure(binary.resolve(strict=True), working, home, ["init", "--yes", *common])
                     for mode, extra in [("synchronize", []), ("readonly", ["--no-refresh"])]:
                         run[mode] = measure(binary.resolve(strict=True), working, home,
-                                            ["symbols", args.file, "--all", *common, *extra])
-                    run["indexed_results"] = indexed_results(home)
+                                            ["search", "inspect", args.file, "--all", *common, *extra])
+                    run["indexed_results"] = indexed_results(working, home)
                     run["source_results"] = source_results(working)
                     compared = {**run["indexed_results"], **run["source_results"]}
                     if args.lookup_contract_change:

@@ -1,5 +1,5 @@
 {
-  "reason": "Preserve member/constructor boundaries, soft context identifiers, suspend lambdas and guarded when branches.",
+  "reason": "Recognize soft identifiers, destructuring, context types, annotated constructors and accessors, nullable callable references and DSL calls. Match whole identifier tokens before deciding newline continuation. Support contextual open, property assignment and script imports after a preamble.",
   "replacements": [
     {
       "before": "repeat(seq($.class_member_declaration, $._class_member_semi))",
@@ -82,6 +82,192 @@
       "file": "src/scanner.c",
       "before": "                        // skip until the closing parenthesis\n                        while (lexer->lookahead != ')' && !lexer->eof(lexer)) {",
       "after": "                        skip(lexer);\n                        while (iswspace(lexer->lookahead)) skip(lexer);\n                        // An empty call is an identifier use, never a setter parameter.\n                        if (lexer->lookahead == ')') return true;\n                        // skip until the closing parenthesis\n                        while (lexer->lookahead != ')' && !lexer->eof(lexer)) {",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n  conflicts: $ => [\n    [$.context_parameters, $._reserved_identifier],\n    [$.if_expression, $.parenthesized_expression],\n",
+      "after": "\n  conflicts: $ => [\n    [$.parameter, $.variable_declaration],\n    [$.parenthesized_type],\n    [$.variable_declaration, $._simple_user_type, $.primary_expression],\n    [$.variable_declaration, $.primary_expression],\n    [$.variable_declaration, $._simple_user_type],\n    [$.suspend_lambda, $._reserved_identifier],\n    [$.type_modifiers, $._reserved_identifier],\n    [$.function_modifier, $.type_modifiers, $._reserved_identifier],\n    [$.secondary_constructor, $._reserved_identifier],\n    [$.type, $._receiver_type, $._reserved_identifier],\n    [$.type, $._reserved_identifier],\n    [$._receiver_type, $._reserved_identifier],\n    [$.modifiers, $.type_modifiers],\n    [$.context_parameters, $._reserved_identifier],\n    [$.if_expression, $.parenthesized_expression],\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    '$',\n    $._primary_constructor_semi,\n  ],\n\n",
+      "after": "    '$',\n    $._primary_constructor_semi,\n    $._accessor_semi,\n  ],\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        $._unescaped_annotation,\n      ),\n      $._semi,\n\n    ),\n\n",
+      "after": "        $._unescaped_annotation,\n      ),\n      optional($._semi),\n    ),\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    constructor_delegation_call: $ => seq(choice('this', 'super'), $.value_arguments),\n\n    type_parameters: $ => seq('<', commaSep1($.type_parameter), '>'),\n\n    type_parameter: $ => seq(\n",
+      "after": "    constructor_delegation_call: $ => seq(choice('this', 'super'), $.value_arguments),\n\n    type_parameters: $ => seq('<', commaSep1($.type_parameter), optional(','), '>'),\n\n    type_parameter: $ => seq(\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    )),\n\n    variable_declaration: $ => prec(1, seq(\n      repeat($.annotation),\n      $._identifier,\n",
+      "after": "    )),\n\n    variable_declaration: $ => prec.dynamic(1, seq(\n      repeat($.annotation),\n      $._identifier,\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    )),\n\n    multi_variable_declaration: $ => seq(\n      '(',\n      optionalCommaSep1($.variable_declaration),\n      ')',\n    ),\n\n",
+      "after": "    )),\n\n    multi_variable_declaration: $ => choice(\n      seq('(', optionalCommaSep1($.variable_declaration), ')'),\n      seq('[', commaSep1($.variable_declaration), optional(','), ']'),\n    ),\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    getter: $ => prec.right(seq(\n      optional($.modifiers),\n      'get',\n",
+      "after": "\n    getter: $ => prec.right(seq(\n      optional($._accessor_semi),\n      optional($.modifiers),\n      'get',\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    setter: $ => prec.right(seq(\n      optional($.modifiers),\n      'set',\n",
+      "after": "\n    setter: $ => prec.right(seq(\n      optional($._accessor_semi),\n      optional($.modifiers),\n      'set',\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    enum_entry: $ => seq(\n      optional($.modifiers),\n      $.identifier,\n      optional($.value_arguments),\n      optional($.class_body),\n",
+      "after": "    enum_entry: $ => seq(\n      optional($.modifiers),\n      $._identifier,\n      optional($.value_arguments),\n      optional($.class_body),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      $.while_statement,\n      $.do_while_statement,\n      $.expression,\n    ),\n\n    context_parameters: $ => seq(\n",
+      "after": "      $.while_statement,\n      $.do_while_statement,\n      $.destructuring_statement,\n      $.expression,\n    ),\n\n    destructuring_statement: $ => seq('(', commaSep1(seq(choice('val', 'var'), $.variable_declaration, optional(seq('=', $._identifier)))), optional(','), ')', '=', $.expression),\n\n    context_parameters: $ => seq(\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    type_modifiers: $ => prec.right(\n      repeat1(choice($.annotation, 'suspend')),\n    ),\n\n",
+      "after": "\n    type_modifiers: $ => prec.right(\n      repeat1(choice($.annotation, 'suspend', $.context_parameters)),\n    ),\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "\n    use_site_target: _ => seq(\n      choice('field', 'property', 'get', 'set', 'receiver', 'param', 'setparam', 'delegate'),\n      ':',\n    ),\n",
+      "after": "\n    use_site_target: _ => seq(\n      choice('all', 'field', 'property', 'get', 'set', 'receiver', 'param', 'setparam', 'delegate'),\n      ':',\n    ),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    ),\n\n    parenthesized_type: $ => seq('(', $.type, ')'),\n\n    assignment: $ => seq(\n",
+      "after": "    ),\n\n    parenthesized_type: $ => seq(optional($.type_modifiers), '(', $.type, ')'),\n\n    assignment: $ => seq(\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "          optional(seq('if', $.expression)),\n        ),\n        'else',\n      ),\n      '->',\n",
+      "after": "          optional(seq('if', $.expression)),\n        ),\n        seq('else', optional(seq('if', $.expression))),\n      ),\n      '->',\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    callable_reference: $ => seq(\n      optional($._receiver_type),\n      '::',\n      choice($.identifier, 'class'),\n    ),\n",
+      "after": "    callable_reference: $ => seq(\n      optional($._receiver_type),\n      choice('::', token('?::')),\n      choice($.identifier, 'class'),\n    ),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        $.interpolation,\n      )),\n      choice('\"\"\"', '\"\"\"\"'),\n    ),\n\n",
+      "after": "        $.interpolation,\n      )),\n      choice('\"\"\"', '\"\"\"\"', '\"\"\"\"\"'),\n    ),\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    _reserved_identifier: $ => prec.dynamic(1, alias(\n      choice(\n        'actual',\n        'annotation',\n",
+      "after": "    _reserved_identifier: $ => prec.dynamic(1, alias(\n      choice(\n        'dynamic',\n        'suspend',\n        'actual',\n        'annotation',\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "    DOLLAR,\n    PRIMARY_CONSTRUCTOR_SEMI,\n};\n\n",
+      "after": "    DOLLAR,\n    PRIMARY_CONSTRUCTOR_SEMI,\n    ACCESSOR_SEMI,\n};\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "}\n\nstatic bool annotated_primary_constructor(TSLexer *lexer) {\n    for (unsigned tokens = 0; tokens < 512 && !lexer->eof(lexer); ++tokens) {\n        while (iswspace(lexer->lookahead)) skip(lexer);\n        if (lexer->lookahead == '@') {\n            skip(lexer);\n",
+      "after": "}\n\nstatic bool annotated_member(TSLexer *lexer, bool constructor) {\n    for (unsigned tokens = 0; tokens < 512 && !lexer->eof(lexer); ++tokens) {\n        while (iswspace(lexer->lookahead)) skip(lexer);\n        if (lexer->lookahead == '/') {\n            skip(lexer);\n            if (lexer->lookahead != '/') return false;\n            while (!lexer->eof(lexer) && lexer->lookahead != '\\n') skip(lexer);\n            continue;\n        }\n        if (lexer->lookahead == '@') {\n            skip(lexer);\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "            skip(lexer);\n        }\n        if (!strcmp(word, \"constructor\")) return true;\n        if (strcmp(word, \"internal\") && strcmp(word, \"private\") &&\n            strcmp(word, \"protected\") && strcmp(word, \"public\")) return false;\n",
+      "after": "            skip(lexer);\n        }\n        if (constructor ? !strcmp(word, \"constructor\") : (!strcmp(word, \"get\") || !strcmp(word, \"set\"))) return true;\n        if (strcmp(word, \"internal\") && strcmp(word, \"private\") &&\n            strcmp(word, \"protected\") && strcmp(word, \"public\")) return false;\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "    _switch:\n        switch (lexer->lookahead) {\n            case ',':\n            case '.':\n            case ':':\n            case '*':\n            case '%':\n",
+      "after": "    _switch:\n        switch (lexer->lookahead) {\n            case ':':\n                skip(lexer);\n                return lexer->lookahead == ':';\n            case ',':\n            case '.':\n            case '*':\n            case '%':\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "                                  (const char[16][16]){\"public\", \"private\", \"protected\", \"internal\", \"abstract\",\n                                                       \"final\", \"open\", \"override\", \"lateinit\", \"vararg\", \"noinline\",\n                                                       \"crossinline\", \"external\", \"suspend\", \"inline\"},\n                                  scanned_word, NULL)) {\n                    memset(scanned_word, 0, MAX_WORD_SIZE);\n",
+      "after": "                                  (const char[16][16]){\"public\", \"private\", \"protected\", \"internal\", \"abstract\",\n                                                       \"final\", \"open\", \"override\", \"lateinit\", \"vararg\", \"noinline\",\n                                                       \"crossinline\", \"external\", \"suspend\", \"inline\", \"actual\"},\n                                  scanned_word, NULL)) {\n                    memset(scanned_word, 0, MAX_WORD_SIZE);\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "                }\n                // If `get` was found and the keyword is not valid, return a semi since it's being used as an identifier\n                else if (index == 3 && (!valid_symbols[GET] || lexer->lookahead == '[')) {\n                    return true;\n                }\n                // If `set` was found and the keyword is not valid, return a semi since it's being used as an identifier\n",
+      "after": "                }\n                // If `get` was found and the keyword is not valid, return a semi since it's being used as an identifier\n                else if (index == 3) {\n                    if (!valid_symbols[GET] || lexer->lookahead == '[' || lexer->lookahead == '.') return true;\n                    while (iswspace(lexer->lookahead)) skip(lexer);\n                    if (lexer->lookahead == '{') return true;\n                    if (lexer->lookahead == '(') {\n                        skip(lexer);\n                        while (iswspace(lexer->lookahead)) skip(lexer);\n                        // An accessor has no arguments. A DSL call starts a new statement.\n                        if (lexer->lookahead != ')') return true;\n                    }\n                }\n                // If `set` was found and the keyword is not valid, return a semi since it's being used as an identifier\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "                        // skip until the closing parenthesis\n                        while (lexer->lookahead != ')' && !lexer->eof(lexer)) {\n                            skip(lexer);\n                        }\n                        skip(lexer);\n\n",
+      "after": "                        // skip until the closing parenthesis\n                        while (lexer->lookahead != ')' && !lexer->eof(lexer)) {\n                            if (lexer->lookahead == ',' || lexer->lookahead == '(') return true;\n                            skip(lexer);\n                        }\n                        if (lexer->eof(lexer)) return true;\n                        skip(lexer);\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "            case '@':\n                if (valid_symbols[PRIMARY_CONSTRUCTOR_SEMI]) {\n                    if (annotated_primary_constructor(lexer)) lexer->result_symbol = PRIMARY_CONSTRUCTOR_SEMI;\n                    return true;\n                }\n                if (valid_symbols[CONSTRUCTOR]) {\n                    while (!iswspace(lexer->lookahead)) {\n                        skip(lexer);\n                    }\n                    while (iswspace(lexer->lookahead)) {\n                        skip(lexer);\n                    }\n                    char ctor[12] = \"constructor\";\n                    for (uint8_t i = 0; i < 11; i++) {\n                        if (lexer->lookahead != ctor[i]) {\n                            return true;\n                        }\n                        skip(lexer);\n                    }\n                    return false;\n                }\n                if (valid_symbols[GET] || valid_symbols[SET]) {\n                    bool saw_paren = false;\n                    while ((saw_paren ? lexer->lookahead != '\\n' : !iswspace(lexer->lookahead))) {\n                        skip(lexer);\n                        if (lexer->lookahead == '(') {\n                            saw_paren = true;\n                        }\n                        if (lexer->lookahead == ')') {\n                            saw_paren = false;\n                        }\n                    }\n                    while (iswspace(lexer->lookahead)) {\n                        skip(lexer);\n                    }\n                    if (lexer->lookahead == '/') {\n                        return true;\n                    }\n                    goto _switch;\n                }\n                return true;\n\n",
+      "after": "            case '@':\n                if (valid_symbols[PRIMARY_CONSTRUCTOR_SEMI]) {\n                    if (annotated_member(lexer, true)) lexer->result_symbol = PRIMARY_CONSTRUCTOR_SEMI;\n                    return true;\n                }\n                if (valid_symbols[ACCESSOR_SEMI]) {\n                    if (annotated_member(lexer, false)) lexer->result_symbol = ACCESSOR_SEMI;\n                    return true;\n                }\n                if (valid_symbols[CONSTRUCTOR]) return !annotated_member(lexer, true);\n                return true;\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "if (!iswalpha(lexer->lookahead)) {",
+      "after": "if (!iswalnum(lexer->lookahead) && lexer->lookahead != '_') {",
+      "occurrences": 1
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "return !iswalnum(lexer->lookahead);",
+      "after": "return !iswalnum(lexer->lookahead) && lexer->lookahead != '_';",
+      "occurrences": 2
+    },
+    {
+      "file": "src/scanner.c",
+      "before": "                // If `set` was found",
+      "after": "                else if (index == 4 && valid_symbols[SET] && iswspace(lexer->lookahead)) {\n                    while (iswspace(lexer->lookahead)) skip(lexer);\n                    if (lexer->lookahead == '=') return true;\n                }\n                // If `set` was found",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        'inner',\n        'get',",
+      "after": "        'inner',\n        'open',\n        'get',",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "    [$.class_modifier, $._reserved_identifier],",
+      "after": "    [$.inheritance_modifier, $._reserved_identifier],\n    [$.class_modifier, $._reserved_identifier],",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "      repeat(seq($.statement, $._semi)),\n    ),\n\n    file_annotation:",
+      "after": "      repeat(seq($.statement, $._semi, repeat($.import))),\n    ),\n\n    file_annotation:",
       "occurrences": 1
     }
   ]

@@ -15,7 +15,32 @@ impl Imports<'_> {
         separator: char,
     ) -> Result<()> {
         let mut raw = text(node, self.source).trim().trim_end_matches(';').trim();
-        for keyword in ["import ", "using ", "use ", "static "] {
+        let mut children = node.walk();
+        if node.kind() == "import_declaration"
+            && node.children(&mut children).any(|n| n.kind() == "module")
+            && let Some(module) = node.named_child(0)
+        {
+            // A Java module import introduces no local binding for the
+            // module's last path component.
+            return self.bind("", text(module, self.source), None, span(node));
+        }
+        if node.kind() == "using_directive"
+            && !node
+                .children(&mut children)
+                .any(|n| matches!(n.kind(), "static" | "="))
+            && let Some(namespace) = node.named_children(&mut children).find(|n| !n.is_extra())
+        {
+            // A qualified namespace imports all its types. Splitting at the
+            // last dot incorrectly turns it into an alias for a single type.
+            let name = text(namespace, self.source).trim();
+            return self.bind(
+                "*",
+                name.strip_prefix("global::").unwrap_or(name),
+                Some("*"),
+                span(node),
+            );
+        }
+        for keyword in ["global ", "import ", "using ", "use ", "static "] {
             raw = raw.strip_prefix(keyword).unwrap_or(raw).trim();
         }
         let (raw, alias) = raw

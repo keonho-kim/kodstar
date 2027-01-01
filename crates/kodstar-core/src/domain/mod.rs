@@ -8,12 +8,15 @@
 pub(crate) mod cancellation;
 pub(crate) mod diagnostics;
 pub(crate) mod facts;
+pub(crate) mod graph;
 pub(crate) mod languages;
+pub(crate) mod program;
 
 pub(crate) mod query;
 pub(crate) mod relations;
 pub(crate) mod resolve;
 pub(crate) mod results;
+pub(crate) mod semantic;
 pub(crate) mod source;
 pub(crate) mod symbols;
 pub(crate) mod web;

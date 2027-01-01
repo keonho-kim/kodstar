@@ -106,7 +106,15 @@ pub(in crate::application::query) fn run(
         insert.execute([id])?;
     }
     select_context(connection, options, settings.memory_budget / 256, summary)?;
-    relationships::stream_relationships(connection, options.sites, limit, cancel, sink, summary)
+    relationships::stream_relationships(
+        connection,
+        options.sites,
+        false,
+        limit,
+        cancel,
+        sink,
+        summary,
+    )
 }
 
 fn select_context(

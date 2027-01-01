@@ -26,6 +26,9 @@ impl Extractor<'_> {
         context: &Context,
         parent: Option<Node<'_>>,
     ) -> Result<()> {
+        if self.framework.enabled && node.is_named() && !node.is_extra() {
+            self.framework_syntax(node, node_kind, context)?;
+        }
         self.documentation_references(node, node_kind, context)?;
         let module_call = matches!(self.language, Language::JavaScript | Language::TypeScript)
             && crate::infrastructure::parse::javascript::imports::dynamic_import(node);
@@ -51,7 +54,13 @@ impl Extractor<'_> {
         {
             let callee = self.callee(node);
             if let Some(callee) = callee {
-                let mut expression = self.call_text(node, callee)?;
+                self.contract_call(node, callee, context)?;
+                let mut expression =
+                    if let Some(target) = self.indirect_target(node, callee, context)? {
+                        target
+                    } else {
+                        self.call_text(node, callee)?
+                    };
                 if self.language == Language::Rust && node_kind == "macro_invocation" {
                     expression.push('!');
                 }
@@ -115,7 +124,12 @@ impl Extractor<'_> {
                     if self.language == Language::Cpp {
                         self.cpp_arguments(node, callee, context)?;
                     }
-                    self.usage(context, expression, relation, span(callee))?;
+                    self.usage(
+                        context,
+                        expression,
+                        relation,
+                        span(super::call_expressions::site(callee)),
+                    )?;
                 }
             }
         }

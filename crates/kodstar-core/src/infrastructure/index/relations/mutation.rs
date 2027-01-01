@@ -44,7 +44,7 @@ pub(crate) fn clear_bodies(c: &Connection, file: i64, exact: bool) -> Result<()>
         format!("SELECT id FROM body_removed_facts WHERE id IN ({slots})")
     } else {
         format!(
-            "SELECT id FROM facts WHERE id IN ({slots}) AND relation IN ('calls','references','dispatch_candidate')"
+            "SELECT id FROM facts WHERE id IN ({slots}) AND relation IN ('calls','references','indirect_call','dispatch_candidate')"
         )
     };
     let mut selected = c.prepare(&selected)?;

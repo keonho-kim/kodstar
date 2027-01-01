@@ -4,13 +4,14 @@
 // Related: crates/kodstar-core/src/infrastructure/index/facts.rs, crates/kodstar-core/src/infrastructure/index/atoms/mod.rs.
 
 use crate::domain::{languages::Language, relations::RelationKind};
-use rusqlite::{Connection, OptionalExtension, Result, Statement};
+use rusqlite::{Connection, Result, Statement};
 use smol_str::SmolStr;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 type Slot = Option<(SmolStr, i64)>;
 
 pub(crate) struct Writer<'a> {
+    connection: &'a Connection,
     find: Statement<'a>,
     insert: Statement<'a>,
     slots: Box<[Slot]>,
@@ -23,8 +24,10 @@ impl<'a> Writer<'a> {
         let limit =
             (c.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)? as usize / 32).min(65536);
         Ok(Self {
+            connection: c,
             find: c.prepare("SELECT id FROM atoms WHERE value=?1")?,
-            insert: c.prepare("INSERT INTO atoms(value) VALUES(?1)")?,
+            insert: c
+                .prepare("INSERT INTO atoms(value) VALUES(?1) ON CONFLICT(value) DO NOTHING")?,
             languages: [None; Language::ALL.len()],
             relations: [None; RelationKind::ALL.len()],
             slots: vec![None; limit / size_of::<Slot>()].into_boxed_slice(),
@@ -50,15 +53,14 @@ impl<'a> Writer<'a> {
         {
             return Ok(*id);
         }
-        let found = self.find.query_row([value], |r| r.get(0)).optional();
-        self.find.clear_bindings();
-        let id = match found? {
-            Some(id) => id,
-            None => {
-                let result = self.insert.insert([value]);
-                self.insert.clear_bindings();
-                result?
-            }
+        let inserted = self.insert.execute([value]);
+        self.insert.clear_bindings();
+        let id = if inserted? == 1 {
+            self.connection.last_insert_rowid()
+        } else {
+            let found = self.find.query_row([value], |r| r.get(0));
+            self.find.clear_bindings();
+            found?
         };
         if let Some(i) = slot {
             self.slots[i] = Some((SmolStr::new_inline(value), id));

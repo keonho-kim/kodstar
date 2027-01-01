@@ -71,7 +71,8 @@ impl Tracker {
                 if let Some(span) = original {
                     set_span(fact, self.source.original(span));
                 }
-                self.fingerprint.push(language, fact);
+                // Native files never use insertion reuse.
+                self.fingerprint.push(language, fact, &[]);
                 if let Some(span) = original {
                     set_span(fact, span);
                 }
@@ -126,6 +127,7 @@ impl Tracker {
                 }
                 true
             }
+            Fact::Program { owner, .. } => self.declarations.contains(owner),
             Fact::Scope(s) => {
                 self.scopes.push(s.local_id);
                 true
@@ -139,7 +141,8 @@ impl Tracker {
                 {
                     self.scala_objects.push(id);
                 }
-                if b.kind.starts_with("hono_")
+                if b.kind == crate::domain::semantic::PROVIDER
+                    || b.kind.starts_with("hono_")
                     || b.kind.starts_with("http_")
                     || b.kind.starts_with("htmx_")
                 {

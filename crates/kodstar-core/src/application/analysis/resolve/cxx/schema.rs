@@ -32,11 +32,16 @@ pub(in crate::application::analysis::resolve) fn create(c: &Connection) -> Resul
         CREATE TEMP TABLE IF NOT EXISTS cxx_inline_owners(
             file INTEGER PRIMARY KEY,owner INTEGER,position INTEGER,uncertain INTEGER);
         CREATE TEMP TABLE IF NOT EXISTS cpp_namespace_spans(
-            file INTEGER PRIMARY KEY,first INTEGER,last INTEGER,digest TEXT);
+            file INTEGER,first INTEGER,last INTEGER,digest TEXT,PRIMARY KEY(file,first,last,digest));
          CREATE INDEX IF NOT EXISTS cpp_namespace_hash ON cpp_namespace_spans(digest);
          CREATE TEMP TABLE IF NOT EXISTS cpp_namespace_tokens(
             digest TEXT PRIMARY KEY,key INTEGER) WITHOUT ROWID;
-        CREATE TEMP TABLE IF NOT EXISTS macro_headers(binding INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE IF NOT EXISTS macro_intervals(
+            file INTEGER,first INTEGER,last INTEGER NOT NULL,PRIMARY KEY(file,first)) WITHOUT ROWID;
+        CREATE TEMP TABLE IF NOT EXISTS macro_headers(binding INTEGER PRIMARY KEY,restricted INTEGER NOT NULL DEFAULT 0);
+        CREATE TEMP TABLE IF NOT EXISTS macro_aliases(id INTEGER PRIMARY KEY,file INTEGER,guarded INTEGER,direct INTEGER,until_site INTEGER);
+        CREATE TEMP TABLE IF NOT EXISTS macro_expansions(
+            fact INTEGER,target INTEGER,conditional INTEGER NOT NULL,operand INTEGER NOT NULL,PRIMARY KEY(fact,target)) WITHOUT ROWID;
         CREATE TEMP TABLE IF NOT EXISTS macro_sites(
             file INTEGER, scope INTEGER, site INTEGER, last INTEGER, name INTEGER, arity INTEGER, external INTEGER NOT NULL,
             PRIMARY KEY(file,scope,site,last,name)) WITHOUT ROWID;
@@ -58,7 +63,10 @@ pub(in crate::application::analysis::resolve) const SHARED: &[(&str, &str)] = &[
         "file,scope,module,site,conditional,target,inferred,ordinal",
     ),
     ("cpp_namespace_spans", "file,first,last,digest"),
-    ("macro_headers", "binding"),
+    ("macro_intervals", "file,first,last"),
+    ("macro_headers", "binding,restricted"),
+    ("macro_aliases", "id,file,guarded,direct,until_site"),
+    ("macro_expansions", "fact,target,conditional,operand"),
     ("macro_sites", "file,scope,site,last,name,arity,external"),
     ("macro_callees", "hash,name"),
 ];

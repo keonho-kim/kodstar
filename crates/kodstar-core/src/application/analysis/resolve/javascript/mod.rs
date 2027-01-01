@@ -4,6 +4,7 @@
 // Related: crates/kodstar-core/src/application/analysis/resolve/javascript/configurations.rs, crates/kodstar-core/src/application/analysis/resolve/indexed_paths.rs.
 
 pub(super) mod configurations;
+pub(super) mod exports;
 pub(super) mod packages;
 pub(super) mod targets;
 pub(super) mod workspaces;
@@ -42,11 +43,6 @@ impl Lookup<'_, '_> {
         };
         self.load_javascript_configuration(root, root, 0)?;
         let incomplete: bool = self.connection.cached_row("SELECT EXISTS(SELECT 1 FROM resolution_configuration_seen s JOIN diagnostics d ON d.file_id=s.id WHERE s.root=?1 AND d.code IN ('configuration_incomplete','external_configuration'))", [root], |r| r.get(0))?;
-        if incomplete {
-            self.dependency("configuration", &root.to_string(), false)?;
-            self.reason = Some("configuration dependency is unavailable");
-            return Ok(true);
-        }
         let mut best: Option<(String, i64, u8, usize)> = None;
         let mut patterns=self.connection.cached_prepare("SELECT pattern,configuration FROM resolution_path_patterns WHERE root=?1 ORDER BY rowid")?;
         let records = patterns.query_map([root], |r| {
@@ -54,6 +50,9 @@ impl Lookup<'_, '_> {
         })?;
         for record in records {
             let (pattern, configuration) = record?;
+            if incomplete && configuration != root {
+                continue;
+            }
             let Some(found) = match_pattern(raw, &pattern) else {
                 continue;
             };
@@ -63,6 +62,24 @@ impl Lookup<'_, '_> {
             {
                 best = Some((pattern, configuration, found.rank, found.prefix));
             }
+        }
+        // A child that fixes both baseUrl and paths has enough evidence
+        // for its own patterns even when a parent is unavailable. Never
+        // guess an inherited base or fall through to package lookup.
+        if incomplete
+            && (best.is_none()
+                || !self.connection.cached_row(
+                    "SELECT EXISTS(SELECT 1 FROM bindings WHERE file_id=?1 AND kind='base_url')",
+                    [root],
+                    |r| r.get::<_, bool>(0),
+                )?)
+        {
+            self.dependency("configuration", &root.to_string(), false)?;
+            self.reason = Some("configuration dependency is unavailable");
+            if best.is_none() {
+                return self.partial_package_path(context, root, raw, depth);
+            }
+            return Ok(true);
         }
         self.dependency("configuration", &root.to_string(), best.is_some())?;
         if let Some((pattern, configuration, _, _)) = best {

@@ -86,7 +86,9 @@ impl Lookup<'_, '_> {
         } else {
             receiver
         };
-        let result = self.binding(context, scope, position, receiver);
+        let result = self
+            .follow_name(context, scope, position, receiver)
+            .map(|path| path.and_then(|p| p.binding));
         self.namespace = previous;
         result
     }

@@ -1,4 +1,4 @@
-// Purpose: 원본 바이트 위치와 손실 없는 경로 표현 값.
+// Purpose: 프로젝트 소스 경로의 유효 범위와 원본 바이트 위치를 정의한다.
 // Pattern: Simple Module.
 // Usage: 구문 사실·객체·결과가 사용.
 // Related: crates/kodstar-core/src/domain/facts.rs, crates/kodstar-core/src/domain/symbols.rs.
@@ -6,6 +6,37 @@
 //! Original source byte positions. Display columns are byte columns, not character counts.
 
 pub(crate) mod lines;
+
+pub(crate) const PROJECT_STORAGE: &str = ".kodstar";
+
+// macOS volumes commonly accept multiple casings of the same directory.
+// Use the same reserved components for discovery, file reads and MCP.
+pub(crate) fn internal_name(name: &std::ffi::OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    if cfg!(target_os = "macos") {
+        bytes.eq_ignore_ascii_case(b".git")
+            || bytes.eq_ignore_ascii_case(PROJECT_STORAGE.as_bytes())
+    } else {
+        bytes == b".git" || bytes == PROJECT_STORAGE.as_bytes()
+    }
+}
+
+/// Check a nonempty relative path for traversal and reserved directory names.
+/// This lexical check does not replace verification when opening a file.
+pub fn validate_project_path(path: &std::path::Path) -> crate::domain::diagnostics::Result<()> {
+    use std::path::Component;
+    if path.as_os_str().is_empty()
+        || path.components().any(|part| match part {
+            Component::Normal(name) => internal_name(name),
+            _ => true,
+        })
+    {
+        return Err(crate::domain::diagnostics::Error::argument(
+            "expected a project-relative path outside internal storage",
+        ));
+    }
+    Ok(())
+}
 
 #[derive(serde::Serialize, Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct SourceSpan {

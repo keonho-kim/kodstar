@@ -17,9 +17,8 @@ pub(super) fn verify(
 ) -> Result<()> {
     c.cached_execute("DELETE FROM macro_headers", [])?;
     let mut sites = c.cached_prepare(
-        "SELECT id,file_id,module_name,start_byte FROM bindings_rows
-        WHERE kind=(SELECT id FROM atoms WHERE value='native_macro_context')
-          AND module_name IS NOT NULL
+        "SELECT id,file_id,block_key,site FROM native_contexts
+        WHERE block_key IS NOT NULL
           AND EXISTS(SELECT 1 FROM atoms WHERE value='function-header')",
     )?;
     let mut rows = sites.query([])?;
@@ -49,7 +48,7 @@ pub(super) fn verify(
                     .optional()?;
                 match alternative {
                     Some(None) => {
-                        c.cached_execute("INSERT INTO macro_headers VALUES(?1)", [site])?;
+                        c.cached_execute("INSERT INTO macro_headers(binding) VALUES(?1)", [site])?;
                     }
                     Some(Some(alias)) => {
                         let alias = super::visibility::visible(
@@ -73,13 +72,13 @@ pub(super) fn verify(
             _ => {}
         }
     }
-    Ok(())
+    super::proofs::verify(c, index, cancel)
 }
 
 // A conditional direct include can still be mandatory inside the exact
 // same branch or a descendant of it. Outer conditions are appended to
 // the inner ones by the C syntax walker, always as entire conjuncts.
-const VERIFY_HEADER: &str = r#"INSERT INTO macro_headers
+const VERIFY_HEADER: &str = r#"INSERT INTO macro_headers(binding)
  SELECT site.id FROM bindings_rows site CROSS JOIN symbols_rows s
  CROSS JOIN bindings_rows b ON b.file_id=s.file_id AND b.target_local=s.local_id
  WHERE site.id=?1 AND s.id=?2

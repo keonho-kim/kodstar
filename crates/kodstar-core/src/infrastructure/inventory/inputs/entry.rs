@@ -3,7 +3,8 @@
 // Usage: 입력 탐색과 설정 해석이 고정된 읽기 시점에서 사용.
 // Related: crates/kodstar-core/src/infrastructure/inventory/inputs/mod.rs, crates/kodstar-core/src/infrastructure/inventory/source.rs.
 
-use super::super::{View, paths, source};
+use super::super::{View, source};
+use crate::domain::source::validate_project_path;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -33,7 +34,7 @@ impl Entry {
         self.hash
     }
     pub fn has_file(&self, path: &Path) -> Result<bool> {
-        paths::relative(path)?;
+        validate_project_path(path)?;
         Ok(self
             .connection
             .prepare_cached("SELECT EXISTS(SELECT 1 FROM snapshot_files WHERE path=?1)")?

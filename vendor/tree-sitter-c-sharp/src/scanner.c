@@ -308,8 +308,11 @@ static LambdaScanResult scan_lambda_paren_open(TSLexer *lexer) {
 #undef BAIL
 
 bool tree_sitter_c_sharp_external_scanner_scan(void *payload, TSLexer *lexer, const bool *valid_symbols) {
-    if (valid_symbols[DIRECTIVE_END] && (lexer->eof(lexer) || lexer->lookahead == '\n')) {
-        if (!lexer->eof(lexer)) advance(lexer);
+    if (valid_symbols[DIRECTIVE_END] && !valid_symbols[INTERPOLATION_STRING_CONTENT]) {
+        while (lexer->lookahead == ' ' || lexer->lookahead == '\t') skip(lexer);
+        if (lexer->lookahead == '\r') advance(lexer);
+        else if (!lexer->eof(lexer) && lexer->lookahead != '\n') return false;
+        if (lexer->lookahead == '\n') advance(lexer);
         lexer->mark_end(lexer);
         lexer->result_symbol = DIRECTIVE_END;
         return true;

@@ -8,6 +8,7 @@ use super::*;
 #[test]
 fn excluded_events_do_not_hide_overflow_or_renames_into_source() -> Result<()> {
     let signal = Signal {
+        settings: Path::new("/project/.kodstar/config.toml").to_owned(),
         policy: Policy::new(
             Path::new("/project"),
             Path::new("/cache"),
@@ -18,6 +19,14 @@ fn excluded_events_do_not_hide_overflow_or_renames_into_source() -> Result<()> {
     };
     let ignored = Path::new("/project/target/log");
     let take = || signal.dirty.swap(false, Ordering::AcqRel);
+    signal.event(
+        [Path::new("/project/.kodstar/index.sqlite-wal")],
+        false,
+        false,
+    );
+    assert!(!take());
+    signal.event([Path::new("/project/.kodstar/config.toml")], false, false);
+    assert!(take());
     signal.event([ignored], false, false);
     assert!(!take());
     signal.event([Path::new("/project/vendor/lib/deps.php")], false, false);

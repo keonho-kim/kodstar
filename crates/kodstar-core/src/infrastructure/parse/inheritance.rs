@@ -22,7 +22,30 @@ impl Extractor<'_> {
             ("extend", RelationKind::Inherits),
         ] {
             if let Some(base) = node.child_by_field_name(field) {
-                self.base_types(base, context, relation)?;
+                if self.language == Language::Python && field == "superclasses" {
+                    // A dotted base denotes one type. Neither the qualifier, type
+                    // arguments nor metaclass keywords are additional parents.
+                    let mut cursor = base.walk();
+                    for mut parent in base.named_children(&mut cursor) {
+                        while matches!(parent.kind(), "subscript" | "parenthesized_expression") {
+                            let Some(value) = parent.named_child(0) else {
+                                break;
+                            };
+                            parent = value;
+                        }
+                        match parent.kind() {
+                            "keyword_argument" | "comment" => continue,
+                            _ => self.usage(
+                                context,
+                                self.reference_text(parent)?,
+                                relation,
+                                span(parent),
+                            )?,
+                        }
+                    }
+                } else {
+                    self.base_types(base, context, relation)?;
+                }
             }
         }
         let mut cursor = node.walk();

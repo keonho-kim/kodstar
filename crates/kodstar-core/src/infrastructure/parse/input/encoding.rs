@@ -6,7 +6,6 @@
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
-    facts::Fact,
     languages::Language,
 };
 use encoding_rs::{DecoderResult, Encoding, UTF_8};
@@ -130,17 +129,6 @@ impl Source {
             }
         }
         Ok(Some(result))
-    }
-
-    pub fn restore(&self, fact: &mut Fact) {
-        let span = match fact {
-            Fact::Definition(value) => &mut value.span,
-            Fact::Scope(value) => &mut value.span,
-            Fact::Binding(value) => &mut value.span,
-            Fact::Use(value) => &mut value.span,
-            Fact::Module { .. } => return,
-        };
-        *span = self.restore_span(*span);
     }
 
     pub fn restore_span(

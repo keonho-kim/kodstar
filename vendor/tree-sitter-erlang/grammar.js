@@ -200,6 +200,7 @@ module.exports = grammar({
         [$.macro_case_expr, $._macro_body_expr],
         [$.macro_case_expr, $.macro_catch_clause, $._macro_body_expr],
         [$.macro_case_expr, $._cr_clause_or_macro],
+        [$._cr_clause_or_macro, $.macro_case_prefix],
         [$._cr_clause_or_macro, $._macro_body_expr],
         // `Base#record{...}` vs `Base#{...}`
         [$._record_expr_base, $._map_expr_base],
@@ -1109,7 +1110,16 @@ module.exports = grammar({
 
         _maybe_else_clause: $ => seq('else', optional($._cr_clauses), 'end'),
 
+        macro_case_prefix: $ => seq('case', field("expr", $._expr), 'of', repeat1(seq($.cr_clause, ';'))),
+        macro_catch_prefix: $ => seq(
+            field("class", $.try_class), field("pat", $._catch_pat),
+            optional(field("stack", $.try_stack)),
+            '->', repeat(seq($._expr, ','))
+        ),
+
         _macro_def_replacement: $ => choice(
+            $.macro_case_prefix,
+            $.macro_catch_prefix,
             prec.dynamic(PREC.DYN_EXPR, $._expr),
             prec.dynamic(PREC.DYN_FUNCTION_CLAUSES, $.replacement_function_clauses),
             prec.dynamic(PREC.DYN_CR_CLAUSES, $.replacement_cr_clauses),

@@ -6,13 +6,15 @@
 //! Atomic publication of one analysis generation.
 mod budget;
 mod configurations;
+mod demand;
 mod discovery;
 mod events;
 mod extraction;
+pub(in crate::application) mod graph;
 mod incremental;
 mod module_identity;
 mod pipeline;
-mod resolve;
+pub(super) mod resolve;
 pub(in crate::application) mod resources;
 mod routing;
 mod workers;
@@ -21,9 +23,9 @@ use super::workspace::SelectedProject;
 use crate::domain::cancellation::Cancellation;
 use crate::domain::diagnostics::{Error, Result};
 use crate::domain::query::Refresh;
-use crate::domain::results::{InitReport, MaintenanceReport, Progress};
-use crate::infrastructure::cache::{ProjectCache, now_seconds};
+use crate::domain::results::{InitReport, Progress};
 use crate::infrastructure::index;
+use crate::infrastructure::{cache::now_seconds, project::storage::ProjectCache};
 use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
@@ -44,11 +46,16 @@ impl InitOptions {
 }
 
 pub(crate) struct Session<'a> {
+    pub(in crate::application) memo: &'a graph::rules::Memo,
     pub selected: &'a SelectedProject,
-    pub cache: &'a ProjectCache,
     pub database: &'a std::path::Path,
+    pub cache: &'a ProjectCache,
     pub started: Instant,
-    pub maintenance: Option<MaintenanceReport>,
+}
+
+pub(crate) struct Outcome {
+    pub report: InitReport,
+    pub moved_from: Option<Vec<u8>>,
 }
 
 pub(crate) fn run(
@@ -57,14 +64,14 @@ pub(crate) fn run(
     force_full: bool,
     cancel: &Cancellation,
     progress: &mut dyn FnMut(&Progress) -> Result<()>,
-) -> Result<InitReport> {
+) -> Result<Outcome> {
     let _span = tracing::info_span!("analysis", full = force_full).entered();
     let Session {
+        memo,
+        database,
         selected,
         cache,
-        database,
         started: start,
-        maintenance,
     } = session;
     let token = selected
         .snapshot
@@ -72,10 +79,12 @@ pub(crate) fn run(
         .ok_or_else(|| Error::operation("missing input inventory"))?
         .token();
     let previous = index::metadata::previous(connection, token)?;
+    let moved = previous.root != selected.root.as_os_str().as_encoded_bytes();
     let generation = previous.generation;
     let indexed_at = previous.indexed_at()?;
     let fingerprint = selected.settings.fingerprint()?;
     let full = force_full
+        || moved
         || previous.root_identity.as_deref() != Some(&selected.identity)
         || previous.config != fingerprint
         || !previous.compatible()?;
@@ -105,8 +114,12 @@ pub(crate) fn run(
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let outcome: Result<(bool, u64, u64, u64, u64)> = (|| {
             index::runtime::limit_reads(&transaction, selected.settings.memory_budget)?;
+            if moved {
+                index::metadata::relocate(&transaction, &selected.root)?;
+            }
             index::prepare_write(&transaction)?;
             index::links::begin(&transaction)?;
+            incremental::capture_contracts(&transaction)?;
             transaction.execute_batch("CREATE TEMP TABLE IF NOT EXISTS seen_files(path BLOB PRIMARY KEY); CREATE TEMP TABLE IF NOT EXISTS changed_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS dependent_files(id INTEGER PRIMARY KEY);
                 CREATE TEMP TABLE IF NOT EXISTS affected_facts(id INTEGER PRIMARY KEY);
@@ -125,6 +138,9 @@ pub(crate) fn run(
             index::append_reuse::begin(&transaction)?;
             let initial = generation == 0 && previous.source_token.is_none();
             let recount = full || initial;
+            if initial {
+                index::ranked_terms::begin_initial(&transaction)?;
+            }
             if recount {
                 index::atoms::batch::begin(&transaction, initial)?;
             }
@@ -134,7 +150,7 @@ pub(crate) fn run(
                 reused,
                 mut resolution,
                 jobs,
-            } = pipeline::run(
+            } = pipeline::extract(
                 pipeline::Input {
                     database,
                     selected,
@@ -177,7 +193,11 @@ pub(crate) fn run(
             let (configuration_changed, configuration_parsed) =
                 configurations::run(selected, &transaction, cancel, progress)?;
             changed |= configuration_changed;
-            if full || (semantic_deletions && !scoped_deletions) || configuration_changed {
+            if full
+                || (semantic_deletions && !scoped_deletions)
+                || configuration_changed
+                || incremental::contracts_changed(&transaction)?
+            {
                 resolution.reset_all(&transaction)?;
             }
             parsed += configuration_parsed;
@@ -194,9 +214,30 @@ pub(crate) fn run(
                 let counts = if resolution == incremental::Resolution::None {
                     index::links::publish(&transaction, false, cancel)?
                 } else {
-                    resolve::run(&transaction, cancel, resolution, progress, workers)?
+                    resolve::run(
+                        &transaction,
+                        cancel,
+                        resolution,
+                        progress,
+                        workers,
+                        selected,
+                    )?
                 };
-                index::ranked_terms::refresh(&transaction, cancel)?;
+                index::routes::refresh(
+                    &transaction,
+                    resolution == incremental::Resolution::All,
+                    selected.settings.memory_budget / 8,
+                    cancel,
+                )?;
+                graph::refresh(
+                    &transaction,
+                    resolution == incremental::Resolution::All,
+                    memo,
+                    workers,
+                    (selected.settings.memory_budget / 32).clamp(65536, 8 * 1024 * 1024),
+                    cancel,
+                )?;
+                index::ranked_terms::refresh(&transaction, cancel, initial)?;
                 let update = match (resolution, counts) {
                     (_, Some(totals)) => index::statistics::Update::Projected(totals),
                     (incremental::Resolution::None, _) => index::statistics::Update::Files,
@@ -225,7 +266,8 @@ pub(crate) fn run(
                 indexed_at
             };
             cancel.check()?;
-            if crate::infrastructure::installation::project_identity(&selected.root)?
+            cache.verify()?;
+            if crate::infrastructure::filesystem::project_identity(&selected.root)?
                 != selected.identity
             {
                 return Err(Error::operation(
@@ -254,19 +296,22 @@ pub(crate) fn run(
     };
     let mut coverage = index::statistics::read(connection)?;
     coverage.reused_files = reused.unwrap_or(coverage.scanned_files);
-    Ok(InitReport {
-        maintenance,
-        root: selected.root.to_string_lossy().into_owned(),
-        root_encoding: crate::infrastructure::cache::paths::encoding(&selected.root),
-        cache_encoding: crate::infrastructure::cache::paths::encoding(&cache.directory),
-        cache: cache.directory.to_string_lossy().into_owned(),
-        generation: if changed { next_generation } else { generation },
-        indexed_at: at,
-        changed,
-        parsed_files: parsed,
-        deleted_files: deleted,
-        workers,
-        duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-        coverage,
+    Ok(Outcome {
+        moved_from: moved.then_some(previous.root),
+        report: InitReport {
+            maintenance: None,
+            root: selected.root.to_string_lossy().into_owned(),
+            root_encoding: crate::infrastructure::cache::paths::encoding(&selected.root),
+            cache_encoding: crate::infrastructure::cache::paths::encoding(&cache.directory),
+            cache: cache.directory.to_string_lossy().into_owned(),
+            generation: if changed { next_generation } else { generation },
+            indexed_at: at,
+            changed,
+            parsed_files: parsed,
+            deleted_files: deleted,
+            workers,
+            duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            coverage,
+        },
     })
 }

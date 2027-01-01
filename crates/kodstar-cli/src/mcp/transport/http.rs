@@ -1,6 +1,6 @@
 // Purpose: 루프백 MCP HTTP의 인증·요청 크기·연결 수와 종료 경계를 소유한다.
 // Pattern: Transport Adapter.
-// Usage: serve --protocol mcp --transport http가 /mcp 엔드포인트를 시작한다.
+// Usage: serve --transport http가 /mcp 엔드포인트를 시작한다.
 // Related: crates/kodstar-cli/src/mcp/mod.rs, crates/kodstar-cli/src/mcp/tools.rs.
 
 use super::{Access, INPUT_LIMIT, IO_TIMEOUT, Server, shutdown};
@@ -58,7 +58,7 @@ fn credentials(server: Server, addr: SocketAddr) -> Result<(NamedTempFile, Vec<E
         ("write", Access::Write),
         ("admin", Access::Admin),
     ] {
-        if access > server.access {
+        if access > server.catalog.access {
             continue;
         }
         let mut bytes = [0u8; 32];
@@ -69,7 +69,9 @@ fn credentials(server: Server, addr: SocketAddr) -> Result<(NamedTempFile, Vec<E
         let digest = blake3::hash(token.as_bytes());
         tokens.insert(name.into(), token.into());
         let mut scoped = server.clone();
-        scoped.access = access;
+        if access != server.catalog.access {
+            scoped.catalog = Arc::new(crate::mcp::schema::Catalog::new(access));
+        }
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
             .with_json_response(true)

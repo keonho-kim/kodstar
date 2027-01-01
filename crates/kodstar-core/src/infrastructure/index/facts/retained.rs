@@ -90,7 +90,7 @@ impl FactWriter<'_> {
                     end
                 ])?;
             }
-            Fact::Module { .. } => {}
+            Fact::Module { .. } | Fact::Program { .. } => {}
         }
         Ok(true)
     }

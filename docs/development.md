@@ -41,8 +41,8 @@ cargo test --workspace --locked
 
 | 변경 영역 | 확인 방법 |
 |---|---|
-| 설치·세션·MCP | [프로세스 검사](../scripts/checks)에 빌드한 실행 파일의 절대 경로를 전달한다. |
-| 성능 | 같은 빌드 프로필과 입력으로 [분석·조회](../scripts/benchmarks) 결과가 일치하는지 확인한 뒤 실행 시간을 비교한다. 인덱스 형식이 다르면 `graph.py`에 `--independent-indexes`를 준다. |
+| 설치·MCP 전송·권한 | [프로세스 검사](../scripts/checks)에 빌드한 실행 파일의 절대 경로를 전달한다. |
+| 성능 | 같은 빌드 프로필과 입력으로 [분석·조회](../scripts/benchmarks) 결과가 일치하는지 확인한 뒤 실행 시간을 비교한다. 저장 위치나 인덱스 형식이 다르면 `graph.py`에 `--independent-indexes`를 준다. |
 | 문법 | [파서 생성기](../scripts/grammars/generate.py)의 `--check`로 원본과 생성 결과를 확인한다. |
 | 의존성 | [lockfile](../Cargo.lock), [출처와 고지](../LICENSES), [라이선스 정책](../.config/deny.toml)을 대조한다. |
 
@@ -54,4 +54,4 @@ Diesel 버전을 바꾸면 `cargo tree --locked -i libsqlite3-sys`로 SQLite 링
 
 [Release 워크플로](../.github/workflows/release.yml)는 macOS Apple Silicon과 Linux x86-64에서 고정된 Rust 도구 체인으로 배포 바이너리를 빌드한다. [패키지 검사](../scripts/release/package.py)는 아카이브를 풀어 임시 홈에 설치한 뒤 C++ 오버로드 조회, MCP, 제거를 확인한다.
 
-게시하려면 `main`에서 `publish`를 선택한다. 워크스페이스 버전의 태그가 이미 있으면 빌드 전에 중단한다. 두 패키지가 통과하면 실행 대상 커밋에 태그를 만들고 아카이브와 `SHA256SUMS`를 게시한다. 태그 생성 후 게시가 중단되면 기존 태그의 커밋과 릴리즈 상태를 확인한 뒤 같은 실행의 검증된 산출물로 게시를 마무리한다.
+알파 배포는 Cargo의 `X.Y.Z-aYYYYMMDD`를 공개 태그 `vX.Y.ZaYYYYMMDD`로 변환한다. [.github/release.md](../.github/release.md)에 해당 태그와 변경 내용을 작성하고 README의 다운로드 링크를 맞춘다. GitHub 사전 릴리즈로 게시하려면 `main`에서 `publish`를 선택한다. 워크스페이스 버전의 태그가 이미 있으면 빌드 전에 중단한다. 두 패키지가 통과하면 실행 대상 커밋에 태그를 만들고 아카이브와 `SHA256SUMS`를 게시한다. 태그 생성 후 게시가 중단되면 기존 태그의 커밋과 릴리즈 상태를 확인한 뒤 같은 실행의 검증된 산출물로 게시를 마무리한다.

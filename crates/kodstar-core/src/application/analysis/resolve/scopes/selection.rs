@@ -61,6 +61,18 @@ impl Lexical {
         &rest[..rest.partition_point(same)]
     }
 
+    pub(in crate::application::analysis::resolve) fn callable_marker(
+        &self,
+        scope: u32,
+        at: usize,
+    ) -> Option<bool> {
+        self.named(scope, "@callable-value")
+            .iter()
+            .map(|e| self.row(e))
+            .find(|b| b.position == at && b.kind.get(&self.text) == "callable_value")
+            .map(|b| b.module.is_some_and(|m| m.get(&self.text) == "getattr"))
+    }
+
     pub(in crate::application::analysis::resolve) fn python_directive(
         &self,
         scope: u32,

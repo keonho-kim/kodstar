@@ -17,18 +17,19 @@ import subprocess
 import tempfile
 import time
 
-from analysis import binary_digest, prepare_mutations
+from analysis import binary_digest, prepare_mutations, read_export
 from concurrency import sample
+from storage import isolated_store
 
 
 def cli(binary, root, env, common, wrapped):
     # Keep the macOS time wrapper used in the original CLI comparison.
     prefix = ["/usr/bin/time", "-l"] if wrapped else []
     start = time.perf_counter_ns()
-    process = subprocess.run([*prefix, binary, "symbols", "src/api.rs", "--all", *common],
+    process = subprocess.run([*prefix, binary, "search", "inspect", "src/api.rs", "--all", *common],
                              cwd=root, env=env, capture_output=True, check=True, timeout=60)
     times = {"wall": (time.perf_counter_ns() - start) / 1e6}
-    data = json.loads(process.stdout)
+    data = read_export(process.stdout)
     if not data["complete"] or data["truncated"] or data["freshness"] != "metadata_checked":
         raise RuntimeError("expected a complete metadata-checked response")
     fields = ("coverage", "generation", "freshness", "results", "complete", "result_count",
@@ -55,15 +56,16 @@ def fresh(binaries, order, count):
         for index in range(50):
             (source / f"module{index}.rs").write_text(f"pub fn call{index}() {{}}\n")
         prepare_mutations(root)
-        common = ["--root", root, "--jobs", "1", "--memory-budget", "128MiB", "--format", "json"]
+        common = ["--root", root, "--jobs", "1", "--memory-budget", "128MiB", "--format", "jsonl", "--verbose", "true"]
         # Keep identities stable while each build owns its own cache format.
         environments = {}
         for label, binary in binaries.items():
             home = Path(name) / label
             home.mkdir()
             environments[label] = dict(os.environ, HOME=str(home), TMPDIR=name)
-            subprocess.run([binary, "init", "--yes", *common], cwd=root, env=environments[label],
-                           capture_output=True, check=True, timeout=60)
+            with isolated_store(root, home):
+                subprocess.run([binary, "init", "--yes", *common], cwd=root, env=environments[label],
+                               capture_output=True, check=True, timeout=60)
         mac = platform.system() == "Darwin"
         runs = {"runs_ms": []}
         if mac:
@@ -78,8 +80,9 @@ def fresh(binaries, order, count):
             for mode in modes:
                 pair = {}
                 for label in order[i % len(order)]:
-                    digest, pair[label] = cli(binaries[label], root, environments[label], common,
-                                              wrapped=mac and mode == "runs_ms")
+                    with isolated_store(root, Path(name) / label):
+                        digest, pair[label] = cli(binaries[label], root, environments[label], common,
+                                                  wrapped=mac and mode == "runs_ms")
                     if reference is None:
                         reference = digest
                     if digest != reference:

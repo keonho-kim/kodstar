@@ -3,6 +3,7 @@
 // Usage: refresh가 해시를 계산하고 분석 worker가 읽은 바이트를 같은 기준으로 확인.
 // Related: crates/kodstar-core/src/infrastructure/inventory/refresh.rs, crates/kodstar-core/src/infrastructure/inventory/inputs/entry.rs.
 
+use crate::domain::source::validate_project_path;
 use crate::domain::{
     cancellation::Cancellation,
     diagnostics::{Error, Result},
@@ -65,8 +66,7 @@ pub(super) fn root(path: &Path) -> Result<(File, [u8; 16])> {
 }
 
 pub(super) fn stamp(meta: &Metadata) -> [u8; 56] {
-    let mut bytes = [0; 56];
-    for (chunk, num) in bytes.as_chunks_mut::<8>().0.iter_mut().zip([
+    fields([
         meta.dev(),
         meta.ino(),
         meta.len(),
@@ -74,7 +74,38 @@ pub(super) fn stamp(meta: &Metadata) -> [u8; 56] {
         meta.mtime_nsec() as u64,
         meta.ctime() as u64,
         meta.ctime_nsec() as u64,
-    ]) {
+    ])
+}
+
+// Compare in the directory that was opened and identified by the caller.
+// A lookup never follows the leaf symlink and never reads source bytes.
+pub(super) fn unchanged(directory: &File, path: &Path, expected: &[u8]) -> bool {
+    use nix::{
+        fcntl::AtFlags,
+        sys::stat::{SFlag, fstatat},
+    };
+    let Ok(m) = fstatat(directory, path, AtFlags::AT_SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    let mode = SFlag::from_bits_truncate(m.st_mode);
+    #[cfg(target_os = "macos")]
+    let device = m.st_dev as u64;
+    #[cfg(target_os = "linux")]
+    let device = m.st_dev;
+    mode & SFlag::S_IFMT == SFlag::S_IFREG
+        && fields([
+            device,
+            m.st_ino,
+            m.st_size as u64,
+            m.st_mtime as u64,
+            m.st_mtime_nsec as u64,
+            m.st_ctime as u64,
+            m.st_ctime_nsec as u64,
+        ]) == expected
+}
+fn fields(values: [u64; 7]) -> [u8; 56] {
+    let mut bytes = [0; 56];
+    for (chunk, num) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(values) {
         chunk.copy_from_slice(&num.to_le_bytes());
     }
     bytes
@@ -82,7 +113,7 @@ pub(super) fn stamp(meta: &Metadata) -> [u8; 56] {
 
 #[cfg(target_os = "macos")]
 fn open_file(root: &File, path: &Path) -> Result<File> {
-    super::paths::relative(path)?;
+    validate_project_path(path)?;
     openat(root, path, FLAGS, Mode::empty())
         .map(File::from)
         .map_err(|e| Error::io("open project input", path, e.into()))
@@ -90,7 +121,7 @@ fn open_file(root: &File, path: &Path) -> Result<File> {
 
 #[cfg(not(target_os = "macos"))]
 fn open_file(root: &File, path: &Path) -> Result<File> {
-    super::paths::relative(path)?;
+    validate_project_path(path)?;
     let mut parent = None;
     let mut parts = path.components().peekable();
     while let Some(part) = parts.next() {

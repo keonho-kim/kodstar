@@ -60,7 +60,7 @@ def edges(payload, count, owner):
         fact += (delta >> 1) ^ -(delta & 1)
         target, rule, reason, flags = (source.number() for _ in range(4))
         external = source.text().decode("utf-8") if flags & 1 else None
-        state = ["resolved", "candidate", "ambiguous", "unresolved"][flags >> 1]
+        state = ["resolved", "candidate", "ambiguous", "unresolved", "inferred"][flags >> 1]
         rows.append([identity, fact, owner, target or None, external, state, rule, reason or None])
     source.finish()
     return json.dumps(rows, ensure_ascii=False)

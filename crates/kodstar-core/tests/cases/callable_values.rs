@@ -274,3 +274,38 @@ fn typescript_type_only_reexports_do_not_establish_runtime_callback_values() -> 
     );
     Ok(())
 }
+
+#[test]
+fn preceding_body_resize_keeps_callback_sites_equal_to_clean_analysis() -> TestResult {
+    let p = Project::new()?;
+    let source = "def handler(x):\n    return x + 20\n\ndef submit(value): pass\ndef caller(): submit(handler)\n";
+    p.write("jobs.py", source)?;
+    p.build(false)?;
+    let update = source.replace("x + 20", "0");
+    p.write("jobs.py", &update)?;
+    let inspect = |full| -> Result<Vec<_>> {
+        p.build(full)?;
+        let rows = p.query(Query::Explain {
+            selector: selector("jobs.py", "caller"),
+        })?;
+        Ok(relationships(&rows)
+            .into_iter()
+            .filter(|e| e.target.as_ref().is_some_and(|t| t.name == "handler"))
+            .map(|e| {
+                (
+                    e.relation.clone(),
+                    e.resolution.clone(),
+                    e.site.span.start_byte,
+                )
+            })
+            .collect())
+    };
+    let partial = inspect(false)?;
+    assert_eq!(partial, inspect(true)?);
+    assert!(
+        partial
+            .iter()
+            .any(|(kind, _, at)| kind == "indirect_call" && update[*at..].starts_with("handler"))
+    );
+    Ok(())
+}

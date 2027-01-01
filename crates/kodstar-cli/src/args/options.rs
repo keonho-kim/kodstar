@@ -20,7 +20,7 @@ pub(super) fn config(command: Command) -> Command {
             .long("config")
             .value_parser(clap::value_parser!(PathBuf))
             .help("Explicit TOML configuration file")
-            .long_help("Read this TOML file after ~/.kodstar/config.toml; command-line settings override both. Relative \
+            .long_help("Read this TOML file after ~/.kodstar/config.toml and the project .kodstar/config.toml. CLI options take precedence. Relative \
                 paths are resolved from the current directory. This explicitly selected file must exist."),
     )
 }
@@ -32,7 +32,7 @@ pub(super) fn project(command: Command, analysis: bool) -> Command {
             .value_parser(clap::value_parser!(PathBuf))
             .help("Explicit project root")
             .long_help("Select an absolute project directory or a path relative to the current directory. Otherwise \
-                project commands discover a registered ancestor root. File arguments remain relative to the \
+                project commands use the nearest ancestor with a KodStar project marker. File arguments remain relative to the \
                 current directory, not this option."),
     );
     if !analysis {
@@ -68,14 +68,21 @@ pub(super) fn project(command: Command, analysis: bool) -> Command {
 }
 
 pub(super) fn format(command: Command) -> Command {
+    let default = if command.get_name() == "watch" {
+        "jsonl"
+    } else {
+        "json"
+    };
     command.arg(
         Arg::new("format")
             .long("format")
-            .value_parser(["text", "json", "jsonl", "tsv"])
-            .default_value("text")
+            .value_parser(["text", "json", "jsonl"])
+            .default_value(default)
             .help("Result output format")
-            .long_help("Choose text, JSON, newline-delimited JSON, or tab-separated values for results on stdout. \
-                Progress and diagnostics go to stderr. The stdio session has its own protocol envelope."),
+            .long_help(
+                "Choose text, agent JSON or newline-delimited JSON for results on stdout. \
+                Progress and diagnostics go to stderr.",
+            ),
     )
 }
 
@@ -87,12 +94,12 @@ pub(super) fn limits(command: Command) -> Command {
                 .value_parser(positive)
                 .conflicts_with("all")
                 .help("Maximum output rows; conflicts with --all")
-                .long_help(format!("Positive output row limit. Built-in default: {}; TOML configuration can override it. Reaching a \
+                .long_help(format!("Positive output row limit. Agent JSON defaults to {} rows with a cap of 200. Stream formats use the project limit. Reaching a \
                     result limit is reported as truncation with exit code 3. This is separate from traversal depth \
-                    and --max-nodes.", Settings::default().limit)),
+                    and --max-nodes.", crate::agent::DEFAULT_ROWS)),
         )
-        .arg(flag("all", "Remove the output row limit")
-            .long_help("Remove only the output row limit. Traversal depth, visited-node, input, and memory limits still \
+        .arg(flag("all", "Return the maximum rows allowed by this format")
+            .long_help("JSON returns up to 200 rows within its byte budget. Use --format jsonl --all to stream every row. Traversal depth, visited-node, input, and memory limits still \
                 apply. Conflicts with --limit."))
 }
 

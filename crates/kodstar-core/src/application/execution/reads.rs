@@ -14,6 +14,61 @@ use crate::domain::{
 };
 use crate::infrastructure::{cache::paths::encoding, index, languages};
 
+/// Pin both tokens under one shared lease. A dirty or unverified listing
+/// goes back to the writer election before preparing any query tables.
+pub(super) fn pin_current(
+    engine: &crate::Engine,
+    project: &crate::application::workspace::SelectedProject,
+    cache: &crate::infrastructure::project::storage::ProjectCache,
+    request: &Query,
+    cancel: &Cancellation,
+) -> Result<Option<(rusqlite::Connection, Option<index::idle::Key>)>> {
+    use crate::infrastructure::{
+        cache::inspection,
+        filesystem::{self, locks::FileLock},
+    };
+    let path = cache.directory.join("writer.lock");
+    let Some(shared) = FileLock::try_acquire(&path, true)? else {
+        return Ok(None);
+    };
+    cache.verify()?;
+    let Some(token) = engine
+        .probe
+        .token(cache, project, &engine.cache.home, cancel)?
+    else {
+        return Ok(None);
+    };
+    let Some(stat) = inspection::verify_files(&cache.directory, inspection::INDEX_FILES)? else {
+        return Ok(None);
+    };
+    let (db, key) = engine.readers.take(
+        &cache.database,
+        &project.root,
+        project.settings.db_cache_bytes,
+        &stat,
+    )?;
+    query::traversal::prepare_reader(&db, request)?;
+    db.execute_batch("BEGIN")?;
+    let prior = index::metadata::previous(&db, &token)?;
+    if prior.current
+        && prior.generation > 0
+        && prior.compatible()?
+        && prior.root == project.root.as_os_str().as_encoded_bytes()
+        && prior.root_identity.as_deref() == Some(&project.identity)
+        && prior.config == project.settings.fingerprint()?
+        && filesystem::project_identity(&project.root)? == project.identity
+    {
+        shared.verify(&path)?;
+        cache.verify()?;
+        return Ok(Some((db, key)));
+    }
+    db.execute_batch("ROLLBACK")?;
+    if let Some(key) = key {
+        engine.readers.put(key, db);
+    }
+    Ok(None)
+}
+
 pub(super) fn query(
     project: &mut ProjectContext,
     query: &Query,
@@ -119,7 +174,15 @@ pub(super) fn status(
     }))?;
     let mut count = 1;
     if doctor {
-        let mut statement = snapshot.prepare("SELECT d.code,d.message,f.display_path,d.line FROM diagnostics d LEFT JOIN files f ON f.id=d.file_id ORDER BY f.path,d.id")?;
+        // The agent row budget must reach actionable problems even when
+        // the project has thousands of unsupported assets.
+        let mut statement = snapshot.prepare(
+            "SELECT d.code,d.message,f.display_path,d.line FROM diagnostics d
+             LEFT JOIN files f ON f.id=d.file_id
+             ORDER BY CASE d.code WHEN 'unsupported_input' THEN 2
+                 WHEN 'native_macro_model' THEN 1 WHEN 'source_syntax_recovered' THEN 1
+                 ELSE 0 END,f.path,d.id",
+        )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             cancel.check()?;

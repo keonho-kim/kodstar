@@ -22,6 +22,19 @@ module.exports = grammar({
   name: 'kotlin',
 
   conflicts: $ => [
+    [$.parameter, $.variable_declaration],
+    [$.parenthesized_type],
+    [$.variable_declaration, $._simple_user_type, $.primary_expression],
+    [$.variable_declaration, $.primary_expression],
+    [$.variable_declaration, $._simple_user_type],
+    [$.suspend_lambda, $._reserved_identifier],
+    [$.type_modifiers, $._reserved_identifier],
+    [$.function_modifier, $.type_modifiers, $._reserved_identifier],
+    [$.secondary_constructor, $._reserved_identifier],
+    [$.type, $._receiver_type, $._reserved_identifier],
+    [$.type, $._reserved_identifier],
+    [$._receiver_type, $._reserved_identifier],
+    [$.modifiers, $.type_modifiers],
     [$.context_parameters, $._reserved_identifier],
     [$.if_expression, $.parenthesized_expression],
     [$.class_body, $.enum_class_body],
@@ -54,6 +67,7 @@ module.exports = grammar({
     [$.parenthesized_type, $.function_type_parameters],
     [$.multi_variable_declaration, $.function_type_parameters],
 
+    [$.inheritance_modifier, $._reserved_identifier],
     [$.class_modifier, $._reserved_identifier],
     [$.platform_modifier, $._reserved_identifier],
     [$.property_modifier, $._reserved_identifier],
@@ -88,6 +102,7 @@ module.exports = grammar({
     // used to check if we can parse a comment
     '$',
     $._primary_constructor_semi,
+    $._accessor_semi,
   ],
 
   inline: $ => [
@@ -118,7 +133,7 @@ module.exports = grammar({
       repeat($.file_annotation),
       optional($.package_header),
       repeat($.import),
-      repeat(seq($.statement, $._semi)),
+      repeat(seq($.statement, $._semi, repeat($.import))),
     ),
 
     file_annotation: $ => seq(
@@ -129,8 +144,7 @@ module.exports = grammar({
         seq('[', repeat1($._unescaped_annotation), ']'),
         $._unescaped_annotation,
       ),
-      $._semi,
-
+      optional($._semi),
     ),
 
     package_header: $ => seq(
@@ -224,7 +238,7 @@ module.exports = grammar({
 
     constructor_delegation_call: $ => seq(choice('this', 'super'), $.value_arguments),
 
-    type_parameters: $ => seq('<', commaSep1($.type_parameter), '>'),
+    type_parameters: $ => seq('<', commaSep1($.type_parameter), optional(','), '>'),
 
     type_parameter: $ => seq(
       optional($.type_parameter_modifiers),
@@ -303,16 +317,15 @@ module.exports = grammar({
       ),
     )),
 
-    variable_declaration: $ => prec(1, seq(
+    variable_declaration: $ => prec.dynamic(1, seq(
       repeat($.annotation),
       $._identifier,
       optional(seq(':', $.type)),
     )),
 
-    multi_variable_declaration: $ => seq(
-      '(',
-      optionalCommaSep1($.variable_declaration),
-      ')',
+    multi_variable_declaration: $ => choice(
+      seq('(', optionalCommaSep1($.variable_declaration), ')'),
+      seq('[', commaSep1($.variable_declaration), optional(','), ']'),
     ),
 
     property_delegate: $ => seq(
@@ -327,6 +340,7 @@ module.exports = grammar({
     ),
 
     getter: $ => prec.right(seq(
+      optional($._accessor_semi),
       optional($.modifiers),
       'get',
       optional(seq(
@@ -338,6 +352,7 @@ module.exports = grammar({
     )),
 
     setter: $ => prec.right(seq(
+      optional($._accessor_semi),
       optional($.modifiers),
       'set',
       optional(seq(
@@ -419,7 +434,7 @@ module.exports = grammar({
 
     enum_entry: $ => seq(
       optional($.modifiers),
-      $.identifier,
+      $._identifier,
       optional($.value_arguments),
       optional($.class_body),
     ),
@@ -448,8 +463,11 @@ module.exports = grammar({
       $.for_statement,
       $.while_statement,
       $.do_while_statement,
+      $.destructuring_statement,
       $.expression,
     ),
+
+    destructuring_statement: $ => seq('(', commaSep1(seq(choice('val', 'var'), $.variable_declaration, optional(seq('=', $._identifier)))), optional(','), ')', '=', $.expression),
 
     context_parameters: $ => seq(
       "context", "(", optionalCommaSep1(choice(seq($._identifier, ":", $.type), $.type)), ")",
@@ -522,7 +540,7 @@ module.exports = grammar({
     ),
 
     type_modifiers: $ => prec.right(
-      repeat1(choice($.annotation, 'suspend')),
+      repeat1(choice($.annotation, 'suspend', $.context_parameters)),
     ),
 
     annotation: $ => choice(
@@ -541,7 +559,7 @@ module.exports = grammar({
     ),
 
     use_site_target: _ => seq(
-      choice('field', 'property', 'get', 'set', 'receiver', 'param', 'setparam', 'delegate'),
+      choice('all', 'field', 'property', 'get', 'set', 'receiver', 'param', 'setparam', 'delegate'),
       ':',
     ),
 
@@ -614,7 +632,7 @@ module.exports = grammar({
       ')',
     ),
 
-    parenthesized_type: $ => seq('(', $.type, ')'),
+    parenthesized_type: $ => seq(optional($.type_modifiers), '(', $.type, ')'),
 
     assignment: $ => seq(
       field('left', $.expression),
@@ -866,7 +884,7 @@ module.exports = grammar({
           optional(','),
           optional(seq('if', $.expression)),
         ),
-        'else',
+        seq('else', optional(seq('if', $.expression))),
       ),
       '->',
       choice($.block, $.statement),
@@ -936,7 +954,7 @@ module.exports = grammar({
 
     callable_reference: $ => seq(
       optional($._receiver_type),
-      '::',
+      choice('::', token('?::')),
       choice($.identifier, 'class'),
     ),
 
@@ -974,7 +992,7 @@ module.exports = grammar({
         alias($._multiline_string_content, $.string_content),
         $.interpolation,
       )),
-      choice('"""', '""""'),
+      choice('"""', '""""', '"""""'),
     ),
 
     interpolation: $ => choice(
@@ -1060,6 +1078,8 @@ module.exports = grammar({
 
     _reserved_identifier: $ => prec.dynamic(1, alias(
       choice(
+        'dynamic',
+        'suspend',
         'actual',
         'annotation',
         'constructor',
@@ -1069,6 +1089,7 @@ module.exports = grammar({
         'enum',
         'expect',
         'inner',
+        'open',
         'get',
         'set',
         'operator',

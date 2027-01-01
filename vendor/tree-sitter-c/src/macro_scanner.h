@@ -11,7 +11,7 @@
 enum MacroToken {
     STRUCTURAL, MODIFIER, SUFFIX, ENUM_GAP, ATTRIBUTE_CALL, FIELD_TYPE,
     BLOCK_NAME, SIGNATURE, PROTOTYPE, STRING_HEAD, INIT_ATTR, ARRAY_VALUE,
-    CONTROL, LINE_CALL, OPEN_GROUP, RECOVERY, CPP_CONSTRUCTED_TYPE
+    CONTROL, LINE_CALL, OPEN_GROUP, LITERAL_TYPE, RECOVERY, CPP_CONSTRUCTED_TYPE
 };
 
 static int macro_role(Lookahead *in, const bool *valid, const char *name) {
@@ -56,6 +56,9 @@ static int macro_role(Lookahead *in, const bool *valid, const char *name) {
         if (valid[ATTRIBUTE_CALL] && lexer->lookahead == '>' && strstr(name, "IF"))
             return ATTRIBUTE_CALL;
         if (valid[BLOCK_NAME] && lexer->lookahead == '{') return BLOCK_NAME;
+        // A macro-produced type before a braced initializer must not make
+        // ordinary calls compete with type expressions throughout the file.
+        if (valid[LITERAL_TYPE] && lexer->lookahead == '{') return LITERAL_TYPE;
         if (valid[STRUCTURAL] && newline &&
             (lexer->lookahead == '}' || lexer->lookahead == '#' ||
              lexer->lookahead == '@' || lexer->lookahead == 0x1f ||

@@ -3,7 +3,7 @@
 # Usage: analysis.py records disk and SQLite statistics after each owned child exits.
 # Related: scripts/benchmarks/analysis.py, docs/development.md.
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -44,12 +44,51 @@ def database_stats(path):
         return result
 
 
-def measure_storage(home):
-    cache = home / ".kodstar"
-    logical, allocated = footprint(cache)
-    databases = {str(path.relative_to(cache)): database_stats(path)
-                 for path in sorted(cache.rglob("*.sqlite")) if not path.is_symlink()}
-    return {"cache_bytes": logical, "cache_allocated_bytes": allocated, "storage": databases}
+@contextmanager
+def isolated_store(project, home):
+    """Switch only idle stores inside the benchmark's owned temporary project.
+
+    Changing HOME alone cannot isolate two binaries writing the same source root.
+    Keep both the root and storage directory identities stable across samples.
+    """
+    local = project / ".kodstar"
+    parked = home / "project-store"
+    if local.is_symlink() or parked.is_symlink() or local.exists():
+        raise RuntimeError("unexpected storage in isolated benchmark fixture")
+    if parked.exists():
+        parked.rename(local)
+    try:
+        yield
+    finally:
+        if local.is_symlink() or parked.exists():
+            raise RuntimeError("benchmark storage changed unexpectedly")
+        if local.exists():
+            local.rename(parked)
+
+
+def index_path(project, home):
+    # Previous release binaries write a per-project home subdirectory.
+    matches = [path for path in (project / ".kodstar/index.sqlite",
+                                 home / "project-store/index.sqlite",
+                                 *(home / ".kodstar").glob("*/index.sqlite"))
+               if path.is_file() and not path.is_symlink()]
+    if len(matches) != 1:
+        raise RuntimeError("expected exactly one isolated benchmark index")
+    return matches[0]
+
+
+def measure_storage(project, home):
+    shared = home / ".kodstar"
+    directory = index_path(project, home).parent
+    roots = {"home": shared}
+    if directory.parent != shared:
+        roots["project"] = directory
+    sizes = [footprint(root) for root in roots.values()]
+    databases = {f"{label}/{path.relative_to(root)}": database_stats(path)
+                 for label, root in roots.items() for path in sorted(root.rglob("*.sqlite"))
+                 if not path.is_symlink()}
+    return {"cache_bytes": sum(size for size, _ in sizes),
+            "cache_allocated_bytes": sum(size for _, size in sizes), "storage": databases}
 
 
 def source_results(project):

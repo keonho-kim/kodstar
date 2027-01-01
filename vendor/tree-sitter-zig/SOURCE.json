@@ -65,19 +65,19 @@
     "LICENSE": "0eea8dc45e89deeb03c7799bbbc7b4688f365fb274562f4540ecfebdea82e727",
     "bindings/rust/build.rs": "8446df769cecfa19ca6e7d348156ff5b20c6e28e6d5ef9f576973b136bd70673",
     "bindings/rust/lib.rs": "91b5bfbe0c19fe8e26a0a15c701bc34fab4539ea5430dfc4a58b9f0a436a25e2",
-    "grammar.js": "925893baab54f4a7d75d458fb4db82135718fd75cb0bd899e4c681e76c969345",
+    "grammar.js": "373a9a812eff9b261436b6a1aa81860b1897ad0b7356b477034951bdf5fde2cb",
     "queries/folds.scm": "e27dc66370e7f2dc344fff86e5e85b9a01694703bfbbdb663ad3e13afdf91c3f",
     "queries/highlights.scm": "27a7ffc77086ec6394c04e59b42f0da4c9d3c294a0225bc155c80305ee54ca86",
     "queries/indents.scm": "e97fa8bd0cefb0bc1fafe4cacf3a4e715304067d4765c5995c2742b71840a755",
     "queries/injections.scm": "6c68bd360ae39e7e04e64ca647d925a0eae1dc9ce98de6088b8af34956f5c6a0",
-    "src/grammar.json": "48a738cc08cb5adfd8891f25a34586c99b8329229bd0948ee6490ebdde44d193",
-    "src/node-types.json": "6f5c5e0d260e402fcbc5e330ac4051c829b5a8682e3c6ecf3e05cb15b0841ff0",
-    "src/parser.c": "1b36e92cb0002376b6ae67965b0703e1adf67bb54b3732d345f8e4ec535e814f",
+    "src/grammar.json": "5258b9e04123b9ee53769e5c7046b7b0e674fc9d440306590aa7189a1e9d238e",
+    "src/node-types.json": "72f36b9322fc98f348c3bc7c221bc974ea3903a1d54e63b1294996e240566fe9",
+    "src/parser.c": "5adcdb02441b57f2051923e63cddd59d09846879296bc2b6330edb0323877889",
     "src/tree_sitter/alloc.h": "b29c1c9fb7cc82f58c84b376df1297d6e2737a1d655fd356db0859e3c29c2fea",
     "src/tree_sitter/array.h": "31e60a1bff6f715afacce03b5b70efe42b58371b4f9595dd4af52a577ff9608c",
     "src/tree_sitter/parser.h": "180b893c8734778fd32f372dfbc27bd6ad1cd2221f26150b31256ff6716320d2",
     "tree-sitter.json": "65bf4818e9358a2600a4874446aecacc53ce98863dfd8f2b855dacb87e94a62b",
-    "patch.json": "4f426e4178025e8907daf8f87c91ac22f39e28083b4801e2cfc7793d8aaa0539"
+    "patch.json": "6223b98206c975d18d8364d941611be4bd9892caff1b3ba8339b7fc3a9179011"
   },
   "manifest_adjustment": "Omit the unused upstream README reference."
 }

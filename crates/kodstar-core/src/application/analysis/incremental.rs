@@ -98,3 +98,28 @@ impl ReusePolicy {
         Ok(true)
     }
 }
+
+// Changes to a provider can turn an earlier miss into a unique match or
+// ambiguity, including across languages. Compare both sides of the delta.
+const PROVIDERS: &str = "SELECT b.name,s.id FROM contract_targets b CROSS JOIN symbols_rows s
+    ON s.file_id=b.file_id AND s.local_id=b.local_id";
+
+pub(super) fn capture_contracts(c: &Connection) -> Result<()> {
+    c.execute_batch(&format!(
+        "CREATE TEMP TABLE IF NOT EXISTS old_providers(name TEXT,id INTEGER);
+        DELETE FROM old_providers; INSERT INTO old_providers {PROVIDERS};"
+    ))?;
+    Ok(())
+}
+
+pub(super) fn contracts_changed(c: &Connection) -> Result<bool> {
+    Ok(c.query_row(
+        &format!(
+            "WITH providers AS MATERIALIZED ({PROVIDERS})
+        SELECT EXISTS(SELECT * FROM providers EXCEPT SELECT * FROM old_providers)
+            OR EXISTS(SELECT * FROM old_providers EXCEPT SELECT * FROM providers)"
+        ),
+        [],
+        |r| r.get(0),
+    )?)
+}

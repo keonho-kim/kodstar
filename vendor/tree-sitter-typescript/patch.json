@@ -1,5 +1,5 @@
 {
-  "reason": "Preserve JSX property names, TypeScript variance/type-only exports, generic function type arguments and newline-separated type members. Member separators are checked against source tokens by the input adapter.",
+  "reason": "Preserve JSX property names, TypeScript variance/type-only exports, generic function type arguments and newline-separated type members. Member separators are checked against source tokens by the input adapter. Keep type-query calls ambiguous with runtime calls until the type arguments close. A parenthesized decorator can hold an arbitrary expression.",
   "replacements": [
     {
       "file": "node_modules/tree-sitter-javascript/grammar.js",
@@ -41,6 +41,24 @@
       "file": "common/define-grammar.js",
       "before": "    conflicts: ($, previous) => previous.concat([",
       "after": "    conflicts: ($, previous) => previous.concat([\n      [$.primary_expression, $.type_parameter],\n      [$.jsx_attribute, $.constraint],\n      [$.type_annotation, $._closed_signature_return],",
+      "occurrences": 1
+    },
+    {
+      "file": "common/define-grammar.js",
+      "before": "      decorator_parenthesized_expression: $ => seq(\n        '(',\n        choice(\n          $.identifier,\n          alias($.decorator_member_expression, $.member_expression),\n          alias($.decorator_call_expression, $.call_expression),\n        ),\n        ')',\n      ),\n\n",
+      "after": "      decorator_parenthesized_expression: $ => seq('(', $.expression, ')'),\n\n",
+      "occurrences": 1
+    },
+    {
+      "file": "common/define-grammar.js",
+      "before": "      [$.call_expression, $._type_query_call_expression],\n",
+      "after": "",
+      "occurrences": 1
+    },
+    {
+      "file": "common/define-grammar.js",
+      "before": "    conflicts: ($, previous) => previous.concat([",
+      "after": "    conflicts: ($, previous) => previous.concat([\n      [$.call_expression, $._type_query_call_expression],",
       "occurrences": 1
     }
   ]

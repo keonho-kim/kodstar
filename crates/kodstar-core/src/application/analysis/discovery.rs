@@ -70,6 +70,23 @@ impl Pipeline<'_> {
         let mut previous_query = index::previous::PreviousFiles::new(reader)?;
         let mut touched = 0u64;
         let mut packages = LastPackage::default();
+        let settings = &self.selected.settings;
+        // Large parse trees can coexist with small files, but two such
+        // trees must not be resident together. Keep the ordinary job count
+        // and return the entire reservation when the worker drops its input.
+        let majority = settings.input_pool()? / 2 + 1;
+        let load = |entry: &mut inputs::Entry| -> Result<_> {
+            let size = entry.size() as usize;
+            let staging = settings.input_bytes(size)?;
+            let charge = if size >= 256 * 1024 {
+                staging.max(majority)
+            } else {
+                staging
+            };
+            let permit = self.inputs.reserve(charge, cancel)?;
+            let source = entry.read(settings.max_file_bytes, cancel)?;
+            Ok((permit, source))
+        };
         let mut emit = |mut entry: inputs::Entry| {
             let previous = previous_query.get(&entry.relative)?;
             touched += u64::from(previous.is_some());
@@ -84,13 +101,10 @@ impl Pipeline<'_> {
                 } else if entry
                     .relative
                     .extension()
-                    .is_some_and(|extension| extension == "h")
+                    .is_some_and(|extension| extension == "h" || extension == "in")
                     && entry.size() <= self.selected.settings.max_file_bytes as u64
                 {
-                    let input = self
-                        .inputs
-                        .reserve(self.selected.settings.input_per_worker()?, cancel)?;
-                    let source = entry.read(self.selected.settings.max_file_bytes, cancel)?;
+                    let (input, source) = load(&mut entry)?;
                     let language = languages::detect(&entry.relative, &source);
                     detected_input = Some((input, source));
                     language
@@ -154,13 +168,7 @@ impl Pipeline<'_> {
             }
             let (input, source) = match detected_input {
                 Some(input) => input,
-                None => {
-                    let input = self
-                        .inputs
-                        .reserve(self.selected.settings.input_per_worker()?, cancel)?;
-                    let source = entry.read(self.selected.settings.max_file_bytes, cancel)?;
-                    (input, source)
-                }
+                None => load(&mut entry)?,
             };
             let prefix = previous.as_ref().and_then(|old| {
                 usize::try_from(old.size)

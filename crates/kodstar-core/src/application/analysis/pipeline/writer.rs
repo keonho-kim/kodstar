@@ -222,7 +222,7 @@ impl Writer<'_, '_> {
             index::failures::notes(self.connection, context.id, notes)?;
         }
         if retained || partial.is_some() {
-            self.partial(context.id, partial, path, progress)?;
+            self.partial(context.id, partial, notes, path, progress)?;
         }
         if self.resolution == Resolution::Selected
             && !retained
@@ -262,7 +262,7 @@ impl Writer<'_, '_> {
             self.resolution.reset_all(self.connection)?;
         }
         index::failures::notes(self.connection, id, notes)?;
-        self.partial(id, partial, &record.path, progress)?;
+        self.partial(id, partial, notes, &record.path, progress)?;
         self.changed = true;
         Ok(())
     }
@@ -271,10 +271,11 @@ impl Writer<'_, '_> {
         &self,
         file: i64,
         span: Option<SourceSpan>,
+        notes: &[SourceNote],
         path: &Path,
         progress: &mut dyn FnMut(&Progress) -> Result<()>,
     ) -> Result<()> {
-        index::failures::partial(self.connection, file, span)?;
+        index::failures::partial(self.connection, file, span, notes)?;
         if let Some(span) = span {
             progress(&Progress::task(
                 "syntax_partial",

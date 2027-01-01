@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 pub(super) enum Kind {
     Text,
+    Confirmation,
     Flag,
     Choice(&'static [&'static str]),
     Number(u64, u64),
@@ -16,14 +17,29 @@ pub(super) enum Kind {
 }
 
 pub(super) struct Field {
+    pub actions: &'static [&'static str],
     pub name: &'static str,
     pub kind: Kind,
     pub description: &'static str,
 }
 
 impl Field {
+    pub(super) fn new(
+        name: &'static str,
+        kind: Kind,
+        actions: &'static [&'static str],
+        description: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            actions,
+            description,
+        }
+    }
     pub fn schema(&self) -> Value {
         let mut schema = match self.kind {
+            Kind::Confirmation => json!({"enum":[true,"remove_kodstar"]}),
             Kind::Text => json!({"type":"string","minLength":1}),
             Kind::Flag => json!({"type":"boolean"}),
             Kind::Choice(values) => json!({"type":"string","enum":values}),
@@ -39,16 +55,24 @@ impl Field {
             Kind::Relations => json!({"type":"array",
                 "items":{"type":"string","enum":RelationKind::ALL.map(|r| r.as_str())}}),
         };
+        match self.name {
+            "limit" => schema["default"] = json!(crate::agent::DEFAULT_ROWS),
+            "refresh" => schema["default"] = json!("metadata"),
+            "evidence" => schema["default"] = json!("standard"),
+            _ => {}
+        }
         schema["description"] = self.description.into();
         schema
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         let expected = match self.kind {
+            Kind::Confirmation if value == true || value == "remove_kodstar" => return Ok(()),
+            Kind::Confirmation => "true or remove_kodstar",
             Kind::Text
                 if value
                     .as_str()
-                    .is_some_and(|s| !s.is_empty() && !s.contains('\0')) =>
+                    .is_some_and(|s| !s.trim().is_empty() && !s.contains('\0')) =>
             {
                 return Ok(());
             }

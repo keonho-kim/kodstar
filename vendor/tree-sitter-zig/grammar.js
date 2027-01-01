@@ -55,6 +55,7 @@ module.exports = grammar({
   name: 'zig',
 
   conflicts: $ => [
+    [$.async_expression, $.identifier],
     [$.for_expression],
     [$.while_expression],
 
@@ -454,7 +455,7 @@ module.exports = grammar({
       $.expression,
       ')',
     ),
-    asm_clobbers: $ => seq(':', optionalCommaSep(choice($.string, $.multiline_string))),
+    asm_clobbers: $ => seq(':', choice($.anonymous_struct_initializer, optionalCommaSep(choice($.string, $.multiline_string)))),
 
     if_expression: $ => prec.right(seq(
       $._if_prefix,
@@ -851,7 +852,7 @@ module.exports = grammar({
 
     builtin_identifier: _ => /@[A-Za-z_][A-Za-z0-9_]*/,
 
-    identifier: $ => choice($._identifier, seq('@', $.string)),
+    identifier: $ => choice($._identifier, 'async', seq('@', $.string)),
     _identifier: _ => /[A-Za-z_][A-Za-z0-9_]*/,
     _reserved_identifier: _ => choice(
       'undefined',

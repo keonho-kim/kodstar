@@ -1,8 +1,8 @@
 ---
 source: crates/kodstar-cli/tests/startup.rs
-expression: stdout
+expression: help
 ---
-Create an analysis cache under ~/.kodstar for this directory. Later runs update changed files incrementally.
+Create the analysis index in .kodstar/ at the project root. Later runs update changed files incrementally.
 
 First initialization asks you to confirm the target directory. Use --yes in non-interactive sessions. The filesystem root is refused.
 
@@ -14,9 +14,9 @@ Arguments:
 
 Options:
       --verbose <true|false>
-          Enable or disable routine progress, stage timings and result counts on stderr. Defaults to true; pass --verbose false to suppress them. Errors and analysis warnings remain visible. This option does not change result output or structured stdio progress frames, and may appear before or after a command.
-          
-          [default: true]
+          Use --verbose true for progress, stage timings and result counts on stderr. The default is quiet. This option does not change result rows.
+
+          [default: false]
           [possible values: true, false]
 
       --yes
@@ -29,10 +29,10 @@ Options:
           Verify tracked file content hashes instead of relying only on metadata to detect changes. This does not force re-extraction of unchanged files; use --full for that.
 
       --config <config>
-          Read this TOML file after ~/.kodstar/config.toml; command-line settings override both. Relative paths are resolved from the current directory. This explicitly selected file must exist.
+          Read this TOML file after ~/.kodstar/config.toml and the project .kodstar/config.toml. CLI options take precedence. Relative paths are resolved from the current directory. This explicitly selected file must exist.
 
       --root <root>
-          Select an absolute project directory or a path relative to the current directory. Otherwise project commands discover a registered ancestor root. File arguments remain relative to the current directory, not this option.
+          Select an absolute project directory or a path relative to the current directory. Otherwise project commands use the nearest ancestor with a KodStar project marker. File arguments remain relative to the current directory, not this option.
 
       --jobs <jobs>
           Maximum analysis worker count, from 1 to 64. Built-in default: 2; TOML configuration can override it. Memory settings cover inputs, queued work, and worker stacks. C/C++ headers and implementations share the same source parser.
@@ -41,13 +41,13 @@ Options:
           Concurrent scheduling memory envelope in bytes or B, KB, KiB, MB, MiB, GB, or GiB. Built-in default: 268435456 bytes; TOML configuration can override it. Each phase owns its buffers and reserves worker stacks before parsing. The OS may report higher RSS.
 
       --max-file-bytes <max-file-bytes>
-          Positive analysis input limit in bytes per file. Built-in default: 2097152; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.
+          Positive analysis input limit in bytes per file. Built-in default: 10485760; TOML configuration can override it. Larger inputs are reported as skipped in analysis coverage.
 
       --format <format>
-          Choose text, JSON, newline-delimited JSON, or tab-separated values for results on stdout. Progress and diagnostics go to stderr. The stdio session has its own protocol envelope.
-          
-          [default: text]
-          [possible values: text, json, jsonl, tsv]
+          Choose text, agent JSON or newline-delimited JSON for results on stdout. Progress and diagnostics go to stderr.
+
+          [default: json]
+          [possible values: text, json, jsonl]
 
   -h, --help
           Print help (see a summary with '-h')

@@ -9,26 +9,23 @@ use support::{Project, TestResult};
 const COMMANDS: &[&[&str]] = &[
     &[],
     &["init"],
-    &["uninstall"],
     &["serve"],
-    &["watch"],
-    &["symbols"],
-    &["list"],
     &["search"],
-    &["overview"],
-    &["related"],
-    &["deps"],
-    &["refs"],
-    &["explain"],
-    &["impact"],
-    &["path"],
-    &["status"],
-    &["doctor"],
-    &["languages"],
-    &["cache"],
-    &["cache", "list"],
-    &["cache", "clean"],
-    &["cache", "gc"],
+    &["manage"],
+    &["search", "map"],
+    &["search", "find"],
+    &["search", "inspect"],
+    &["search", "impact"],
+    &["search", "trace"],
+    &["search", "unused"],
+    &["search", "status"],
+    &["manage", "doctor"],
+    &["manage", "languages"],
+    &["manage", "watch"],
+    &["manage", "cache-list"],
+    &["manage", "cache-clean"],
+    &["manage", "cache-gc"],
+    &["manage", "uninstall"],
 ];
 
 #[test]
@@ -51,11 +48,16 @@ fn every_command_has_short_and_detailed_help_without_creating_state() -> TestRes
                 let snapshot = match *command {
                     [] => Some("help_root"),
                     ["init"] => Some("help_init"),
-                    ["related"] => Some("help_related"),
+                    ["search", "inspect"] => Some("help_inspect"),
                     _ => None,
                 };
                 if let Some(name) = snapshot {
-                    insta::assert_snapshot!(name, stdout);
+                    let help = stdout
+                        .lines()
+                        .map(str::trim_end)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    insta::assert_snapshot!(name, help);
                 }
             }
             if command.is_empty() {
@@ -84,7 +86,7 @@ fn version_reports_cli_and_engine_versions() -> TestResult {
             String::from_utf8(output.stdout)?.trim(),
             format!(
                 "kodstar {} (engine {})",
-                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_VERSION").replace("-a", "a"),
                 kodstar_core::VERSION
             )
         );

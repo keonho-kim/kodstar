@@ -73,7 +73,11 @@ pub(in crate::infrastructure::formats::components) fn prepare(
                     &mut mask[comment..region.body.end],
                 );
             }
-            mask[region.body.end] = b';';
+            // Only a closing tag supplies an implicit semicolon. An EOF
+            // body must satisfy PHP's ordinary statement terminator rules.
+            if let Some(end) = mask.get_mut(region.body.end) {
+                *end = b';';
+            }
             parts += 1;
             at = region.end;
         } else {
@@ -134,7 +138,11 @@ pub(in crate::infrastructure::formats::components) fn php(
     let (end, trailing_comment) = code_end(source, begin, close, cancel)?;
     Ok(Some(Php {
         body: begin..end,
-        end: end + close.len(),
+        end: if end == source.len() {
+            end
+        } else {
+            end + close.len()
+        },
         trailing_comment,
     }))
 }
@@ -188,6 +196,9 @@ fn code_end(
             depth += 1;
         }
         at += 1;
+    }
+    if close == b"?>" && quote.is_none() && !block_comment {
+        return Ok((source.len(), line_comment));
     }
     Err(Error::input(
         "source_syntax_error",

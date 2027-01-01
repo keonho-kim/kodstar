@@ -42,10 +42,16 @@ pub(super) fn run(
             })
             .collect::<Vec<_>>()
             .join(" UNION ALL ");
-        let predicate = format!("s.name_key_id IN ({ranges}) AND (
+        let mut predicate = format!("s.name_key_id IN ({ranges}) AND (
             (s.language NOT IN ('commonlisp','rust') AND s.name_key>=?1 AND (?4 IS NULL OR s.name_key<?4))
             OR (s.language='commonlisp' AND s.name_key>=?2 AND (?5 IS NULL OR s.name_key<?5))
             OR (s.language='rust' AND s.name_key>=?3 AND (?6 IS NULL OR s.name_key<?6)))");
+        if name.contains("::") {
+            predicate.push_str(
+                " OR s.qualified_name_id IN (SELECT id FROM atoms
+                WHERE value>=?1 AND (?4 IS NULL OR value<?4))",
+            );
+        }
         stream_symbols(
             c,
             &predicate,
@@ -56,12 +62,21 @@ pub(super) fn run(
             summary,
         )
     } else {
-        stream_symbols(
-            c,
-            "s.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?2,?3)) AND (
+        let exact = "s.name_key_id IN (SELECT id FROM atoms WHERE value IN (?1,?2,?3)) AND (
                 (s.language NOT IN ('commonlisp','rust') AND s.name_key=?1)
                 OR (s.language='commonlisp' AND s.name_key=?2)
-                OR (s.language='rust' AND s.name_key=?3))",
+                OR (s.language='rust' AND s.name_key=?3))";
+        let qualified;
+        let predicate = if name.contains("::") {
+            qualified =
+                format!("{exact} OR s.qualified_name_id=(SELECT id FROM atoms WHERE value=?1)");
+            &qualified
+        } else {
+            exact
+        };
+        stream_symbols(
+            c,
+            predicate,
             &[&name, &lisp, &rust],
             limit,
             cancel,

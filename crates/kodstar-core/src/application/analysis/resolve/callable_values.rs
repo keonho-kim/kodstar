@@ -34,33 +34,21 @@ impl Lookup<'_, '_> {
         {
             return Ok(ValueOrigin::Other);
         }
-        let marked:Option<bool>=self.connection.cached_row(
+        let marked = if let Some(data) = self.prepared.lexical.borrow().for_file(context.id) {
+            data.callable_marker(scope, position)
+        } else {
+            self.connection.cached_row(
             "SELECT coalesce(module_name=(SELECT id FROM atoms WHERE value='getattr'),0)
              FROM bindings_rows WHERE file_id=?1 AND scope_id=?2
              AND name_key=(SELECT id FROM atoms WHERE value='@callable-value')
              AND start_byte=?3 AND kind=(SELECT id FROM atoms WHERE value='callable_value') LIMIT 1",
-             params![self.origin_file,scope,position],|r|r.get(0)).optional()?;
+             params![self.origin_file,scope,position],|r|r.get(0)).optional()?
+        };
         match marked {
             None => Ok(ValueOrigin::Other),
             Some(false) => Ok(ValueOrigin::Name),
             Some(true) => {
-                let frame = self.external_scope()?;
-                self.expression(context, scope, position, "getattr", 0)?;
-                // getattr must observe shadowing recorded by this very lookup.
-                self.prepared.journal.borrow_mut().prepare_read()?;
-                self.materialize_externals()?;
-                let builtin:bool=self.connection.cached_row("SELECT
-                    NOT EXISTS(SELECT 1 FROM resolution_candidates)
-                    AND EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key='builtin:python:getattr')
-                    AND NOT EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key<>'builtin:python:getattr')
-                    AND NOT EXISTS(SELECT 1 FROM resolution_dependencies WHERE fact_id=?2 AND kind LIKE 'scope:%' AND lookup_key GLOB '*:getattr' AND found=1)",params![self.external_scope_id,self.fact],|r|r.get(0))?;
-                self.connection
-                    .cached_execute("DELETE FROM resolution_candidates", [])?;
-                self.finish_external_scope(frame, false)?;
-                self.reason = None;
-                self.candidate_only = false;
-                self.rule = "lexical_binding";
-                self.dependency("getattr_origin", "getattr", builtin)?;
+                let builtin = self.builtin_getattr(context, scope, position)?;
                 Ok(if builtin {
                     ValueOrigin::Getattr
                 } else {
@@ -68,6 +56,31 @@ impl Lookup<'_, '_> {
                 })
             }
         }
+    }
+
+    pub(super) fn builtin_getattr(
+        &mut self,
+        context: &FileContext,
+        scope: u32,
+        position: usize,
+    ) -> Result<bool> {
+        let frame = self.external_scope()?;
+        self.expression(context, scope, position, "getattr", 0)?;
+        // The lookup owns its shadowing evidence. Reading it back through
+        // SQL would spill the dependency journal for the entire worker.
+        self.materialize_externals()?;
+        let builtin = !self.getattr_shadowed && self.connection.cached_row("SELECT
+                    NOT EXISTS(SELECT 1 FROM resolution_candidates)
+                    AND EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key='builtin:python:getattr')
+                    AND NOT EXISTS(SELECT 1 FROM resolution_externals WHERE scope=?1 AND key<>'builtin:python:getattr')",[self.external_scope_id],|r|r.get::<_,bool>(0))?;
+        self.connection
+            .cached_execute("DELETE FROM resolution_candidates", [])?;
+        self.finish_external_scope(frame, false)?;
+        self.reason = None;
+        self.candidate_only = false;
+        self.rule = "lexical_binding";
+        self.dependency("getattr_origin", "getattr", builtin)?;
+        Ok(builtin)
     }
 
     pub(super) fn callable_value_targets(

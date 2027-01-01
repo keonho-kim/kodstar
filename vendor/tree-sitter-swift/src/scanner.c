@@ -970,7 +970,9 @@ static bool eat_raw_str_part(
     enum TokenType *symbol_result
 ) {
     uint32_t hash_count = state->ongoing_raw_str_hash_count;
-    if (!valid_symbols[RAW_STR_PART]) {
+    if (!valid_symbols[RAW_STR_PART] && !valid_symbols[HASH_SYMBOL] &&
+        !valid_symbols[DIRECTIVE_IF] && !valid_symbols[DIRECTIVE_ELSEIF] &&
+        !valid_symbols[DIRECTIVE_ELSE] && !valid_symbols[DIRECTIVE_ENDIF]) {
         return false;
     } else if (hash_count == 0) {
         // If this is a raw_str_part, it's the first one - look for hashes
@@ -984,11 +986,12 @@ static bool eat_raw_str_part(
         }
 
         if (lexer->lookahead == '"') {
+            if (!valid_symbols[RAW_STR_PART]) return false;
             advance(lexer);
         } else if (hash_count == 1) {
             lexer->mark_end(lexer);
             *symbol_result = find_possible_compiler_directive(lexer);
-            return true;
+            return valid_symbols[*symbol_result];
         } else {
             return false;
         }

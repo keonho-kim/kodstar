@@ -74,7 +74,7 @@ TEST_CASE( R"tag(raw "title" (x))tag" ) { CHECK(value() == R"("ab"cd")"s); }
         },
         &QueryOptions {
             refresh: Refresh::None,
-            include_candidates: true,
+            evidence: kodstar_core::Evidence::All,
             ..QueryOptions::default()
         },
         &Cancellation::default(),

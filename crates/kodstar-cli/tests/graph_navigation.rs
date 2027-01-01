@@ -44,7 +44,7 @@ fn overview_ranked_search_and_undirected_path_use_indexed_evidence() -> TestResu
         fs::write(project.root.join(path), source)?;
     }
     json(&project, &["init", "--format", "json"])?;
-    let overview = json(&project, &["overview", "--all", "--format", "json"])?;
+    let overview = json(&project, &["search", "map", "--all", "--format", "json"])?;
     let rows = overview["results"].as_array().ok_or("overview rows")?;
     assert!(rows.iter().any(|row| row["kind"] == "module_dependency"));
     assert!(rows.iter().any(|row| row["kind"] == "hub"
@@ -55,8 +55,10 @@ fn overview_ranked_search_and_undirected_path_use_indexed_evidence() -> TestResu
         &project,
         &[
             "search",
+            "find",
             "shared store order",
-            "--ranked",
+            "--mode",
+            "ranked",
             "--format",
             "json",
         ],
@@ -73,7 +75,8 @@ fn overview_ranked_search_and_undirected_path_use_indexed_evidence() -> TestResu
     let result = json(
         &project,
         &[
-            "path",
+            "search",
+            "trace",
             selectors[0],
             selectors[1],
             "--relation",
@@ -89,10 +92,12 @@ fn overview_ranked_search_and_undirected_path_use_indexed_evidence() -> TestResu
     let result = json(
         &project,
         &[
-            "path",
+            "search",
+            "trace",
             selectors[0],
             selectors[1],
-            "--undirected",
+            "--direction",
+            "undirected",
             "--relation",
             "calls",
             "--format",
@@ -107,10 +112,12 @@ fn overview_ranked_search_and_undirected_path_use_indexed_evidence() -> TestResu
     assert_eq!(hops[1]["target"]["name"], "StoreOrder");
 
     let bounded = project.run(&[
-        "path",
+        "search",
+        "trace",
         selectors[0],
         selectors[1],
-        "--undirected",
+        "--direction",
+        "undirected",
         "--relation",
         "calls",
         "--max-nodes",
@@ -148,7 +155,7 @@ fn overview_identifies_cross_package_dependencies_and_import_cycles() -> TestRes
         fs::write(project.root.join(path), source)?;
     }
     json(&project, &["init", "--format", "json"])?;
-    let result = json(&project, &["overview", "--all", "--format", "json"])?;
+    let result = json(&project, &["search", "map", "--all", "--format", "json"])?;
     let rows = result["results"].as_array().ok_or("overview rows")?;
     assert!(
         rows.iter().any(|row| row["kind"] == "package_dependency"
@@ -161,7 +168,7 @@ fn overview_identifies_cross_package_dependencies_and_import_cycles() -> TestRes
             .any(|row| row["kind"] == "import_cycle" && row["files"] == 2),
         "{result:#}"
     );
-    let bounded = project.run(&["overview", "--max-nodes", "1", "--format", "json"])?;
+    let bounded = project.run(&["search", "map", "--max-nodes", "1", "--format", "json"])?;
     assert_eq!(bounded.status.code(), Some(3));
     let bounded: Value = serde_json::from_slice(&bounded.stdout)?;
     assert_eq!(bounded["visited_count"], 1);
@@ -191,7 +198,16 @@ fn refresh_retargets_an_unchanged_caller() -> TestResult {
             .as_str()
             .map(str::to_owned)
     };
-    let deps = ["deps", "main.rs", "caller", "--format", "json"];
+    let deps = [
+        "search",
+        "inspect",
+        "--direction",
+        "out",
+        "main.rs",
+        "caller",
+        "--format",
+        "json",
+    ];
     assert_eq!(target(&json(&project, &deps)?).as_deref(), Some("one.rs"));
     fs::write(
         project.root.join("routing.rs"),
@@ -213,7 +229,9 @@ fn explanation_links_document_evidence_after_edits() -> TestResult {
         if line == 5 {
             fs::write(&path, "# Decision\n\nNotes\n\n## Review\n")?;
         }
-        let mut args = vec!["explain", "main.rs", "decision", "--format", "json"];
+        let mut args = vec![
+            "search", "inspect", "--view", "explain", "main.rs", "decision", "--format", "json",
+        ];
         args.extend(flags);
         let result = json(&project, &args)?;
         let docs: Vec<_> = result["results"]

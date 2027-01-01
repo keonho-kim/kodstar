@@ -22,6 +22,23 @@ pub(super) fn scan(
     verify: bool,
     cancel: &Cancellation,
 ) -> Result<bool> {
+    let mut listing = Listing::new(root, cache_home, &settings.exclude);
+    let edits = match &listing {
+        Some(hint) if !verify => hint.edits(
+            connection,
+            root,
+            directory,
+            cancel,
+            super::listing::Purpose::Collect,
+        )?,
+        _ => None,
+    };
+    // A validated listing already checked every file and directory. Avoid
+    // counting rows and preparing mutation statements on an unchanged tree.
+    if edits.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(false);
+    }
+    let incremental = edits.is_some();
     let old_count: u64 =
         connection.query_row("SELECT count(*) FROM snapshot_files", [], |r| r.get(0))?;
     let mut previous =
@@ -38,7 +55,9 @@ pub(super) fn scan(
         let prior = if old_count == 0 {
             None
         } else {
-            seen.push(connection, path, cancel)?;
+            if !incremental {
+                seen.push(connection, path, cancel)?;
+            }
             previous
                 .query_row([path], |r| {
                     Ok((r.get::<_, [u8; 56]>(0)?, r.get::<_, [u8; 32]>(1)?))
@@ -69,11 +88,7 @@ pub(super) fn scan(
         }
         Ok(())
     };
-    let mut listing = Listing::new(root, cache_home, &settings.exclude);
-    if !verify
-        && let Some(listing) = &listing
-        && let Some(edits) = listing.edits(connection, root, cancel)?
-    {
+    if let Some(edits) = edits {
         for entry in edits {
             visit(entry)?;
         }

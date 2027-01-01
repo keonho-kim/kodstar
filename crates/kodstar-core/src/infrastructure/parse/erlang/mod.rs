@@ -97,18 +97,50 @@ impl Extractor<'_> {
                     self.named_callable_value(node, context, "erlang_fun", expression)?;
                 }
             }
-            "macro_call_expr" => {
-                if let Some(name) = node.child_by_field_name("name") {
+            "macro_call_expr" | "pp_define" => {
+                let definition = node.kind() == "pp_define";
+                let head = if definition {
+                    node.child_by_field_name("lhs")
+                } else {
+                    Some(node)
+                };
+                if let Some(head) = head
+                    && let Some(name) = head.child_by_field_name("name")
+                {
                     let mut expression =
                         self.bounded_text(text(name, self.source).trim_matches('\''))?;
-                    if let Some(args) = node.child_by_field_name("args") {
+                    if let Some(args) = head.child_by_field_name("args") {
                         self.append_signature(
                             &mut expression,
                             &["/", &args.named_child_count().to_string()],
                         )?;
                     }
                     self.append_signature(&mut expression, &["!"])?;
-                    self.usage(context, expression, RelationKind::References, span(name))?;
+                    let frame = if definition {
+                        node.child_by_field_name("replacement")
+                    } else {
+                        node.parent().filter(|p| p.named_child(0) == Some(node))
+                    };
+                    let role = match frame.map(|n| n.kind()) {
+                        Some("macro_case_prefix" | "macro_case_expr") => Some("case"),
+                        Some("macro_catch_prefix" | "macro_catch_clause") => Some("catch"),
+                        _ => None,
+                    };
+                    if let Some(role) = role {
+                        (self.emit)(Fact::Binding(Binding {
+                            scope: context.scope,
+                            name: "@clause".into(),
+                            target: definition.then_some(context.owner),
+                            module: Some(role.into()),
+                            imported_name: Some(expression.clone()),
+                            type_name: None,
+                            kind: "erlang_clause",
+                            span: span(name),
+                        }))?;
+                    }
+                    if !definition {
+                        self.usage(context, expression, RelationKind::References, span(name))?;
+                    }
                 }
             }
             "record_expr" | "record_field_expr" | "record_index_expr" => {

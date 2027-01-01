@@ -14,7 +14,7 @@ fn file_and_sql_lookups_agree_on_shadowing_and_language_rules()
 -> Result<(), Box<dyn std::error::Error>> {
     let temporary = tempfile::tempdir()?;
     let c = index::open(
-        &temporary.path().join("index.sqlite"),
+        &temporary.path().canonicalize()?.join("index.sqlite"),
         temporary.path(),
         true,
         2 << 20,

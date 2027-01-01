@@ -208,6 +208,10 @@
         "named": true
       },
       {
+        "type": "destructuring_statement",
+        "named": true
+      },
+      {
         "type": "do_while_statement",
         "named": true
       },
@@ -906,6 +910,29 @@
       "types": [
         {
           "type": "delegation_specifier",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "destructuring_statement",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "expression",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "variable_declaration",
           "named": true
         }
       ]
@@ -1739,11 +1766,15 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
         {
           "type": "type",
+          "named": true
+        },
+        {
+          "type": "type_modifiers",
           "named": true
         }
       ]
@@ -2240,6 +2271,10 @@
         {
           "type": "annotation",
           "named": true
+        },
+        {
+          "type": "context_parameters",
+          "named": true
         }
       ]
     }
@@ -2631,6 +2666,10 @@
     "named": false
   },
   {
+    "type": "\"\"\"\"\"",
+    "named": false
+  },
+  {
     "type": "$",
     "named": false
   },
@@ -2779,6 +2818,10 @@
     "named": false
   },
   {
+    "type": "?::",
+    "named": false
+  },
+  {
     "type": "@",
     "named": false
   },
@@ -2796,6 +2839,10 @@
   },
   {
     "type": "actual",
+    "named": false
+  },
+  {
+    "type": "all",
     "named": false
   },
   {

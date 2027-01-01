@@ -40,45 +40,29 @@ impl Lookup<'_, '_> {
                 );
                 return Ok(Some(Disposition::Handled));
             };
-            self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT target FROM http_effective WHERE method IN (?1,'ALL','USE') AND path=?2",params![method,path])?;
-            let mut q=self.connection.cached_prepare("SELECT DISTINCT path,target FROM http_effective WHERE method IN (?1,'ALL','USE') AND (instr(path,':')>0 OR instr(path,'*')>0)")?;
-            let mut rows = q.query([method])?;
-            while let Some(row) = rows.next()? {
-                let pattern: String = row.get(0)?;
-                if web::route_matches(&pattern, &path) {
-                    self.connection.cached_execute(
-                        "INSERT OR IGNORE INTO resolution_candidates VALUES(?1)",
-                        [row.get::<_, i64>(1)?],
-                    )?;
-                }
-            }
-            let found: bool = self.connection.cached_row(
-                "SELECT EXISTS(SELECT 1 FROM resolution_candidates)",
-                [],
-                |r| r.get(0),
-            )?;
-            self.dependency("http_route", &format!("{method} {path}"), found)?;
+            self.http_link(method, &path, false, true)?;
             return Ok(Some(Disposition::Handled));
         }
         if self.relation == "handles" {
-            let data:Option<(u32,usize,String)>=self.connection.cached_row("SELECT b.scope_id,b.start_byte,b.module_name FROM bindings b JOIN facts f ON f.file_id=b.file_id AND f.start_byte=b.start_byte WHERE f.id=?1 AND b.kind='hono_route' LIMIT 1",[self.fact],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let data:Option<(u32,usize,String)>=self.connection.cached_row("SELECT b.scope_id,b.start_byte,b.module_name FROM bindings b JOIN facts f ON f.file_id=b.file_id AND f.start_byte=b.start_byte WHERE f.id=?1 AND b.kind='http_route' LIMIT 1",[self.fact],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
             let Some((scope, position, data)) = data else {
                 return Ok(Some(Disposition::Discarded));
             };
             let route: Route = serde_json::from_str(&data)
-                .map_err(|e| Error::caused_by("invalid Hono route evidence", e))?;
-            if self
-                .hono_app(context, scope, position, &route.app, 0)?
-                .is_none()
-            {
-                return Ok(Some(Disposition::Discarded));
-            }
-            self.rule = if route.method == "USE" || !route.last {
-                "explicit_hono_middleware_registration"
+                .map_err(|e| Error::caused_by("invalid route evidence", e))?;
+            self.rule = if let Some(app) = &route.app {
+                if self.hono_app(context, scope, position, app, 0)?.is_none() {
+                    return Ok(Some(Disposition::Discarded));
+                }
+                if route.method == "USE" || !route.last {
+                    "explicit_hono_middleware_registration"
+                } else {
+                    "explicit_hono_registration"
+                }
             } else {
-                "explicit_hono_registration"
+                "explicit_route_registration"
             };
-            self.reason = Some("Hono handler or static route expression is not established");
+            self.reason = Some("route handler is not statically established");
             self.connection.cached_execute("INSERT OR IGNORE INTO resolution_candidates SELECT target FROM http_routes WHERE file=?1 AND slot=?2",params![context.id,position])?;
             return Ok(Some(Disposition::Handled));
         }
@@ -135,5 +119,82 @@ impl Lookup<'_, '_> {
             self.binding(context, scope, position, &receiver)?
                 .is_some_and(|b| b.kind == "parameter" && Some(b.scope) == parameter),
         ))
+    }
+}
+
+impl Lookup<'_, '_> {
+    /// Literal method/path pairs take precedence within one protocol layer.
+    /// An API contract is a separate hop from its implementation.
+    pub(in crate::application::analysis::resolve) fn http_link(
+        &mut self,
+        method: &str,
+        path: &str,
+        api: bool,
+        markup: bool,
+    ) -> Result<bool> {
+        let exact = self.insert_routes(method, path, api, false)?;
+        if !api && (markup || !self.has_candidates()?) {
+            self.insert_routes("ALL", path, false, false)?;
+            if markup {
+                self.insert_routes("USE", path, false, false)?;
+                self.insert_routes(method, path, false, true)?;
+            }
+        }
+        let found = self.has_candidates()?;
+        self.dependency(
+            if api { "api_route" } else { "http_route" },
+            &format!("{method} {path}"),
+            found,
+        )?;
+        if found && (!markup || exact == 1 && !path.contains([':', '*'])) {
+            self.rule = "literal_http_route";
+            self.candidate_only = false;
+            self.reason = Some("the static method and route match; deployment is not established");
+        }
+        Ok(found)
+    }
+
+    /// Probe a prefix only at segment boundaries. Each parameterized
+    /// declaration belongs to exactly one bucket, even after a mount.
+    fn insert_routes(
+        &self,
+        method: &str,
+        path: &str,
+        api: bool,
+        middleware: bool,
+    ) -> Result<usize> {
+        let any_stage = matches!(method, "USE" | "ALL");
+        let exact=self.connection.cached_execute(
+            "INSERT OR IGNORE INTO resolution_candidates
+             SELECT target FROM http_effective WHERE method=?1 AND path=?2 AND (root='api')=?3 AND (?4 OR last=?5)",
+             params![method,path,api,any_stage,!middleware])?;
+        if (exact > 0 && !any_stage) || path.contains([':', '*']) {
+            return Ok(exact);
+        }
+        let mut candidates=self.connection.cached_prepare(
+            "SELECT path,target FROM http_effective WHERE method=?1 AND prefix=?2 AND prefix IS NOT NULL
+             AND (root='api')=?3 AND (?4 OR last=?5)")?;
+        for offset in path
+            .match_indices('/')
+            .map(|(i, _)| i)
+            .chain(std::iter::once(path.len()))
+        {
+            let mut rows = candidates.query(params![
+                method,
+                &path[..offset],
+                api,
+                any_stage,
+                !middleware
+            ])?;
+            while let Some(row) = rows.next()? {
+                if web::route_matches(&row.get::<_, String>(0)?, path) {
+                    self.connection.cached_execute(
+                        "INSERT OR IGNORE INTO resolution_candidates VALUES(?)",
+                        [row.get::<_, i64>(1)?],
+                    )?;
+                }
+            }
+        }
+        Ok(exact)
     }
 }

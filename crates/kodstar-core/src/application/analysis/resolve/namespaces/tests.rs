@@ -14,7 +14,7 @@ fn php_namespace_declarations_and_importable_owners_have_distinct_visibility()
 
     let temporary = tempfile::tempdir()?;
     let c = index::open(
-        &temporary.path().join("index.sqlite"),
+        &temporary.path().canonicalize()?.join("index.sqlite"),
         temporary.path(),
         true,
         2 << 20,

@@ -29,12 +29,7 @@ impl Extractor<'_> {
                 .is_some_and(|p| matches!(p.kind(), "body_statement" | "then" | "else"))
         {
             if matches!(text(node, self.source), "private" | "protected" | "public") {
-                self.ruby_barrier(
-                    c,
-                    "method visibility mutation",
-                    BarrierScope::Owner,
-                    span(node),
-                )?;
+                self.ruby_barrier(c, text(node, self.source), BarrierScope::Owner, span(node))?;
                 return Ok(true);
             }
             self.usage(

@@ -17,10 +17,11 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
                 ));
             }
         }
-        Query::Overview => {}
+        Query::Overview | Query::Unused => {}
         Query::Related { selector }
         | Query::Deps { selector }
         | Query::Refs { selector }
+        | Query::Flow { selector }
         | Query::Explain { selector } => object(selector)?,
         Query::Path { from, to } => {
             object(from)?;
@@ -44,7 +45,7 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
     }
     if options.direction == Some(Direction::Undirected) && !matches!(query, Query::Path { .. }) {
         return Err(Error::argument(
-            "undirected traversal is only available for path",
+            "undirected traversal is only available for trace",
         ));
     }
     if matches!(query, Query::Deps { .. })
@@ -67,7 +68,11 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
     }
     let definitions = matches!(
         query,
-        Query::Symbols { .. } | Query::Search { .. } | Query::Overview
+        Query::Flow { .. }
+            | Query::Symbols { .. }
+            | Query::Search { .. }
+            | Query::Overview
+            | Query::Unused
     );
     let traversal = matches!(
         query,
@@ -80,7 +85,7 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
     if definitions
         && (options.direction.is_some()
             || !options.relations.is_empty()
-            || options.include_candidates
+            || options.evidence != super::Evidence::Standard
             || options.include_external)
     {
         return Err(Error::argument(
@@ -90,8 +95,11 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
     if !traversal && !matches!(options.depth, Depth::Default) {
         return Err(Error::argument("depth requires a traversal query"));
     }
-    let supports_visits =
-        traversal || matches!(query, Query::Overview | Query::RankedSearch { .. });
+    let supports_visits = traversal
+        || matches!(
+            query,
+            Query::Overview | Query::Unused | Query::RankedSearch { .. }
+        );
     if !supports_visits && !matches!(options.max_nodes, Limit::Default) {
         return Err(Error::argument(
             "this query does not accept a visited-item limit",
@@ -109,7 +117,7 @@ pub(super) fn validate(options: &QueryOptions, query: &Query) -> Result<()> {
         )
     {
         return Err(Error::argument(
-            "member selection requires related, deps, refs, or explain",
+            "member selection requires a named symbol in inspect",
         ));
     }
     Ok(())

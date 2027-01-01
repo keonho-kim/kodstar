@@ -74,7 +74,7 @@ pub(super) fn run(
                 if let Some(append) = &mut append {
                     append.push(language, &mut fact);
                 }
-                fingerprint.push(language, &mut fact);
+                fingerprint.push(language, &mut fact, &work.source);
                 positions.push(&fact);
                 replay.push(language, fact);
                 Ok(())
@@ -157,7 +157,7 @@ fn stream(
         work.kind,
         &events.cancel,
         &mut |language, mut fact| {
-            fingerprint.push(language, &mut fact);
+            fingerprint.push(language, &mut fact, &work.source);
             batch.push(language, fact)
         },
     )?;

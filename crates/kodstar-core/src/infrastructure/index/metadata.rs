@@ -51,6 +51,7 @@ pub(crate) fn revision(c: &Connection) -> Result<(i64, u64, u32)> {
 
 #[derive(Queryable)]
 pub(crate) struct Binding {
+    pub root: Vec<u8>,
     pub root_identity: Option<String>,
     pub source_token: Option<String>,
     pub generation: i64,
@@ -62,6 +63,7 @@ pub(crate) fn binding(c: &Connection) -> Result<Binding> {
     Ok(orm::one(
         c,
         m::table.find(1).select((
+            m::root,
             m::root_identity,
             m::source_token,
             m::generation,
@@ -102,6 +104,7 @@ pub(crate) fn status(c: &Connection) -> Result<Status> {
 
 #[derive(Queryable)]
 pub(crate) struct Previous {
+    pub root: Vec<u8>,
     pub root_identity: Option<String>,
     pub source_token: Option<String>,
     pub generation: i64,
@@ -122,6 +125,23 @@ impl Previous {
     }
 }
 
+/// Saved generations can still answer older queries. Absence of use is
+/// meaningful only when this generation recorded visibility and escapes.
+pub(crate) fn require_current_evidence(c: &Connection) -> Result<()> {
+    let current: bool = orm::scalar(
+        c,
+        m::table.find(1).select(
+            m::extraction_version
+                .eq(i64::from(super::EXTRACTION_VERSION))
+                .and(m::relation_registry_version.eq(i64::from(RELATION_REGISTRY_VERSION))),
+        ),
+    )?;
+    if !current {
+        return Err(Error::operation(super::EVIDENCE_UPDATE));
+    }
+    Ok(())
+}
+
 pub(crate) fn previous(c: &Connection, source_token: &str) -> Result<Previous> {
     let current = m::source_token
         .is(source_token)
@@ -130,6 +150,7 @@ pub(crate) fn previous(c: &Connection, source_token: &str) -> Result<Previous> {
     Ok(orm::one(
         c,
         m::table.find(1).select((
+            m::root,
             m::root_identity,
             m::source_token,
             m::generation,
@@ -140,6 +161,15 @@ pub(crate) fn previous(c: &Connection, source_token: &str) -> Result<Previous> {
             current,
         )),
     )?)
+}
+
+/// The full rebuild and the root change must commit or roll back together.
+pub(crate) fn relocate(c: &Connection, root: &std::path::Path) -> Result<()> {
+    orm::execute(
+        c,
+        diesel::update(m::table.find(1)).set(m::root.eq(root.as_os_str().as_encoded_bytes())),
+    )?;
+    Ok(())
 }
 
 pub(crate) fn complete(

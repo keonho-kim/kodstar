@@ -7,6 +7,7 @@
 
 pub(crate) mod auxiliary;
 pub(crate) mod components;
+pub(crate) mod contracts;
 mod dotnet;
 pub(crate) mod htmx;
 pub(crate) mod markup;

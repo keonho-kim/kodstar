@@ -1,5 +1,5 @@
 {
-  "reason": "Treat Common Lisp strings as reader strings; FORMAT directives are runtime semantics and must not reject valid string contents.",
+  "reason": "Treat Common Lisp strings as reader strings; FORMAT directives are runtime semantics and must not reject valid string contents. A declaration keyword also denotes a symbol inside ordinary or quoted list data. Resolve declaration/list ambiguity only after reading the complete form.",
   "replacements": [
     {
       "file": "grammar.js",
@@ -11,6 +11,18 @@
       "file": "grammar.js",
       "before": "        str_lit: $ =>\n            seq(\n                '\"',\n                repeat(choice(\n                    token.immediate(prec(1, /[^\\\\~\"]+/)),\n                    token.immediate(seq(/\\\\./)),\n                    $.format_specifier,\n                )),\n                optional('~'),\n                '\"',\n            ),\n",
       "after": "        str_lit: $ => seq(\n            '\"',\n            repeat(choice(token.immediate(/[^\\\\\"]/), token.immediate(/\\\\[\\s\\S]/))),\n            '\"',\n        ),\n",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "choice(prec(PREC.SPECIAL, $.defun),",
+      "after": "choice(prec(PREC.SPECIAL, $.defun),\n                prec.dynamic(-1, seq(field('open', \"(\"),\n                    field('value', alias($.defun_keyword, $.sym_lit)),\n                    repeat(choice(field('value', $._form), $._gap)),\n                    field('close', \")\"))),",
+      "occurrences": 1
+    },
+    {
+      "file": "grammar.js",
+      "before": "        [$.for_clause_word, $.package_lit],",
+      "after": "        [$._bare_list_lit, $.defun_header],\n        [$.for_clause_word, $.package_lit],",
       "occurrences": 1
     }
   ]

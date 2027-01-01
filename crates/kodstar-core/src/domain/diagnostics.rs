@@ -12,11 +12,12 @@ use std::path::Path;
 mod input;
 pub(crate) use input::InputIssue;
 
-/// Source locations that survive extraction without losing a declaration or scope.
+/// Bounded recovery information retained with the current source generation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum SourceNote {
     MacroFragment(usize),
     RecoveredDiscard(usize),
+    Incomplete(Gap),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -149,6 +150,8 @@ pub struct Coverage {
     pub partial_files: u64,
     /// Valid preprocessing fragments without a standalone expression context.
     pub fragment_files: u64,
+    /// Files with static macro effects inferred from headers or local definitions.
+    pub modeled_macro_files: u64,
     /// Missing inherited configurations.
     pub configuration_incomplete_files: u64,
     pub unsupported_files: u64,
@@ -164,4 +167,52 @@ pub struct Diagnostic {
     pub message: String,
     pub file: Option<String>,
     pub line: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Gap {
+    Editor,
+    EmptyCase,
+    MissingCloser,
+    Marker,
+    Delimiter,
+}
+
+impl Gap {
+    pub(crate) fn guidance(self) -> &'static str {
+        match self {
+            Self::Editor => {
+                "Swift editor placeholder. Supply the missing argument before relying on the containing declaration."
+            }
+            Self::EmptyCase => {
+                "Empty Swift switch branch. Its body is unknown. Other complete declarations remain searchable."
+            }
+            Self::MissingCloser => {
+                "Missing closing brace at end of file. Recovered the declaration for navigation only."
+            }
+            Self::Marker => {
+                "The JavaScript input contains only a text marker and has no executable statements."
+            }
+            Self::Delimiter => {
+                "Unmatched closing parenthesis after the PHP opening tag. No executable declaration precedes it."
+            }
+        }
+    }
+}
+
+impl Diagnostic {
+    /// Only fixed recovery guidance may cross the agent boundary. Never
+    /// forward arbitrary database messages, source code or absolute paths.
+    pub fn recovery_guidance(&self) -> Option<&'static str> {
+        [
+            Gap::Editor,
+            Gap::EmptyCase,
+            Gap::MissingCloser,
+            Gap::Marker,
+            Gap::Delimiter,
+        ]
+        .into_iter()
+        .map(Gap::guidance)
+        .find(|hint| *hint == self.message)
+    }
 }

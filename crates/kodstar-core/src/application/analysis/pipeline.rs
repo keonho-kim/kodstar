@@ -37,6 +37,17 @@ pub(super) struct Output {
     pub jobs: usize,
 }
 
+pub(super) fn extract(
+    input: Input<'_>,
+    connection: &Connection,
+    cancel: &Cancellation,
+    progress: &mut dyn FnMut(&Progress) -> Result<()>,
+) -> Result<Output> {
+    let mut output = run(Input { ..input }, connection, cancel, progress)?;
+    super::demand::expand(&input, connection, cancel, progress, &mut output)?;
+    Ok(output)
+}
+
 pub(super) fn run(
     input: Input<'_>,
     connection: &Connection,
@@ -74,13 +85,7 @@ pub(super) fn run(
     let internal = Cancellation::default();
     let (events_tx, events_rx) = channel::bounded(selected.settings.jobs * 4);
     let (work_tx, work_rx) = channel::bounded::<Work>(selected.settings.jobs);
-    let inputs = ByteBudget::new(
-        selected
-            .settings
-            .input_per_worker()?
-            .checked_mul(selected.settings.jobs)
-            .ok_or_else(|| Error::argument("input budget overflow"))?,
-    )?;
+    let inputs = ByteBudget::new(selected.settings.input_pool()?)?;
     let worker_failure = Arc::new(Mutex::new(None));
     let events = Events {
         sender: events_tx,
@@ -194,6 +199,8 @@ pub(super) fn run(
     drop(span);
     if large {
         index::records::finish_load(connection, selected.settings.db_cache_bytes)?;
+        // All parser arenas have been dropped before the sort and graph pass.
+        crate::infrastructure::memory::release_unused();
     }
     if deferred {
         let _span = tracing::info_span!("build_indexes").entered();
